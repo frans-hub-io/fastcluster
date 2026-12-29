@@ -1,0 +1,17 @@
+/** Why the server would refuse a cluster name; `null` when it is fine. */
+export function clusterNameError(name: string): string | null {
+  if (name.length < 1 || name.length > 40 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name)) {
+    return '1 to 40 lowercase letters, digits or dashes. Start and end with a letter or digit.';
+  }
+  return name.endsWith('-system') ? 'The name cannot end with -system.' : null;
+}
+
+export function tokenNameError(name: string): string | null {
+  return /^[A-Za-z0-9 _.@-]{1,64}$/.test(name.trim()) ? null : '1 to 64 letters, digits, spaces or - _ . @';
+}
+
+export function tokenDescriptionError(value: string): string | null {
+  const v = value.trim();
+  if (new TextEncoder().encode(v).length > 512) return 'At most 512 bytes.';
+  return /\p{Cc}/u.test(v) ? 'No control characters.' : null;
+}

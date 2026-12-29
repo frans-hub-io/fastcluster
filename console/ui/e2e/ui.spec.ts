@@ -1,0 +1,187 @@
+import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
+import { expect, test } from './console-guard';
+import { check, setTheme, shot, visit } from './helpers';
+
+const TOKEN = 'fc_mock-token-value-0123456789abcdef';
+
+async function stored(page: Page): Promise<string> {
+  return page.evaluate(() => JSON.stringify([window.localStorage, window.sessionStorage].map((s) => Object.keys(s).map((k) => s.getItem(k)))) + window.location.href);
+}
+
+async function nav(page: Page, name: string): Promise<void> {
+  if ((page.viewportSize()?.width ?? 0) < 900) {
+    await page.getByTestId('nav-burger').click();
+    await page.getByRole('dialog').getByRole('link', { name }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  } else {
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name }).click();
+  }
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test.describe(`${theme} theme`, () => {
+    test.beforeEach(async ({ page }) => {
+      await setTheme(page, theme);
+    });
+
+    test('create a cluster, see it ready, download the kubeconfig, delete it', async ({ page, consoleGuard }) => {
+      consoleGuard.allow(/status of 404 .*clusters\/web-preview/);
+      await visit(page, '/');
+      await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
+      await expect(page.getByTestId('cluster-row')).toHaveCount(2);
+      await check(page, 'clusters');
+      await shot(page, 'clusters');
+
+      await page.getByRole('link', { name: 'New cluster' }).click();
+      await page.getByRole('textbox', { name: /^Name/ }).fill('web-preview');
+      await check(page, 'new cluster');
+      await shot(page, 'new-cluster');
+      await page.getByRole('button', { name: 'Create cluster' }).click();
+
+      await expect(page.getByTestId('phase')).toHaveText('Provisioning');
+      await shot(page, 'cluster-provisioning');
+      await expect(page.getByTestId('phase')).toHaveText('Ready');
+      await expect(page.getByTestId('event-row').first()).toContainText('Virtual cluster is ready');
+      await check(page, 'cluster');
+      await shot(page, 'cluster-ready');
+
+      await page.getByRole('button', { name: 'Kubeconfig' }).click();
+      await check(page, 'kubeconfig warning');
+      await shot(page, 'kubeconfig-warning');
+      await page.getByRole('button', { name: 'Get temporary kubeconfig' }).click();
+      await expect(page.getByTestId('kubeconfig-ready')).toContainText('It expires');
+      await check(page, 'kubeconfig ready');
+      await shot(page, 'kubeconfig-ready');
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download file' }).click();
+      const file = await download;
+      expect(file.suggestedFilename()).toBe('web-preview.kubeconfig.yaml');
+      expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
+      expect(await stored(page)).not.toContain('kind: Config');
+      await page.getByRole('button', { name: 'Done' }).click();
+
+      await page.getByRole('button', { name: 'Extend' }).click();
+      await check(page, 'extend');
+      await shot(page, 'extend');
+      await page.getByRole('button', { name: 'Cancel' }).click();
+
+      await page.getByRole('button', { name: 'Delete' }).click();
+      await page.getByRole('textbox', { name: /Type the cluster name/ }).fill('web-preview');
+      await check(page, 'delete');
+      await shot(page, 'delete');
+      await page.getByRole('button', { name: 'Delete cluster' }).click();
+      await expect(page.getByTestId('phase')).toHaveText('Deleting');
+      await shot(page, 'cluster-deleting');
+      await expect(page.getByText('web-preview is deleted')).toBeVisible();
+      await check(page, 'deleted');
+    });
+
+    test('create a token and revoke it', async ({ page }) => {
+      await visit(page, '/tokens');
+      await expect(page.getByTestId('token-row')).toHaveCount(2);
+      await check(page, 'tokens');
+      await shot(page, 'tokens');
+      await page.getByRole('button', { name: 'Create token' }).click();
+      await page.getByRole('textbox', { name: /^Name/ }).fill('agent');
+      await expect(page.getByRole('checkbox', { name: /kubeconfig:read/ })).not.toBeChecked();
+      await check(page, 'token form');
+      await shot(page, 'token-form');
+      await page.getByRole('button', { name: 'Create', exact: true }).click();
+      await expect(page.getByTestId('token-value')).toHaveText(TOKEN);
+      await check(page, 'token created');
+      await shot(page, 'token-created');
+      expect(await stored(page)).not.toContain(TOKEN);
+      await page.getByRole('button', { name: 'I have stored it' }).click();
+      await expect(page.locator('body')).not.toContainText(TOKEN);
+
+      await page.getByRole('button', { name: 'Revoke agent' }).click();
+      await check(page, 'revoke');
+      await shot(page, 'revoke');
+      await page.getByRole('button', { name: 'Revoke token' }).click();
+      await expect(page.getByRole('button', { name: 'Revoke agent' })).toHaveCount(0);
+    });
+
+    test('audit and about as an administrator', async ({ page }) => {
+      await visit(page, '/');
+      await nav(page, 'Audit');
+      await expect(page.getByTestId('audit-row')).toHaveCount(4);
+      await check(page, 'audit');
+      await shot(page, 'audit');
+      await page.getByRole('button', { name: 'Load older events' }).click();
+      await expect(page.getByTestId('audit-row')).toHaveCount(6);
+      await nav(page, 'About');
+      await expect(page.getByRole('heading', { name: 'Your access' })).toBeVisible();
+      await check(page, 'about');
+      await shot(page, 'about');
+    });
+
+    test('a viewer cannot create', async ({ page }) => {
+      await visit(page, '/?mockRole=viewer');
+      await expect(page.getByRole('link', { name: 'New cluster' })).toHaveCount(0);
+      await expect(page.getByText(/Ask an administrator for the developer role/)).toBeVisible();
+      await check(page, 'viewer');
+      await shot(page, 'viewer');
+      await visit(page, '/new');
+      await expect(page.getByText('You cannot create clusters')).toBeVisible();
+      await check(page, 'viewer new');
+      await shot(page, 'viewer-new');
+    });
+
+    test('blocked cluster, not found and missing cluster', async ({ page, consoleGuard }) => {
+      consoleGuard.allow(/status of 404/);
+      await visit(page, '/clusters/payments-integration-environment-eu');
+      await expect(page.getByTestId('phase')).toHaveText('Blocked');
+      await check(page, 'blocked');
+      await shot(page, 'cluster-blocked');
+      await visit(page, '/nowhere');
+      await check(page, 'not found');
+      await shot(page, 'not-found');
+      await visit(page, '/clusters/missing');
+      await check(page, 'missing cluster');
+      await shot(page, 'cluster-missing');
+    });
+
+    test('sign-in, failed sign-in and no SSO', async ({ page, consoleGuard }) => {
+      consoleGuard.allow(/status of (401|404)/);
+      await visit(page, '/?loginError=no_access');
+      await check(page, 'sign-in error');
+      await shot(page, 'signin-error');
+      await visit(page, '/?mockRole=anon');
+      await expect(page.getByRole('link', { name: 'Sign in with single sign-on' })).toBeVisible();
+      await check(page, 'sign-in');
+      await shot(page, 'signin');
+      await visit(page, '/?mockRole=nosso');
+      await expect(page.getByRole('heading', { name: 'Sign-in is not configured' })).toBeVisible();
+      await check(page, 'no sso');
+      await shot(page, 'sso-off');
+    });
+  });
+}
+
+test('header controls take a 44 px touch on a phone', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile');
+  await visit(page, '/');
+  for (const control of [page.getByTestId('nav-burger'), page.getByTestId('open-palette-icon'), page.getByTestId('user-menu'), page.locator('header a[aria-label="FastCluster"]')]) {
+    const missed = await control.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.x + r.width / 2;
+      const y = r.y + r.height / 2;
+      return [-21, 21].filter((d) => !el.contains(document.elementFromPoint(x, y + d))).length;
+    });
+    expect(missed, await control.evaluate((el) => el.outerHTML.slice(0, 120))).toBe(0);
+  }
+});
+
+test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/tokens', '/audit', '/about']) {
+    await visit(page, url);
+    await check(page, `360 ${url}`);
+  }
+  await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
+  await page.getByRole('button', { name: /light|dark|theme|scheme/i }).first().click();
+  await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');
+});

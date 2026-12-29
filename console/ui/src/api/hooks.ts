@@ -1,0 +1,142 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
+import { API, ApiError, request, withQuery } from './client';
+import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, Token, TokenList } from './types';
+
+const MAX_PAGES = 20;
+
+export const qk = {
+  me: ['me'] as const,
+  info: ['info'] as const,
+  profiles: ['profiles'] as const,
+  clusters: ['clusters'] as const,
+  cluster: (name: string) => ['cluster', name] as const,
+  events: (name: string) => ['events', name] as const,
+  tokens: ['tokens'] as const,
+  audit: (f: AuditFilters) => ['audit', f] as const,
+};
+
+const clusterPath = (name: string) => `${API}/clusters/${encodeURIComponent(name)}`;
+
+/** The console's own view of the caller; the query string keeps it out of the shell's translation. */
+export function useConsoleMe() {
+  return useQuery({ queryKey: qk.me, queryFn: () => request<Me>(`${API}/me?view=console`), staleTime: 60_000 });
+}
+
+export function useInfo() {
+  return useQuery({ queryKey: qk.info, queryFn: () => request<Info>(`${API}/info`), staleTime: 60_000 });
+}
+
+export function useProfiles(enabled = true) {
+  return useQuery({ queryKey: qk.profiles, queryFn: () => request<ProfileList>(`${API}/profiles`), enabled, staleTime: 0 });
+}
+
+export async function fetchAllClusters(): Promise<{ items: Cluster[]; truncated: boolean }> {
+  const items: Cluster[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const r = await request<ClusterList>(withQuery(`${API}/clusters`, { limit: 500, after }));
+    items.push(...r.items);
+    after = r.next ?? undefined;
+    if (!after) return { items, truncated: false };
+  }
+  return { items, truncated: true };
+}
+
+export function useClusters() {
+  return useQuery({
+    queryKey: qk.clusters,
+    queryFn: fetchAllClusters,
+    staleTime: 0,
+    refetchInterval: (q) => pollInterval(q.state.data?.items ?? []),
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useCluster(name: string) {
+  return useQuery({
+    queryKey: qk.cluster(name),
+    queryFn: () => request<Cluster>(clusterPath(name)),
+    staleTime: 0,
+    refetchInterval: (q) => {
+      if (q.state.error instanceof ApiError && q.state.error.status === 404) return false;
+      return q.state.data && !inTransition(q.state.data) ? SLOW_MS : FAST_MS;
+    },
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useEvents(name: string, interval: number) {
+  return useQuery({
+    queryKey: qk.events(name),
+    queryFn: () => request<EventList>(`${clusterPath(name)}/events`),
+    staleTime: 0,
+    refetchInterval: interval,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useCreateCluster() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateCluster) => request<Cluster>(`${API}/clusters`, { method: 'POST', json: body }),
+    onSuccess: (c) => {
+      qc.setQueryData(qk.cluster(c.name), c);
+      void qc.invalidateQueries({ queryKey: qk.clusters });
+      void qc.invalidateQueries({ queryKey: qk.profiles });
+    },
+  });
+}
+
+export function useExtendCluster(name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ttl: string) => request<Cluster>(clusterPath(name), { method: 'PATCH', json: { ttl } }),
+    onSuccess: (c) => {
+      qc.setQueryData(qk.cluster(name), c);
+      void qc.invalidateQueries({ queryKey: qk.clusters });
+    },
+  });
+}
+
+export function useDeleteCluster(name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => request<undefined>(clusterPath(name), { method: 'DELETE' }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: qk.cluster(name) });
+      void qc.invalidateQueries({ queryKey: qk.clusters });
+      void qc.invalidateQueries({ queryKey: qk.profiles });
+    },
+  });
+}
+
+export function useTokens() {
+  return useQuery({ queryKey: qk.tokens, queryFn: () => request<TokenList>(`${API}/tokens`).then((r): Token[] => r.items), staleTime: 0 });
+}
+
+export function useRevokeToken() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => request<undefined>(`${API}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+  });
+}
+
+export interface AuditFilters {
+  action: string;
+  principal: string;
+  cluster: string;
+  since: string;
+  until: string;
+}
+
+export function useAudit(filters: AuditFilters) {
+  return useInfiniteQuery({
+    queryKey: qk.audit(filters),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => request<AuditList>(withQuery(`${API}/audit`, { ...filters, before: pageParam, limit: 50 })),
+    getNextPageParam: (last) => last.nextBefore ?? undefined,
+    staleTime: 0,
+  });
+}
