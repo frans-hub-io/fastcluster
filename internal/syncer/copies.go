@@ -221,8 +221,9 @@ func (r *PodReconciler) ownTokens(ctx context.Context, pod *translate.Pod, host 
 	return r.Host.Patch(ctx, owned, client.MergeFrom(secret))
 }
 
-// renewWhilePaused keeps tokens of running Pods valid during a pause. It is the only host write then.
-func (r *PodReconciler) renewWhilePaused(ctx context.Context, req ctrl.Request) error {
+// followWhilePaused copies the status and keeps the tokens of running Pods valid during a pause. The tokens are the only
+// host write then.
+func (r *PodReconciler) followWhilePaused(ctx context.Context, req ctrl.Request) error {
 	virtual, host := &corev1.Pod{}, &corev1.Pod{}
 	if found, err := live(ctx, r.Virtual.Live, req.Namespace, req.Name, virtual); err != nil || !found || !validIdentity(virtual) || !virtual.DeletionTimestamp.IsZero() {
 		return err
@@ -230,7 +231,15 @@ func (r *PodReconciler) renewWhilePaused(ctx context.Context, req ctrl.Request) 
 	if found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.HostName(req.Namespace, req.Name), host); err != nil || !found {
 		return err
 	}
-	if !r.Cluster.matches(host, virtual) || terminal(host) {
+	if !r.Cluster.matches(host, virtual) {
+		return nil
+	}
+	if virtual.Spec.NodeName != "" && virtual.Spec.NodeName == host.Spec.NodeName {
+		if err := r.writeStatus(ctx, virtual, host); err != nil {
+			return err
+		}
+	}
+	if terminal(host) {
 		return nil
 	}
 	pod, problems := translate.TranslatePod(virtual, r.Cluster.options())

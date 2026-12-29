@@ -672,10 +672,15 @@ func TestUnknownDatabaseStopsAllHostWrites(t *testing.T) {
 	w.start()
 	w.pod("web", nil)
 	w.run("web")
+	w.pod("kept", nil)
+	w.run("kept")
 	w.stop()
 	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
 	w.must(w.virtual.Delete(t.Context(), w.virtualPod("web")))
 	w.pod("other", nil)
+	kept := w.hostPod("kept")
+	kept.Status.Message = "seen during the pause"
+	w.must(w.host.Status().Update(t.Context(), kept))
 	w.mu.Lock()
 	w.verbs = nil
 	w.mu.Unlock()
@@ -683,6 +688,9 @@ func TestUnknownDatabaseStopsAllHostWrites(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if h := w.hostPod("web"); h == nil || !h.DeletionTimestamp.IsZero() {
 		t.Error("the host Pod was deleted")
+	}
+	if got := w.virtualPod("kept").Status.Message; got != "seen during the pause" {
+		t.Errorf("the status of a matching Pod is not copied: %q", got)
 	}
 	for _, v := range w.hostWrites("") {
 		if v != "update *v1.ConfigMap" {

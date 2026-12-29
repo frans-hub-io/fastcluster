@@ -58,7 +58,7 @@ type PodReconciler struct {
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if !r.Guard.Writable() {
 		if r.Guard.Paused() != "" {
-			return ctrl.Result{RequeueAfter: bumpPeriod}, r.renewWhilePaused(ctx, req)
+			return ctrl.Result{RequeueAfter: bumpPeriod}, r.followWhilePaused(ctx, req)
 		}
 		return ctrl.Result{RequeueAfter: pausedRetry}, nil
 	}

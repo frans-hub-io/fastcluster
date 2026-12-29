@@ -153,7 +153,7 @@ check "a Pod that tolerates everything is refused" refused_with "tolerations" cr
 operator_can() { kubectl auth can-i "$@" --as="system:serviceaccount:${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator"; }
 check "the operator cannot read Secrets of the host" refute operator_can get secrets -n kube-system
 check "the operator reads Secrets of its own cluster" operator_can get secrets -n "vc-$A-system"
-check "a NodePort Service is refused" refused_with "exceeded quota: budget" kubectl -n "vc-$A" create service nodeport bad --tcp=80 --dry-run=server
+check "a NodePort Service is refused" refused_with "only Services of the type ClusterIP" kubectl -n "vc-$A" create service nodeport bad --tcp=80 --dry-run=server
 vc "$A-system" Delete > "$WORK/bad.yaml"
 check "a name ending in -system is refused" refused_with "must not end with -system" kubectl apply --dry-run=server -f "$WORK/bad.yaml"
 

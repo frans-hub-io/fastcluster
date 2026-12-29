@@ -1,7 +1,7 @@
 # FastCluster design
 
-License: Apache-2.0, fully open source. Stages 1 and 2 of 9 are implemented: control plane, Pods, nodes and
-tokens. A stage number in brackets, such as [3], marks planned work.
+License: Apache-2.0, fully open source. Stages 1 to 3 of 9 are implemented: control plane, Pods, nodes,
+tokens, Services, DNS, volumes, logs and exec. A stage number in brackets, such as [3], marks planned work.
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -30,7 +30,7 @@ Checked on 2026-12-29. Rule: no release younger than two weeks.
 | `apiserver` (StatefulSet, 1 replica): kube-apiserver + kine over a unix socket, SQLite on a PVC | `vc-<name>-system` | none, no token mounted | n/a |
 | `controller-manager` (Deployment) | `vc-<name>-system` | none, no token mounted | own client certificate |
 | `syncer` (Deployment, 1 replica, Lease) | `vc-<name>-system` | see section 11 | own client certificate, `cluster-admin` |
-| `coredns` (Deployment) [3] | `vc-<name>-system` | none, no token mounted | read-only |
+| `coredns` (Deployment, 2 replicas) | `vc-<name>-system` | none, no token mounted | read-only |
 
 The syncer is a separate Pod on purpose. The API server processes developer input and opens connections on the
 developer's behalf (webhooks, aggregated APIs, node proxy), so it must not share a Pod with a host token.
@@ -55,8 +55,9 @@ Cluster-scoped. Changes against the draft in the task:
 | `budget.ephemeralStorage` | New. Without it `emptyDir` and container layers use node disk outside the budget |
 | `budget.storage`, `budget.pods` | `requests.storage` and `pods` |
 | `isolation.podSecurity` | New: `baseline` (default) or `restricted`. The stock nginx image runs as root and fails `restricted` |
-| `storageClasses` | New: allowed host classes and the default. Empty means no PVC |
-| `nodeSelector` | New: which host nodes the cluster uses. Set only by the administrator |
+| `storageClasses` | New: list of allowed host classes, one of which can be the default. Empty means no PVC |
+| `dns.upstreams` | New: up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
+| `nodeSelector` [4] | New: which host nodes the cluster uses. Set only by the administrator |
 | `ttl` | Condition `Expiring` 7 days before the end, then deletion through `deletionPolicy`. Unset means no expiry |
 | `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete` |
 | `status.used` | Copied from the host `ResourceQuota` status |
@@ -67,8 +68,8 @@ Cluster-scoped. Changes against the draft in the task:
 that namespace automatically; the condition `NamespaceRetained` tells the administrator to delete or release it.
 The control plane PVC holds the virtual database and follows the same policy.
 
-Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `Expiring`, `NamespaceRetained`,
-`Ready`. Phase is derived from them and is only for display.
+Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
+`NamespaceRetained`, `Ready`. Phase is derived from them and is only for display.
 
 The console (web UI, MCP server, sign-in, audit) builds on this CRD alone; see [console.md](console.md).
 
@@ -231,7 +232,7 @@ Audience and lifetime are passed on unchanged. As on any cluster with the Kubern
 projection is signed for one year, so that old clients which never read the file again keep working. Every other token is
 signed for exactly the requested time. All of them end 60 seconds after the Pod's `deletionTimestamp`.
 
-## 7. Services [3]
+## 7. Services
 
 The virtual and host ClusterIP must be equal, because the host CNI implements it, and the field is immutable.
 
@@ -266,12 +267,13 @@ critical path for every request).
 | `externalIPs`, `externalName` on the host | Never copied |
 | `default/kubernetes` | Its virtual ClusterIP is the first address of the CIDR, which on the host is the host API. DNS returns the virtual API Service IP instead, and NetworkPolicy closes the host address |
 
-## 8. DNS [3]
+## 8. DNS
 
-One CoreDNS per cluster, in the system namespace so it does not use the budget. It reads Services and EndpointSlices
-from the virtual API with the `kubernetes` plugin and forwards other names to the resolvers of the node, not to the host
-CoreDNS, so the names of host Services are not visible. Its Service exists from stage 2, because its address is part of
-every Pod.
+One CoreDNS Deployment per cluster, in the system namespace so it does not use the budget. It reads Services and
+EndpointSlices from the virtual API with the `kubernetes` plugin, through a user that can read nothing else. Other names go
+to the resolvers of the node or to `spec.dns.upstreams`, not to the host CoreDNS, so the names of host Services are not
+visible. Names inside the cluster domain and reverse names of private and Service ranges are never forwarded.
+`kubernetes.default` gives the address of the virtual API Service.
 
 The virtual EndpointSlice controller builds slices from synced Pod IPs and the virtual `hostname` and `subdomain`, so
 headless Services and names such as `web-0.nginx.default.svc.cluster.local` work without host objects.
@@ -290,14 +292,18 @@ architecture, OS, kubelet version, allocatable (capped by the budget), and the l
 `NotReady` is prevented by not running the node lifecycle controller. The `TaintNodesByCondition` admission plugin is
 also off; it adds a `not-ready` taint to each new Node that only that controller removes.
 
-**Streaming [3].** kube-apiserver asks the kubelet at the Node's address and `daemonEndpoints` port. Every virtual Node
+**Streaming.** kube-apiserver asks the kubelet at the Node's address and `daemonEndpoints` port. Every virtual Node
 points to the syncer Service. The syncer serves the kubelet paths `/containerLogs`, `/exec`, `/attach` and
 `/portForward`:
 
 1. It accepts only the client certificate the operator issued to this virtual API server, signed by a CA used for nothing
    else.
 2. It resolves the virtual Pod to the host Pod and checks the cluster UID and virtual UID.
-3. It opens the same subresource on the host API with its own Role and joins the two streams.
+3. It opens the same subresource on the host API with its own Role and joins the two streams. The host request is built from
+   parsed options. Of the headers only those of the protocol upgrade are passed on. Errors show the virtual names.
+
+A node that no longer qualifies stays visible while a Pod of the cluster runs on it. A node that left the host shows
+`Ready=Unknown` until no Pod refers to it.
 
 Other kubelet paths return 404. `kubectl top` and HPA on CPU or memory therefore do not work in v1.
 
@@ -345,10 +351,10 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 
 | From | Allowed to |
 |---|---|
-| Developer Pods | Pods of the same cluster, virtual CoreDNS, virtual API, internet without private and link-local ranges |
+| Developer Pods | Pods of the same cluster, CoreDNS, virtual API, internet without private and link-local ranges |
 | API server | Developer Pods (webhooks, aggregated APIs), syncer, DNS |
 | controller-manager | Virtual API |
-| CoreDNS | Virtual API, host DNS |
+| CoreDNS | Virtual API, port 53 of the resolvers |
 | Syncer | Virtual API, host API |
 
 **Syncer permissions.** The chart installs three ClusterRoles. The operator binds the first two with RoleBindings, so they
@@ -356,8 +362,8 @@ apply only in the two namespaces of the cluster.
 
 | Scope | Rule | Reason |
 |---|---|---|
-| `vc-<name>` | Pods, Secrets, ConfigMaps, Services, EndpointSlices, PVCs: get, list, watch, create, patch, delete | Synchronization |
-| `vc-<name>` | `pods/log` get; `pods/exec`, `pods/attach`, `pods/portforward` create and get; `pods/ephemeralcontainers` patch | Streaming and `kubectl debug` |
+| `vc-<name>` | Pods, Secrets, ConfigMaps, Services, PVCs: get, list, watch, create, patch, delete. EndpointSlices [4] | Synchronization |
+| `vc-<name>` | `pods/log` get; `pods/exec`, `pods/attach`, `pods/portforward` create and get; `pods/ephemeralcontainers` patch [4] | Streaming and `kubectl debug` |
 | `vc-<name>` | Events, ResourceQuotas: read | Scheduling and quota messages |
 | `vc-<name>-system` | Lease `syncer` and ConfigMap `syncer-state`, by name: get, update | Leader election, state record. Certificates are mounted, not read |
 | Cluster | Nodes, StorageClasses: get, list, watch | Virtual nodes and copies of allowed classes. No namespaced alternative |
@@ -371,12 +377,13 @@ its own namespace and to namespaces with a cluster UID label.
 
 **Host admission policies.** Two more policies hold for every user in workload namespaces: Pods need the `workload`
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
-volume type outside the list; Secrets cannot have the type `kubernetes.io/service-account-token`. They repeat the most
+volume type outside the list; Secrets cannot have the type `kubernetes.io/service-account-token`; Services have the type
+`ClusterIP` and no external addresses; PVCs ask for a new and empty volume. They repeat the most
 important rules of the translator independently of it.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
-## 12. Storage [3]
+## 12. Storage
 
 - PVCs are copied when their class is in `spec.storageClasses`. Otherwise they stay `Pending` with an Event.
 - Allowed StorageClasses appear in the virtual cluster without parameters. The syncer reverts edits; the host class is never
@@ -385,6 +392,9 @@ important rules of the translator independently of it.
   PersistentVolumes: `kubectl get pv` is empty, and the syncer needs no access to host PVs.
 - A bound claim whose host PVC is missing becomes `Lost`. It never gets a new disk, because an empty disk under a database
   is a silent loss of data.
+- The host PVC is deleted after the last virtual Pod has stopped using the virtual PVC. The virtual PVC goes last.
+- A Pod waits with the reason `VolumeInUse` while a held object (section 13) uses or is its volume. Two Pods that do not know
+  each other must not write to one disk.
 - `WaitForFirstConsumer` works, since the host sees the Pod and the PVC. Expansion copies the larger request.
 - `dataSource`, `dataSourceRef`, `volumeAttributesClassName`, `volumeName` and `selector` are rejected in v1.
 
@@ -406,7 +416,7 @@ developer's. Therefore a counter, the epoch, is stored on both sides and grows e
 
 | Record | Keys |
 |---|---|
-| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused` |
+| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken` |
 | Virtual ConfigMap `kube-system/fastcluster-store` | `epoch` |
 
 The database is known when the UID of the virtual `kube-system` namespace is the recorded one and the virtual value equals
@@ -415,16 +425,21 @@ The database is known when the UID of the virtual `kube-system` namespace is the
 object of this cluster. `syncer-state` is a record and not configuration: only the syncer writes it.
 
 **Pause.** With an unknown database the syncer neither creates nor deletes on the host, and does not mark anything as failed.
-Running Pods keep running, their status is still copied where the objects match [3], and their tokens are renewed. The
-state is in the metric `fastcluster_syncer_paused` and the key `paused`; the condition `DeletionPaused` follows in stage 3.
+Running Pods keep running. Where the objects match, their status is still copied, their tokens are renewed, and logs and exec
+work. The state is in the metric `fastcluster_syncer_paused`, the key `paused` and the condition `DeletionPaused`.
 
 **Restart of the virtual API server.** Watches can stay open and silent after a database was replaced. The syncer reads the
 identity Lease of the API server every five seconds, stops writing when that fails, and exits when the server is back or is
 another one. The new process starts with new caches and a new check.
 
-**Held objects.** A host object without a virtual one is kept and reported (metric `fastcluster_syncer_held_pods`). To
-resume after a restore, the administrator approves the exact list of held objects with an annotation on the
+**Held objects.** A host object without a virtual one is kept and reported: metric `fastcluster_syncer_held_objects`, keys
+`held` and `heldCount`, condition `HostObjectsHeld`. The operator treats the record as untrusted text and limits its form and
+length. Conditions follow within two minutes. While paused, the record also has an accept token, a hash over the database and
+the UIDs of the held objects. To resume after a restore, the administrator puts this token into an annotation on the
 `VirtualCluster` [5]. The approval removes held Pods and Services, never a PVC.
+
+**Unused copies.** Copies of Secrets and ConfigMaps are not deleted with their source, because a running Pod needs them for a
+restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
 
 **Backup.** SQLite with kine supports one instance. v1 offers volume snapshots of the control plane PVC by the
 administrator.
@@ -435,7 +450,7 @@ Requested exclusions: several hosts, HA control plane, private nodes, sleep mode
 
 Found during design, and visible to developers:
 
-- Virtual `NetworkPolicy` objects are stored but not enforced until stage 3 adds their translation.
+- Virtual `NetworkPolicy` objects are stored but not enforced until stage 4 adds their translation.
 - Ingress and Gateway API objects are not synced, so there is no public address for applications.
 - `kubectl top`, HPA by resource metrics, PodDisruptionBudget against host drains, in-place resize, volume snapshots.
 - Annotations that a host CNI or sidecar injector would read have no effect.
@@ -450,6 +465,8 @@ Found during design, and visible to developers:
 | Namespace ambiguity | `ivan` and `ivan-system`: the second is refused | 1 |
 | Reconcile is idempotent | Second reconcile makes no write requests | 1 |
 | Service IP | 100 parallel creates in two clusters; IPs equal on both sides | 3 |
+| Volumes | A StatefulSet keeps its data over a restart; a lost volume is not replaced; a held volume is not mounted | 3 |
+| Streaming | Every certificate but that of the API server gets 401; a held Pod and other kubelet paths get 404 | 3 |
 | Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work | 3 |
 | Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail | 1, 3 |
 | Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
