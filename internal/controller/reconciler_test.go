@@ -1,0 +1,374 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
+	"github.com/frans-hub-io/fastcluster/internal/names"
+)
+
+var api client.WithWatch
+
+func TestMain(m *testing.M) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		fmt.Println("KUBEBUILDER_ASSETS is not set, skipping envtest; run make test")
+		os.Exit(0)
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")},
+		ErrorIfCRDPathMissing: true,
+	}
+	config, err := env.Start()
+	if err != nil {
+		panic(err)
+	}
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = v1alpha1.AddToScheme(scheme)
+	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
+	if err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = env.Stop()
+	os.Exit(code)
+}
+
+type harness struct {
+	*Reconciler
+	t       *testing.T
+	writes  atomic.Int64
+	virtual *fake.Clientset
+	now     time.Time
+}
+
+func newHarness(t *testing.T) *harness {
+	h := &harness{t: t, virtual: fake.NewClientset(), now: time.Now()}
+	count := func() { h.writes.Add(1) }
+	counted := interceptor.NewClient(api, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+			count()
+			return c.Create(ctx, o, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+			count()
+			return c.Update(ctx, o, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+			count()
+			return c.Patch(ctx, o, p, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			count()
+			return c.SubResource(sub).Patch(ctx, o, p, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			count()
+			return c.Delete(ctx, o, opts...)
+		},
+	})
+	h.Reconciler = &Reconciler{
+		Client: counted, APIReader: api, Namespace: "fastcluster",
+		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k"},
+		VirtualClient: func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
+		Now:           func() time.Time { return h.now },
+	}
+	return h
+}
+
+func cluster(name string) *v1alpha1.VirtualCluster {
+	return &v1alpha1.VirtualCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.VirtualClusterSpec{
+			Owner: "dev@example.com",
+			Budget: v1alpha1.Budget{
+				CPU: resource.MustParse("10"), Memory: resource.MustParse("32Gi"), Storage: resource.MustParse("200Gi"), Pods: 100,
+			},
+		},
+	}
+}
+
+func (h *harness) create(vc *v1alpha1.VirtualCluster) *v1alpha1.VirtualCluster {
+	h.t.Helper()
+	if err := api.Create(h.t.Context(), vc); err != nil {
+		h.t.Fatal(err)
+	}
+	return vc
+}
+
+func (h *harness) reconcile(name string) error {
+	_, err := h.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: name}})
+	return err
+}
+
+func (h *harness) mustReconcile(name string) *v1alpha1.VirtualCluster {
+	h.t.Helper()
+	if err := h.reconcile(name); err != nil {
+		h.t.Fatal(err)
+	}
+	vc := &v1alpha1.VirtualCluster{}
+	if err := api.Get(h.t.Context(), client.ObjectKey{Name: name}, vc); client.IgnoreNotFound(err) != nil {
+		h.t.Fatal(err)
+	}
+	return vc
+}
+
+func (h *harness) get(obj client.Object, namespace, name string) {
+	h.t.Helper()
+	if err := api.Get(h.t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, obj); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// controlPlaneUp plays the part of the kubelet and the workload controllers, which envtest does not have.
+func (h *harness) controlPlaneUp(name string) {
+	h.t.Helper()
+	ns := names.SystemNamespace(name)
+	sts, deploy := &appsv1.StatefulSet{}, &appsv1.Deployment{}
+	h.get(sts, ns, names.ComponentAPIServer)
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+	h.get(deploy, ns, names.ComponentControllerManager)
+	deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+	for _, obj := range []client.Object{sts, deploy} {
+		if err := api.Status().Update(h.t.Context(), obj); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+func (h *harness) ready(name string) *v1alpha1.VirtualCluster {
+	h.t.Helper()
+	h.mustReconcile(name)
+	h.controlPlaneUp(name)
+	vc := h.mustReconcile(name)
+	if vc.Status.Phase != v1alpha1.PhaseReady {
+		h.t.Fatalf("phase %s, conditions %+v", vc.Status.Phase, vc.Status.Conditions)
+	}
+	return vc
+}
+
+func TestNameRules(t *testing.T) {
+	h := newHarness(t)
+	for name, ok := range map[string]bool{
+		"names-ok":              true,
+		"ivan-system":           false,
+		"a.b":                   false,
+		strings.Repeat("x", 40): true,
+		strings.Repeat("x", 41): false,
+	} {
+		err := api.Create(t.Context(), cluster(name), client.DryRunAll)
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bad := cluster("owner")
+	bad.Spec.Owner = "system:admin"
+	if err := h.Client.Create(t.Context(), bad, client.DryRunAll); err == nil {
+		t.Error("an owner with a system: prefix was accepted")
+	}
+}
+
+func TestReconcileIsIdempotent(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("idem"))
+	h.ready("idem")
+	h.writes.Store(0)
+	h.virtual.ClearActions()
+	for range 3 {
+		h.mustReconcile("idem")
+	}
+	if n := h.writes.Load(); n != 0 {
+		t.Errorf("%d host writes on a settled cluster", n)
+	}
+	for _, action := range h.virtual.Actions() {
+		if action.GetVerb() != "get" {
+			t.Errorf("virtual write: %v", action)
+		}
+	}
+}
+
+func TestDriftIsCorrected(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("drift"))
+	h.ready("drift")
+	ns := names.WorkloadNamespace("drift")
+
+	quota := &corev1.ResourceQuota{}
+	h.get(quota, ns, controlplane.BudgetName)
+	quota.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("1000")
+	policy := &networkingv1.NetworkPolicy{}
+	h.get(policy, names.SystemNamespace("drift"), "default-deny")
+	policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+	namespace := &corev1.Namespace{}
+	h.get(namespace, "", ns)
+	namespace.Labels["pod-security.kubernetes.io/enforce"] = "privileged"
+	sts := &appsv1.StatefulSet{}
+	h.get(sts, names.SystemNamespace("drift"), names.ComponentAPIServer)
+	sts.Spec.Template.Spec.Containers[0].Image = "changed"
+	for _, obj := range []client.Object{quota, policy, namespace, sts} {
+		if err := api.Update(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.mustReconcile("drift")
+	h.get(quota, ns, controlplane.BudgetName)
+	h.get(policy, names.SystemNamespace("drift"), "default-deny")
+	h.get(namespace, "", ns)
+	h.get(sts, names.SystemNamespace("drift"), names.ComponentAPIServer)
+	if got := quota.Spec.Hard[corev1.ResourceLimitsCPU]; got.String() != "10" {
+		t.Errorf("quota %s", got.String())
+	}
+	if len(policy.Spec.Ingress) != 0 {
+		t.Error("ingress rule survived")
+	}
+	if namespace.Labels["pod-security.kubernetes.io/enforce"] != "baseline" {
+		t.Error("pod security label survived")
+	}
+	if sts.Spec.Template.Spec.Containers[0].Image != "a" {
+		t.Error("image survived")
+	}
+}
+
+func TestForeignNamespaceIsNotTouched(t *testing.T) {
+	h := newHarness(t)
+	foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vc-foreign"}}
+	if err := api.Create(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	h.create(cluster("foreign"))
+	vc := h.mustReconcile("foreign")
+	if vc.Status.Phase != v1alpha1.PhaseBlocked {
+		t.Errorf("phase %s", vc.Status.Phase)
+	}
+	if err := api.Delete(t.Context(), vc); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.reconcile("foreign")
+	h.get(foreign, "", "vc-foreign")
+	if !foreign.DeletionTimestamp.IsZero() || len(foreign.Labels) != 1 {
+		t.Errorf("foreign namespace changed: %+v", foreign.ObjectMeta)
+	}
+}
+
+func TestOwnerBindingIsRestored(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("binding"))
+	h.ready("binding")
+	bindings := h.virtual.RbacV1().ClusterRoleBindings()
+	got, err := bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RoleRef.Name != "cluster-admin" || got.Subjects[0].Name != "fastcluster:dev@example.com" {
+		t.Errorf("binding %+v", got)
+	}
+	got.Subjects = []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "someone"}}
+	if _, err := bindings.Update(t.Context(), got, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("binding")
+	if got, _ = bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{}); got.Subjects[0].Name != "fastcluster:dev@example.com" {
+		t.Errorf("subjects %+v", got.Subjects)
+	}
+}
+
+func TestDeveloperCertificateIsRenewed(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("renew"))
+	h.ready("renew")
+	ns := names.SystemNamespace("renew")
+	first, api1 := &corev1.Secret{}, &corev1.Secret{}
+	h.get(first, ns, names.KubeconfigSecret)
+	h.get(api1, ns, "apiserver")
+	h.now = h.now.Add(17 * time.Hour)
+	h.mustReconcile("renew")
+	second, api2 := &corev1.Secret{}, &corev1.Secret{}
+	h.get(second, ns, names.KubeconfigSecret)
+	h.get(api2, ns, "apiserver")
+	if string(first.Data["kubeconfig"]) == string(second.Data["kubeconfig"]) {
+		t.Error("kubeconfig was not renewed")
+	}
+	if api1.ResourceVersion != api2.ResourceVersion {
+		t.Error("API server certificates were renewed too early")
+	}
+}
+
+func TestTTL(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("ttl")
+	vc.Spec.TTL = "10d"
+	h.create(vc)
+	if vc := h.mustReconcile("ttl"); meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
+		t.Error("expiring too early")
+	}
+	h.now = h.now.Add(4 * 24 * time.Hour)
+	if vc := h.mustReconcile("ttl"); !meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
+		t.Error("no warning")
+	}
+	h.now = h.now.Add(7 * 24 * time.Hour)
+	if vc := h.mustReconcile("ttl"); vc.DeletionTimestamp.IsZero() {
+		t.Error("not deleted after the TTL")
+	}
+}
+
+func TestDeletionPolicy(t *testing.T) {
+	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+		t.Run(string(policy), func(t *testing.T) {
+			h := newHarness(t)
+			name := "del-" + strings.ToLower(string(policy))
+			vc := cluster(name)
+			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
+			h.create(vc)
+			h.ready(name)
+			if err := api.Delete(t.Context(), vc); err != nil {
+				t.Fatal(err)
+			}
+			system := &corev1.Namespace{}
+			if policy == v1alpha1.Delete {
+				h.mustReconcile(name)
+				h.get(system, "", names.SystemNamespace(name))
+				if system.DeletionTimestamp.IsZero() {
+					t.Error("system namespace is not deleted")
+				}
+				return
+			}
+			_ = h.reconcile(name)
+			h.get(system, "", names.SystemNamespace(name))
+			if !system.DeletionTimestamp.IsZero() || system.Labels[names.LabelRetained] != "true" {
+				t.Fatalf("system namespace %+v", system.ObjectMeta)
+			}
+			h.get(&corev1.PersistentVolumeClaim{}, system.Name, names.StatePVC)
+			if err := api.Get(t.Context(), client.ObjectKey{Namespace: system.Name, Name: names.PKISecret}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+				t.Errorf("CA keys survived: %v", err)
+			}
+		})
+	}
+}

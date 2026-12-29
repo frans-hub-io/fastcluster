@@ -1,0 +1,98 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+// Command operator runs the FastCluster operator.
+package main
+
+import (
+	"errors"
+	"flag"
+	"os"
+	"time"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/internal/controller"
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
+)
+
+func main() {
+	if err := run(); err != nil {
+		ctrl.Log.Error(err, "Operator failed")
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		images      controlplane.Images
+		metricsAddr string
+		healthAddr  string
+		concurrency int
+	)
+	flag.StringVar(&images.APIServer, "apiserver-image", "", "kube-apiserver image")
+	flag.StringVar(&images.ControllerManager, "controller-manager-image", "", "kube-controller-manager image")
+	flag.StringVar(&images.Kine, "kine-image", "", "kine image")
+	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
+	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
+	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
+	options := zap.Options{}
+	options.BindFlags(flag.CommandLine)
+	flag.Parse()
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options)))
+
+	if images.APIServer == "" || images.ControllerManager == "" || images.Kine == "" {
+		return errors.New("--apiserver-image, --controller-manager-image and --kine-image are required")
+	}
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		return errors.New("POD_NAMESPACE is required")
+	}
+
+	scheme := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+		return err
+	}
+	cacheOptions, err := controller.CacheOptions()
+	if err != nil {
+		return err
+	}
+	config, err := ctrl.GetConfig()
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         cacheOptions,
+		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress:        healthAddr,
+		LeaderElection:                true,
+		LeaderElectionID:              "fastcluster-operator",
+		LeaderElectionNamespace:       namespace,
+		LeaderElectionReleaseOnCancel: true,
+	})
+	if err != nil {
+		return err
+	}
+	if err := (&controller.Reconciler{
+		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
+		Images:        images,
+		Namespace:     namespace,
+		VirtualClient: controller.ConnectVirtual,
+		Now:           time.Now,
+		Concurrency:   concurrency,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := errors.Join(mgr.AddHealthzCheck("ping", healthz.Ping), mgr.AddReadyzCheck("ping", healthz.Ping)); err != nil {
+		return err
+	}
+	return mgr.Start(ctrl.SetupSignalHandler())
+}

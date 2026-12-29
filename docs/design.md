@@ -1,7 +1,6 @@
-# FastCluster design (stage 0)
+# FastCluster design
 
-Status: draft for owner review, 2026-12-29. License: Apache-2.0, fully open source, no paid edition.
-Working assumptions, not yet confirmed: the name, the API group `fastcluster.franshub.io`, Go, Cilium only.
+License: Apache-2.0, fully open source. Stage 1 of 6 is implemented; later sections describe planned work.
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -383,7 +382,7 @@ Requested exclusions: UI, MCP, several hosts, HA control plane, private nodes, s
 
 Found during design, and visible to developers:
 
-- Virtual `NetworkPolicy` objects are stored but not enforced.
+- Virtual `NetworkPolicy` objects are stored but not enforced until stage 3 adds their translation.
 - Ingress and Gateway API objects are not synced, so there is no public address for applications.
 - `kubectl top`, HPA by resource metrics, PodDisruptionBudget against host drains, in-place resize, volume snapshots.
 - Annotations that a host CNI or sidecar injector would read have no effect.
@@ -404,10 +403,6 @@ Found during design, and visible to developers:
 
 ## 16. Open questions
 
-1. Name, API group and Go: confirm or change.
-2. Should v1 enforce virtual `NetworkPolicy`? Recommended for stage 3: the label mapping already exists, and
-   developers will assume it works.
-3. Should v1 expose applications through Gateway API? Recommended after v1.
-4. Should Pods always run in a user namespace (`hostUsers: false`)? GA since 1.36. Recommended as an administrator
-   option, off by default until storage drivers are tested.
-5. Where does the threat model with accepted risks live? This file lists only boundaries and controls.
+1. Should applications be exposed through Gateway API? Planned after v1.
+2. Should Pods always run in a user namespace (`hostUsers: false`)? GA since 1.36. Planned as an administrator option,
+   off by default until storage drivers are tested.

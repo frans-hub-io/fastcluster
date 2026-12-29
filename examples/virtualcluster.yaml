@@ -1,0 +1,17 @@
+apiVersion: fastcluster.franshub.io/v1alpha1
+kind: VirtualCluster
+metadata:
+  name: anna
+spec:
+  owner: anna@example.com
+  budget:
+    cpu: "10"
+    memory: 32Gi
+    ephemeralStorage: 20Gi
+    storage: 200Gi
+    pods: 100
+  isolation:
+    podSecurity: baseline
+  ttl: 90d
+  deletionPolicy:
+    persistentVolumeClaims: Retain

@@ -1,2 +1,66 @@
-# fastcluster
-Virtual Kubernetes clusters with a fixed resource budget inside a shared host cluster
+# FastCluster
+
+FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
+budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
+
+**Status: in development, not ready for use.** The virtual control plane, budget, network isolation and deletion work.
+Pods created in a virtual cluster do not run yet; that is the next stage.
+
+## How it works
+
+An administrator creates one object:
+
+```yaml
+apiVersion: fastcluster.franshub.io/v1alpha1
+kind: VirtualCluster
+metadata:
+  name: anna
+spec:
+  owner: anna@example.com
+  budget:
+    cpu: "10"
+    memory: 32Gi
+    storage: 200Gi
+    pods: 100
+```
+
+The operator then creates two host namespaces:
+
+| Namespace | Contents |
+|---|---|
+| `vc-anna-system` | Virtual kube-apiserver with SQLite storage, controller manager, certificates |
+| `vc-anna` | The developer's Pods, with a ResourceQuota, a LimitRange, Pod Security Admission and network policies |
+
+The design, with the reasons behind it, is in [docs/design.md](docs/design.md).
+
+## Try it
+
+You need Docker, kind, Helm, kubectl, Go and make. This creates a local kind cluster with Cilium:
+
+```sh
+make image
+test/e2e/setup.sh
+kubectl apply -f examples/virtualcluster.yaml
+kubectl wait vc anna --for=condition=Ready --timeout=3m
+```
+
+Connect with the issued kubeconfig. The certificate in it is valid for 24 hours and the operator renews it.
+
+```sh
+kubectl -n vc-anna-system get secret kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > anna.kubeconfig
+kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
+kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
+```
+
+## Requirements
+
+- Host Kubernetes 1.36 or 1.37. The tests run on 1.37.
+- Cilium. Other network plugins are not tested.
+
+## Development
+
+`make vet`, `make test` (unit and envtest), `make lint-chart`, and `test/e2e/stage1.sh` against the kind cluster.
+
+## License
+
+Apache-2.0
