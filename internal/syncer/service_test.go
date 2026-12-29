@@ -22,6 +22,7 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
@@ -235,7 +236,12 @@ func TestStaticPolicies(t *testing.T) {
 	}
 	w.must(redirect("metrics.example.com"))
 
-	w.pod("web", nil)
+	cpu := func(value string) corev1.ResourceList { return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(value)} }
+	resized := w.pod("web", func(p *corev1.Pod) { p.Spec.Containers[0].Resources.Requests = cpu("1") })
+	resized.Spec.Containers[0].Resources.Requests = cpu("2")
+	if err := w.virtual.SubResource("resize").Update(t.Context(), resized); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "resources of a running Pod") {
+		t.Errorf("a resize was not refused: %v", err)
+	}
 	w.run("web")
 	w.must(w.virtual.Delete(t.Context(), w.virtualPod("web")))
 	p := w.virtualPod("web")

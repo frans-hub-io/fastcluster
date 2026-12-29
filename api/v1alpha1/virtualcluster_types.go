@@ -33,6 +33,13 @@ type VirtualClusterSpec struct {
 	// +optional
 	StorageClasses []StorageClass `json:"storageClasses,omitempty"`
 
+	// NodeSelector limits the developer's Pods to host nodes with these labels. The virtual cluster shows no other nodes.
+	// A change applies to new Pods.
+	// +kubebuilder:validation:MaxProperties=16
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k).hasValue())",message="a key must be a label key"
+	// +optional
+	NodeSelector map[string]LabelValue `json:"nodeSelector,omitempty"`
+
 	// ControlPlane configures the virtual control plane.
 	// +optional
 	ControlPlane ControlPlane `json:"controlPlane,omitempty"`
@@ -58,6 +65,11 @@ type VirtualClusterSpec struct {
 	// +kubebuilder:default={persistentVolumeClaims: "Retain"}
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 }
+
+// LabelValue is the value of a label.
+// +kubebuilder:validation:MaxLength=63
+// +kubebuilder:validation:Pattern=`^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$`
+type LabelValue string
 
 // StorageClass allows one host StorageClass.
 type StorageClass struct {

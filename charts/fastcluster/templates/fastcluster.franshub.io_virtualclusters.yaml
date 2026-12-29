@@ -195,6 +195,20 @@ spec:
                 enum:
                 - "1.37"
                 type: string
+              nodeSelector:
+                additionalProperties:
+                  description: LabelValue is the value of a label.
+                  maxLength: 63
+                  pattern: ^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
+                  type: string
+                description: |-
+                  NodeSelector limits the developer's Pods to host nodes with these labels. The virtual cluster shows no other nodes.
+                  A change applies to new Pods.
+                maxProperties: 16
+                type: object
+                x-kubernetes-validations:
+                - message: a key must be a label key
+                  rule: self.all(k, !format.qualifiedName().validate(k).hasValue())
               owner:
                 description: Owner is the user who gets cluster-admin inside the virtual
                   cluster.

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/testenv"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
@@ -147,6 +148,31 @@ func TestHostPolicies(t *testing.T) {
 		"volumeAttributesClassName": func(s *corev1.PersistentVolumeClaimSpec) { s.VolumeAttributesClassName = new("gold") },
 	} {
 		refused(t, name, "denied request", api.Create(t.Context(), claim(change), client.DryRunAll))
+	}
+	// The host binder sets volumeName later. The syncer never may.
+	if err := api.Create(t.Context(), claim(func(*corev1.PersistentVolumeClaimSpec) {})); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(as client.Client, volume string) error {
+		live := &corev1.PersistentVolumeClaim{}
+		if err := api.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: "c"}, live); err != nil {
+			return err
+		}
+		before := live.DeepCopy()
+		live.Spec.VolumeName = volume
+		live.Annotations = map[string]string{"test": volume}
+		return as.Patch(t.Context(), live, client.MergeFrom(before))
+	}
+	syncer, err := client.New(testenv.As(hostConfig, names.SystemNamespace("policy"), names.ComponentSyncer), client.Options{Scheme: api.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "volumeName set by the syncer", "volumeName is chosen by the host", bind(syncer, "pv-of-somebody"))
+	if err := bind(api, "pv-1"); err != nil {
+		t.Errorf("the host binds a claim: %v", err)
+	}
+	if err := bind(syncer, "pv-1"); err != nil {
+		t.Errorf("the syncer changes a bound claim: %v", err)
 	}
 	refused(t, "token Secret", "token Secrets", api.Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s", Annotations: map[string]string{corev1.ServiceAccountNameKey: names.WorkloadServiceAccount}},

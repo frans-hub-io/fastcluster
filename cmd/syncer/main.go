@@ -5,6 +5,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -51,6 +52,9 @@ func run() error {
 	flag.StringVar(&c.NodeAddress, "node-address", "", "ClusterIP of the syncer Service")
 	flag.StringVar(&classes, "storage-classes", "", "allowed host StorageClasses, separated by commas")
 	flag.StringVar(&c.DefaultStorageClass, "default-storage-class", "", "the default one of the allowed StorageClasses")
+	flag.Func("node-selector", "labels of the host nodes that this cluster may use, as a JSON object", func(s string) error {
+		return json.Unmarshal([]byte(s), &c.NodeSelector)
+	})
 	flag.StringVar(&servers.Dir, "server-dir", "", "directory with the certificates of the webhook and streaming servers")
 	flag.StringVar(&servers.WebhookAddress, "webhook-bind-address", fmt.Sprintf(":%d", controlplane.WebhookPort), "webhook address")
 	flag.StringVar(&servers.StreamingAddress, "streaming-bind-address", fmt.Sprintf(":%d", controlplane.StreamingPort), "streaming address")

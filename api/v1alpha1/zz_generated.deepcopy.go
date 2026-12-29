@@ -221,6 +221,13 @@ func (in *VirtualClusterSpec) DeepCopyInto(out *VirtualClusterSpec) {
 		*out = make([]StorageClass, len(*in))
 		copy(*out, *in)
 	}
+	if in.NodeSelector != nil {
+		in, out := &in.NodeSelector, &out.NodeSelector
+		*out = make(map[string]LabelValue, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	in.ControlPlane.DeepCopyInto(&out.ControlPlane)
 	out.Isolation = in.Isolation
 	out.Access = in.Access

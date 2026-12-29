@@ -129,7 +129,7 @@ spec:
         request.resource.resource != 'services' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP' && object.spec.?externalIPs.orValue([]).size() == 0)
       message: only Services of the type ClusterIP without external addresses are allowed
     - expression: >-
-        request.resource.resource != 'persistentvolumeclaims' || request.operation != 'CREATE' || object.spec.?volumeName.orValue('') == ''
+        request.resource.resource != 'persistentvolumeclaims' || object.spec.?volumeName.orValue('') == '' || (request.operation == 'UPDATE' && (oldObject.spec.?volumeName.orValue('') == object.spec.volumeName || !(request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer'))))
       message: volumeName is chosen by the host
     - expression: >-
         request.resource.resource != 'persistentvolumeclaims' || !(has(object.spec.selector) || has(object.spec.dataSource) || has(object.spec.dataSourceRef) || object.spec.?volumeAttributesClassName.orValue('') != '')

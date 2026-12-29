@@ -828,6 +828,24 @@ func TestNodes(t *testing.T) {
 	w.eventually("the node is removed", func() bool { return seen() == nil })
 }
 
+func TestNodeSelector(t *testing.T) {
+	w := newWorld(t)
+	other := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "host-3", Labels: map[string]string{"secret.example.com/rack": "8"}}}
+	w.must(w.host.Create(t.Context(), other))
+	defer func() { _ = w.host.Delete(context.Background(), other) }()
+	w.NodeSelector = map[string]string{"secret.example.com/rack": "8"}
+	w.start()
+	w.eventually("only the selected node is visible", func() bool {
+		return w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-3"}, &corev1.Node{}) == nil &&
+			w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-1"}, &corev1.Node{}) != nil
+	})
+	w.pod("web", func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"} })
+	w.eventually("the host Pod has both selectors", func() bool { return w.hostPod("web") != nil })
+	if s := w.hostPod("web").Spec.NodeSelector; s["secret.example.com/rack"] != "8" || s[corev1.LabelOSStable] != "linux" {
+		t.Errorf("nodeSelector %v", s)
+	}
+}
+
 // watchless lets the interceptor wrap a client that cannot watch.
 type watchless struct{ client.Client }
 

@@ -43,6 +43,8 @@ type Cluster struct {
 	// StorageClasses are the host classes that the developer may use.
 	StorageClasses      []string
 	DefaultStorageClass string
+	// NodeSelector limits the host nodes.
+	NodeSelector map[string]string
 }
 
 func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }
@@ -58,7 +60,7 @@ func (c Cluster) owns(obj metav1.Object) bool {
 func (c Cluster) options() translate.Options {
 	return translate.Options{
 		Namespace: c.workload(), OwnerLabels: c.labels(),
-		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain,
+		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
 	}
 }
 
