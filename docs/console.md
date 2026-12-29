@@ -115,6 +115,66 @@ Metrics, health and readiness listen on a separate port.
 |---|---|---|
 | 7 | REST API, sign-in, profiles, tokens, audit | A user signs in through a real OIDC provider, creates a cluster and downloads a kubeconfig that works; a second user gets `404` for it; both are in the audit log |
 | 8 | Interface | The same path in a browser at 390 and 1440 px, without axe violations |
+| 8a | Quotas and usage (section 11) | A member, a team lead and an administrator each see exactly their part; a create that would pass a team limit is refused under parallel requests |
 | 9 | MCP | An MCP client creates, reads and deletes a cluster with a token from the interface; a token without `kubeconfig:read` is refused |
 
 Stage 7 can be built before stages 2 to 6, because it needs only the CRD. The kubeconfig of the first kind waits for stage 6.
+
+## 11. Quotas and usage
+
+Three levels, one page **Usage**, the same numbers everywhere (interface, REST, MCP, metrics).
+
+| Who | Sees |
+|---|---|
+| Everybody | Own quota: limit, granted to clusters, used by Pods, left; the same per cluster |
+| Somebody with `usage:read` in a team | The team quota and one row per member: clusters, granted, used, share of the team quota |
+| Administrator (`usage:read` globally) | All teams and owners, totals of the installation, and what the host has allocatable |
+
+### Terms
+
+- **Limit**: what a person or a team may take at most.
+- **Granted**: the sum of the budgets of their clusters. This is what counts against the limit, because a budget is reserved.
+- **Used**: `status.used` of the clusters, that is, the limits of running Pods and requested storage. It is not measured CPU time.
+  A large gap between granted and used shows a cluster that is bigger than it needs to be.
+
+### Teams
+
+- `spec.team` of a `VirtualCluster` is optional and immutable. The console sets it from the choice of the caller, who needs
+  `clusters:create` in that team.
+- A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. New role `team-lead`:
+  `clusters:read`, `clusters:update`, `clusters:delete` and `usage:read` in the team. It never includes the kubeconfig of others.
+- A cluster of a team counts against the owner and against the team. Both checks run under the lock of section 3.
+- A member without `usage:read` sees the totals of the team, because they explain a refusal, but not the names behind them.
+- Reading `spec.team` never gives rights: a team that no binding names is visible to administrators only.
+
+### Where limits come from
+
+Defaults for owners and teams are chart values. An administrator can set another limit for one person or team in the interface,
+with a reason and an optional end date; it is stored in PostgreSQL and audited with the old and the new value. A limit below
+the granted amount blocks new clusters and stops nothing that runs.
+
+### Requests for more
+
+A person asks for a higher limit with a reason and a duration. A request for a person goes to the leads of the team or to
+administrators; a request for a team goes to administrators only. Nobody approves their own request. The decision is audited.
+
+### Interface
+
+| Place | Content |
+|---|---|
+| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share; filter; warning from 80 %, error from 95 %; CSV export |
+| **Usage**, history | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
+| **Usage**, a person or team | Their clusters, the limit and its origin, requests, recent audit events |
+| **Clusters** | Columns team and used share, filters by team, owner and state, sorting |
+| **New cluster** | What is left for the person and the team before and after, and which limit refuses |
+| **Overview** for administrators | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %, open requests |
+
+Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
+adjustment requests and history are taken over. Prices, regions and account hierarchies deeper than team and person are not
+part of version 1.
+
+### REST and MCP
+
+`GET /api/v1/usage?scope=me|team:<name>|all`, `GET /api/v1/usage/history`, `GET /api/v1/teams`, `PUT, DELETE /api/v1/limits/{kind}/{name}`,
+`GET, POST /api/v1/limit-requests`, `POST /api/v1/limit-requests/{id}/decision`. MCP gets `get_usage`, read only.
+A scope that the caller may not see answers `404`. Metrics: granted, used and limit per team, never per person.
