@@ -1,0 +1,63 @@
+# FastCluster console
+
+REST API, sign-in, tokens, audit and MCP server over the `VirtualCluster` resource. The specification is
+[docs/console.md](../docs/console.md); the API contract is [schemas/openapi.json](schemas/openapi.json).
+
+## Run
+
+```sh
+export FASTCLUSTER_CONSOLE_CONFIG=examples/config.yaml
+export FASTCLUSTER_CONSOLE_DATABASE_URL_FILE=/path/to/database-url
+export FASTCLUSTER_CONSOLE_OIDC_ISSUER=https://idp.example.com/realms/main
+export FASTCLUSTER_CONSOLE_OIDC_CLIENT_ID=fastcluster-console
+export FASTCLUSTER_CONSOLE_OIDC_CLIENT_SECRET_FILE=/path/to/client-secret
+cargo run -- check-config
+cargo run -- serve
+```
+
+Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`. The interface is embedded from
+`ui/dist` when the directory exists at build time.
+
+## Configuration
+
+| Key | Default | Meaning |
+|---|---|---|
+| `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
+| `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect |
+| `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
+| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used. Set it behind an ingress |
+| `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
+| `server.requestTimeoutSeconds` | 30 | |
+| `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
+| `server.authFailuresPerMinute` | 30 | Per client address |
+| `kubernetes.releaseNamespace` | `POD_NAMESPACE` | Where cluster events are read |
+| `database.urlFile` | | PostgreSQL URL |
+| `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `admin`, with `global: true` |
+| `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
+| `tokens.maxDays` | 90 | Longest token lifetime |
+| `audit.retentionDays` | 180 | |
+| `log.format` | `json` | or `text` |
+| `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxTtl`, `defaultTtl` (default `maxTtl`), `versions`, `podSecurity` |
+| `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
+
+OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the
+one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed by every later
+sign-in; create a new token after gaining rights.
+
+## Kubernetes rights
+
+| Scope | Resource | Verbs |
+|---|---|---|
+| Cluster | `virtualclusters.fastcluster.franshub.io` | get, list, watch, create, patch, delete |
+| Release namespace | `events` | get, list |
+| Each `vc-<name>-system` | `secrets`, `resourceNames: [kubeconfig]` | get |
+
+## Test
+
+```sh
+KUBEBUILDER_ASSETS=/path/to/envtest PG_BIN=/path/to/postgresql/bin hack/test.sh
+cargo run -- openapi --out schemas/openapi.json
+```
+
+`hack/test.sh` starts its own etcd, API server and PostgreSQL on random ports. Without it, `cargo test` skips the
+integration tests.

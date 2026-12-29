@@ -1,0 +1,70 @@
+use utoipa::openapi::security::{
+    ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+};
+use utoipa::{Modify, OpenApi};
+
+use crate::api;
+
+struct Security;
+
+impl Modify for Security {
+    fn modify(&self, doc: &mut utoipa::openapi::OpenApi) {
+        let c = doc.components.get_or_insert_with(Default::default);
+        c.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(
+                        "A console token (fc_...), a static token or an OIDC access token",
+                    ))
+                    .build(),
+            ),
+        );
+        c.add_security_scheme(
+            "session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-fastcluster_session",
+                "Set by GET /auth/login. Every request other than GET and HEAD also needs the header X-FransHub-Request: 1",
+            ))),
+        );
+        doc.security = Some(vec![
+            SecurityRequirement::new("bearer", Vec::<String>::new()),
+            SecurityRequirement::new("session", Vec::<String>::new()),
+        ]);
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "FastCluster console",
+        description = "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:admin, kubeconfig:read, tokens:read, tokens:write, tokens:admin, audit:read. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
+        license(name = "Apache-2.0", identifier = "Apache-2.0")
+    ),
+    paths(
+        api::info,
+        api::me,
+        api::profiles,
+        api::list_clusters,
+        api::create_cluster,
+        api::get_cluster,
+        api::extend_cluster,
+        api::delete_cluster,
+        api::cluster_events,
+        api::kubeconfig,
+        api::list_tokens,
+        api::create_token,
+        api::revoke_token,
+        api::audit_log,
+        api::openapi_json,
+    ),
+    modifiers(&Security)
+)]
+struct Doc;
+
+pub fn json() -> String {
+    let mut s = Doc::openapi().to_pretty_json().unwrap_or_default();
+    s.push('\n');
+    s
+}

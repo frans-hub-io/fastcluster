@@ -1,0 +1,286 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::routing::get;
+use chrono::Utc;
+use franshub_access::{AccessPolicy, AuditStore};
+use franshub_auth::{Platform, PlatformSettings, StaticTokens};
+use franshub_http::{
+    ApiError, SecurityHeaders, ServeOptions, TlsFiles, body_limit, request_timeout,
+    security_headers,
+};
+use franshub_oidc::{Oidc, OidcConfig, OidcRuntime, OidcSettings};
+use franshub_store_pg::PgPlatformStore;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+use crate::access::{SeenGroups, catalog};
+use crate::audit::Audit;
+use crate::cluster::Clusters;
+use crate::config::Config;
+use crate::db::Db;
+use crate::error::{ErrorCode, error};
+use crate::guard::{self, Buckets};
+use crate::{api, mcp, tokens, ui};
+
+const MAX_BODY: usize = 64 * 1024;
+const LOGINS_PER_WINDOW: u32 = 30;
+const LOGIN_WINDOW_SECONDS: f64 = 600.0;
+const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: Arc<Config>,
+    pub platform: Arc<Platform>,
+    pub clusters: Clusters,
+    pub db: Db,
+    pub audit: Arc<Audit>,
+    pub oidc: Option<Arc<OidcRuntime>>,
+    pub hosts: Arc<Vec<String>>,
+    pub failures: Arc<Buckets>,
+    pub failure_audit: Arc<Buckets>,
+    pub logins: Arc<Buckets>,
+    pub seen_groups: Arc<SeenGroups>,
+    pub create_lock: Arc<tokio::sync::Mutex<()>>,
+    pub stop: CancellationToken,
+}
+
+pub struct Inputs {
+    pub policy: Arc<AccessPolicy>,
+    pub static_tokens: StaticTokens,
+    pub oidc: Option<OidcConfig>,
+}
+
+pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Inputs> {
+    let policy = AccessPolicy::load(Arc::new(catalog()?), &cfg.access.file)?;
+    let static_tokens = match &cfg.access.static_tokens_file {
+        Some(f) => StaticTokens::from_file(f, &policy)?,
+        None => StaticTokens::none(),
+    };
+    let oidc = match OidcConfig::from_env(crate::config::ENV_PREFIX, env)? {
+        None => None,
+        Some(mut c) => {
+            if c.redirect_url.is_empty() {
+                c.redirect_url = format!("{}{}", cfg.origin(), franshub_oidc::CALLBACK_PATH);
+            }
+            c.cookie_name.get_or_insert_with(|| "fastcluster".into());
+            OidcSettings::new(c.clone())?;
+            Some(c)
+        }
+    };
+    if static_tokens.is_empty() && oidc.is_none() {
+        anyhow::bail!("configure OIDC sign-in or a static tokens file");
+    }
+    Ok(Inputs {
+        policy: Arc::new(policy),
+        static_tokens,
+        oidc,
+    })
+}
+
+fn allowed_hosts(cfg: &Config) -> Vec<String> {
+    let mut hosts = cfg.server.allowed_hosts.clone();
+    let u = &cfg.server.public_url;
+    if let Some(h) = u.host_str() {
+        match u.port() {
+            Some(p) => hosts.push(format!("{h}:{p}")),
+            None => {
+                let default = u.port_or_known_default().unwrap_or(443);
+                hosts.push(h.to_string());
+                hosts.push(format!("{h}:{default}"));
+            }
+        }
+    }
+    hosts
+}
+
+pub async fn build(
+    cfg: Config,
+    inputs: Inputs,
+    client: kube::Client,
+    database_url: &crate::model::Sensitive,
+    stop: CancellationToken,
+) -> anyhow::Result<AppState> {
+    let db = Db::connect(database_url)
+        .await
+        .context("connecting to PostgreSQL")?;
+    let store = Arc::new(PgPlatformStore::new(db.pool().clone()));
+    let audit = Arc::new(Audit::new(store.clone()));
+    let policy = inputs.policy;
+    let oidc = match inputs.oidc {
+        None => None,
+        Some(c) => {
+            let client = Oidc::new(OidcSettings::new(c)?)?;
+            let rt = Arc::new(
+                OidcRuntime::new(client, store.clone(), policy.clone())
+                    .with_audit(audit.clone())
+                    .with_allowed_origins(cfg.allowed_origins()),
+            );
+            rt.start().await?;
+            Some(rt)
+        }
+    };
+    let mut builder = Platform::builder(policy)
+        .static_tokens(inputs.static_tokens)
+        .managed_tokens(store, tokens::PREFIX)
+        .audit(audit.clone())
+        .settings(PlatformSettings {
+            token_max_days: cfg.tokens.max_days,
+            allowed_origins: cfg.allowed_origins(),
+            ..PlatformSettings::default()
+        });
+    if let Some(rt) = &oidc {
+        builder = builder.oidc(rt.clone());
+    }
+    let platform = Arc::new(builder.build()?);
+    let namespace = cfg
+        .kubernetes
+        .release_namespace
+        .clone()
+        .context("kubernetes.releaseNamespace")?;
+    let per_minute = cfg.server.auth_failures_per_minute.max(1);
+    let state = AppState {
+        hosts: Arc::new(allowed_hosts(&cfg)),
+        failures: Arc::new(Buckets::new(f64::from(per_minute) / 60.0, per_minute)),
+        failure_audit: Arc::new(Buckets::new(2.0, 100)),
+        logins: Arc::new(Buckets::new(
+            f64::from(LOGINS_PER_WINDOW) / LOGIN_WINDOW_SECONDS,
+            LOGINS_PER_WINDOW,
+        )),
+        seen_groups: Arc::default(),
+        create_lock: Arc::default(),
+        clusters: Clusters::start(client, namespace, stop.clone()),
+        cfg: Arc::new(cfg),
+        platform,
+        db,
+        audit,
+        oidc,
+        stop,
+    };
+    tokio::spawn(maintain(state.clone()));
+    Ok(state)
+}
+
+async fn maintain(s: AppState) {
+    let mut tick = tokio::time::interval(MAINTAIN_EVERY);
+    loop {
+        tokio::select! {
+            _ = s.stop.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        s.platform.maintain().await;
+        if let Err(e) = s.db.purge_grants().await {
+            tracing::warn!(error = %e, "purging token grants failed");
+        }
+        let cutoff = Utc::now() - chrono::Duration::days(i64::from(s.cfg.audit.retention_days));
+        if let Err(e) = s.audit.purge_older_than(cutoff).await {
+            tracing::warn!(error = %e, "purging old audit events failed");
+        }
+    }
+}
+
+async fn route_not_found() -> ApiError {
+    ApiError::not_found("route")
+}
+
+async fn method_not_allowed() -> ApiError {
+    error(ErrorCode::MethodNotAllowed, "method not allowed")
+}
+
+pub fn router(state: AppState) -> Router {
+    let headers = Arc::new(SecurityHeaders {
+        hsts: (state.cfg.server.public_url.scheme() == "https")
+            .then(|| Duration::from_secs(365 * 24 * 3600)),
+        ..SecurityHeaders::default()
+    });
+    let permits = Arc::new(Semaphore::new(state.cfg.server.max_concurrent_requests));
+    let timeout = Duration::from_secs(state.cfg.server.request_timeout_seconds);
+    let routes = api::router()
+        .method_not_allowed_fallback(method_not_allowed)
+        .merge(mcp::router(&state))
+        .merge(state.platform.oidc_router::<AppState>())
+        .merge(ui::router::<AppState>())
+        .fallback(route_not_found)
+        .with_state(state.clone())
+        .layer(body_limit(MAX_BODY))
+        .layer(middleware::from_fn_with_state(headers, security_headers))
+        .layer(middleware::from_fn(franshub_observe::http_metrics));
+    Router::new()
+        .fallback_service(routes)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            guard::login_limit,
+        ))
+        .layer(middleware::from_fn_with_state(state.clone(), guard::hosts))
+        .layer(middleware::from_fn_with_state(timeout, request_timeout))
+        .layer(middleware::from_fn_with_state(permits, guard::concurrency))
+        .layer(middleware::from_fn_with_state(state, guard::client_addr))
+        .layer(middleware::from_fn(franshub_observe::request_id))
+}
+
+async fn ready(State(s): State<AppState>) -> (StatusCode, &'static str) {
+    if s.clusters.ready() && s.db.ping().await && !s.stop.is_cancelled() {
+        (StatusCode::OK, "ready")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "not ready")
+    }
+}
+
+pub fn ops_router(state: AppState, metrics: Option<Router>) -> Router {
+    let r = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(ready))
+        .with_state(state);
+    match metrics {
+        Some(m) => r.merge(m),
+        None => r,
+    }
+}
+
+pub async fn serve(
+    state: AppState,
+    metrics: Option<Router>,
+    shutdown: impl Future<Output = ()> + Send,
+) -> anyhow::Result<()> {
+    let cfg = state.cfg.clone();
+    let tls = match &cfg.server.tls {
+        Some(t) => Some(franshub_http::server_config(&TlsFiles {
+            cert_file: t.cert_file.clone(),
+            key_file: t.key_file.clone(),
+            client_ca_file: None,
+            client_auth_required: false,
+        })?),
+        None => None,
+    };
+    let main = TcpListener::bind(cfg.server.listen)
+        .await
+        .with_context(|| format!("server.listen: {}", cfg.server.listen))?;
+    let ops = TcpListener::bind(cfg.server.ops_listen)
+        .await
+        .with_context(|| format!("server.opsListen: {}", cfg.server.ops_listen))?;
+    let stop_ops = CancellationToken::new();
+    let ops_task = tokio::spawn(franshub_http::serve(
+        ops,
+        ops_router(state.clone(), metrics),
+        None,
+        stop_ops.clone().cancelled_owned(),
+        ServeOptions::default(),
+    ));
+    let stop = state.stop.clone();
+    tracing::info!(listen = %cfg.server.listen, ops = %cfg.server.ops_listen, version = crate::VERSION, "the console is serving");
+    let signal = async move {
+        shutdown.await;
+        stop.cancel();
+    };
+    franshub_http::serve(main, router(state), tls, signal, ServeOptions::default()).await;
+    stop_ops.cancel();
+    let _ = ops_task.await;
+    Ok(())
+}

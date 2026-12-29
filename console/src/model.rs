@@ -1,0 +1,344 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use crate::error::ErrorCode;
+
+#[derive(Serialize, ToSchema)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: String,
+    #[schema(value_type = Option<Object>)]
+    pub details: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Budget {
+    pub cpu: String,
+    pub memory: String,
+    pub storage: String,
+    #[serde(default = "default_ephemeral")]
+    pub ephemeral_storage: String,
+    pub pods: i32,
+}
+
+fn default_ephemeral() -> String {
+    "20Gi".into()
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub cpu: Option<String>,
+    pub memory: Option<String>,
+    pub ephemeral_storage: Option<String>,
+    pub storage: Option<String>,
+    pub pods: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Condition {
+    pub r#type: String,
+    pub status: String,
+    pub reason: String,
+    pub message: String,
+    pub last_transition_time: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Actions {
+    pub extend: bool,
+    pub delete: bool,
+    pub kubeconfig: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Cluster {
+    pub name: String,
+    pub owner: String,
+    pub own: bool,
+    pub profile: Option<String>,
+    pub kubernetes_version: Option<String>,
+    pub budget: Budget,
+    pub used: Option<Usage>,
+    pub pod_security: Option<String>,
+    pub phase: Option<String>,
+    pub deleting: bool,
+    pub endpoint: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub ttl: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub max_ttl: Option<String>,
+    pub conditions: Vec<Condition>,
+    pub actions: Actions,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ClusterList {
+    pub items: Vec<Cluster>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListQuery {
+    pub limit: Option<u32>,
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateCluster {
+    pub name: String,
+    pub profile: String,
+    pub ttl: Option<String>,
+    pub kubernetes_version: Option<String>,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtendCluster {
+    pub ttl: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub r#type: String,
+    pub reason: String,
+    pub message: String,
+    pub count: i32,
+    pub last_seen: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EventList {
+    pub items: Vec<Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KubeconfigKind {
+    Signin,
+    Temporary,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KubeconfigRequest {
+    pub kind: KubeconfigKind,
+}
+
+pub struct Sensitive(String);
+
+impl Sensitive {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Sensitive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl Serialize for Sensitive {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Kubeconfig {
+    pub kind: KubeconfigKind,
+    #[schema(value_type = String)]
+    pub kubeconfig: Sensitive,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub name: String,
+    pub description: String,
+    pub budget: Budget,
+    pub max_ttl: String,
+    pub default_ttl: String,
+    pub versions: Vec<String>,
+    pub pod_security: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Totals {
+    pub clusters: u32,
+    pub cpu: String,
+    pub memory: String,
+    pub storage: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProfileList {
+    pub items: Vec<Profile>,
+    pub limits: Totals,
+    pub used: Totals,
+    pub remaining: Totals,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct KubeconfigFeatures {
+    pub temporary: bool,
+    pub signin: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Features {
+    pub oidc: bool,
+    pub mcp: bool,
+    pub kubeconfig: KubeconfigFeatures,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PermissionChoice {
+    pub name: String,
+    pub description: String,
+    pub default: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenSettings {
+    pub prefix: String,
+    pub max_days: u32,
+    pub default_days: u32,
+    pub permissions: Vec<PermissionChoice>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    pub version: String,
+    pub features: Features,
+    pub kubernetes_versions: Vec<String>,
+    pub mcp_url: String,
+    pub tokens: TokenSettings,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthKind {
+    Browser,
+    Bearer,
+    StaticToken,
+    ManagedToken,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    pub name: String,
+    pub auth_method: AuthKind,
+    pub owner: Option<String>,
+    pub owner_supported: bool,
+    pub roles: Vec<String>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateToken {
+    pub name: String,
+    pub permissions: Vec<String>,
+    pub expires_in_days: Option<u32>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenState {
+    Active,
+    Expired,
+    Revoked,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Token {
+    pub id: Uuid,
+    pub name: String,
+    pub owner: String,
+    pub permissions: Vec<String>,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub status: TokenState,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreatedToken {
+    #[schema(value_type = String)]
+    pub token: Sensitive,
+    pub info: Token,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TokenList {
+    pub items: Vec<Token>,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditQuery {
+    pub action: Option<String>,
+    pub principal: Option<String>,
+    pub cluster: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+    pub before: Option<i64>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    pub id: i64,
+    pub at: DateTime<Utc>,
+    pub principal: String,
+    pub principal_kind: Option<String>,
+    pub roles: String,
+    pub cluster: Option<String>,
+    pub action: String,
+    #[schema(value_type = Object)]
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditList {
+    pub items: Vec<AuditRecord>,
+    pub next_before: Option<i64>,
+}
+
+pub fn bounded(text: &str, max: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max));
+    for c in text.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}

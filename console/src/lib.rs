@@ -1,0 +1,20 @@
+pub mod access;
+pub mod api;
+pub mod app;
+pub mod audit;
+pub mod cli;
+pub mod cluster;
+pub mod config;
+pub mod crd;
+pub mod db;
+pub mod error;
+pub mod guard;
+pub mod mcp;
+pub mod model;
+pub mod openapi;
+pub mod quantity;
+pub mod service;
+pub mod tokens;
+pub mod ui;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

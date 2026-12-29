@@ -1,0 +1,295 @@
+use axum::Router;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use franshub_auth::AuthMethod;
+use franshub_http::{ApiError, ApiJson, ApiResult};
+
+use crate::access::{self, Caller, owner_name_supported};
+use crate::app::AppState;
+use crate::error::{ErrorCode, error};
+use crate::model::*;
+use crate::{service, tokens};
+
+type Body<T> = Result<ApiJson<T>, ApiError>;
+
+fn body<T>(b: Body<T>) -> Result<T, ApiError> {
+    b.map(|ApiJson(v)| v)
+}
+
+fn query<T>(q: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    q.map(|Query(v)| v)
+        .map_err(|_| error(ErrorCode::BadRequest, "invalid query parameters"))
+}
+
+fn no_store<T: serde::Serialize>(status: StatusCode, v: T) -> Response {
+    let mut r = (status, ApiJson(v)).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+#[utoipa::path(get, path = "/api/v1/info", tag = "meta",
+    description = "Version, features and token settings. tokens.permissions lists what the caller may put into a token; default marks the preselected ones.",
+    responses((status = 200, body = Info), (status = 401, body = ErrorBody)))]
+pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
+    ApiJson(Info {
+        version: crate::VERSION.into(),
+        features: Features {
+            oidc: s.platform.oidc().is_some(),
+            mcp: true,
+            kubeconfig: KubeconfigFeatures {
+                temporary: true,
+                signin: false,
+            },
+        },
+        kubernetes_versions: crate::crd::KUBERNETES_VERSIONS
+            .iter()
+            .map(|v| v.to_string())
+            .collect(),
+        mcp_url: format!("{}{}", s.cfg.origin(), crate::mcp::ROUTE),
+        tokens: TokenSettings {
+            prefix: tokens::PREFIX.into(),
+            max_days: s.cfg.tokens.max_days,
+            default_days: tokens::default_days(&s),
+            permissions: tokens::choices(&s, &caller),
+        },
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/me", tag = "meta",
+    description = "The caller. owner is the name that goes into spec.owner of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
+    responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
+pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
+    ApiJson(Me {
+        name: caller.principal.name.clone(),
+        auth_method: match caller.method {
+            AuthMethod::Session => AuthKind::Browser,
+            AuthMethod::Bearer => AuthKind::Bearer,
+            AuthMethod::StaticToken => AuthKind::StaticToken,
+            AuthMethod::ManagedToken => AuthKind::ManagedToken,
+        },
+        owner_supported: caller.person.as_deref().is_some_and(owner_name_supported),
+        owner: caller.person.clone(),
+        roles: caller.principal.roles.clone(),
+        permissions: access::global_permissions(s.platform.policy(), &caller.principal)
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/profiles", tag = "clusters",
+    description = "Profiles, the limits per owner, and what the caller uses and has left. Needs clusters:read.",
+    responses((status = 200, body = ProfileList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn profiles(
+    State(s): State<AppState>,
+    caller: Caller,
+) -> ApiResult<ApiJson<ProfileList>> {
+    service::profiles(&s, &caller).map(ApiJson)
+}
+
+#[utoipa::path(get, path = "/api/v1/clusters", tag = "clusters",
+    description = "Clusters the caller may see, ordered by name. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read.",
+    params(ListQuery),
+    responses((status = 200, body = ClusterList), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn list_clusters(
+    State(s): State<AppState>,
+    caller: Caller,
+    q: Result<Query<ListQuery>, QueryRejection>,
+) -> ApiResult<ApiJson<ClusterList>> {
+    service::list(&s, &caller, &query(q)?).map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/clusters", tag = "clusters",
+    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. Needs clusters:create.",
+    request_body = CreateCluster,
+    responses(
+        (status = 201, body = Cluster),
+        (status = 400, description = "bad_request, unknown_profile, invalid_ttl, owner_name_not_supported", body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "forbidden, owner_not_allowed, no_owner", body = ErrorBody),
+        (status = 409, description = "name_taken, limit_exceeded (details.limit, details.max, details.used)", body = ErrorBody),
+        (status = 413, body = ErrorBody),
+        (status = 415, body = ErrorBody),
+        (status = 503, description = "busy, unavailable, timeout", body = ErrorBody),
+    ))]
+pub async fn create_cluster(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<CreateCluster>,
+) -> ApiResult<Response> {
+    let c = service::create(s, caller, body(b)).await?;
+    Ok((StatusCode::CREATED, ApiJson(c)).into_response())
+}
+
+#[utoipa::path(get, path = "/api/v1/clusters/{name}", tag = "clusters",
+    description = "One cluster. A cluster of another owner answers like a missing one. Needs clusters:read.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = Cluster), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn get_cluster(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<ApiJson<Cluster>> {
+    service::get(&s, &caller, &name).await.map(ApiJson)
+}
+
+#[utoipa::path(patch, path = "/api/v1/clusters/{name}", tag = "clusters",
+    description = "Extends the lifetime. ttl counts from creation, must end later than now and than the current end, and is at most the maxTtl of the profile. Needs clusters:update.",
+    params(("name" = String, Path)),
+    request_body = ExtendCluster,
+    responses(
+        (status = 200, body = Cluster),
+        (status = 400, description = "bad_request, invalid_ttl", body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, description = "not_an_extension, not_extendable, conflict", body = ErrorBody),
+    ))]
+pub async fn extend_cluster(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    b: Body<ExtendCluster>,
+) -> ApiResult<ApiJson<Cluster>> {
+    service::extend(s, caller, name, body(b)).await.map(ApiJson)
+}
+
+#[utoipa::path(delete, path = "/api/v1/clusters/{name}", tag = "clusters",
+    description = "Starts deletion. Needs clusters:delete.",
+    params(("name" = String, Path)),
+    responses((status = 202, description = "Deletion started"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+pub async fn delete_cluster(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    service::delete(s, caller, name, None).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[utoipa::path(get, path = "/api/v1/clusters/{name}/events", tag = "clusters",
+    description = "Up to 100 events of the cluster, newest first. Messages are untrusted text. Needs clusters:read.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = EventList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn cluster_events(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<ApiJson<EventList>> {
+    service::events(&s, &caller, &name).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
+    description = "The kubeconfig of your own cluster. Needs kubeconfig:read. The answer is not cacheable.",
+    params(("name" = String, Path)),
+    request_body = KubeconfigRequest,
+    responses(
+        (status = 200, body = Kubeconfig),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, description = "kubeconfig_not_ready", body = ErrorBody),
+        (status = 501, description = "kubeconfig_kind_unavailable", body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn kubeconfig(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    b: Body<KubeconfigRequest>,
+) -> ApiResult<Response> {
+    let k = service::kubeconfig(s, caller, name, body(b)).await?;
+    Ok(no_store(StatusCode::OK, k))
+}
+
+#[utoipa::path(get, path = "/api/v1/tokens", tag = "tokens",
+    description = "Your tokens; all tokens with tokens:admin. Needs tokens:read.",
+    responses((status = 200, body = TokenList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
+pub async fn list_tokens(
+    State(s): State<AppState>,
+    caller: Caller,
+) -> ApiResult<ApiJson<TokenList>> {
+    tokens::list(&s, &caller).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/tokens", tag = "tokens",
+    description = "Creates a token that acts for you with a subset of your permissions. Only for a signed-in person. The value is returned once. Needs tokens:write.",
+    request_body = CreateToken,
+    responses(
+        (status = 201, body = CreatedToken),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "forbidden, sign_in_required", body = ErrorBody),
+        (status = 409, description = "token_limit", body = ErrorBody),
+    ))]
+pub async fn create_token(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<CreateToken>,
+) -> ApiResult<Response> {
+    let t = tokens::create(s, caller, body(b)).await?;
+    Ok(no_store(StatusCode::CREATED, t))
+}
+
+#[utoipa::path(delete, path = "/api/v1/tokens/{id}", tag = "tokens",
+    description = "Revokes a token: your own, or any with tokens:admin. Needs tokens:write.",
+    params(("id" = String, Path)),
+    responses((status = 204, description = "Revoked"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn revoke_token(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    tokens::revoke(s, caller, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/audit", tag = "audit",
+    description = "Audit events, newest first. action is exact or a prefix ending in *; limit is 1 to 200, default 50; before is nextBefore of the previous page. Needs audit:read.",
+    params(AuditQuery),
+    responses((status = 200, body = AuditList), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn audit_log(
+    State(s): State<AppState>,
+    caller: Caller,
+    q: Result<Query<AuditQuery>, QueryRejection>,
+) -> ApiResult<ApiJson<AuditList>> {
+    service::audit_log(&s, &caller, query(q)?)
+        .await
+        .map(ApiJson)
+}
+
+#[utoipa::path(get, path = "/api/openapi.json", tag = "meta",
+    description = "This document.",
+    responses((status = 200, description = "OpenAPI 3.1"), (status = 401, body = ErrorBody)))]
+pub async fn openapi_json(_caller: Caller) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        crate::openapi::json(),
+    )
+        .into_response()
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/info", get(info))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/profiles", get(profiles))
+        .route("/api/v1/clusters", get(list_clusters).post(create_cluster))
+        .route(
+            "/api/v1/clusters/{name}",
+            get(get_cluster)
+                .patch(extend_cluster)
+                .delete(delete_cluster),
+        )
+        .route("/api/v1/clusters/{name}/events", get(cluster_events))
+        .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
+        .route("/api/v1/tokens", get(list_tokens).post(create_token))
+        .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/audit", get(audit_log))
+        .route("/api/openapi.json", get(openapi_json))
+}

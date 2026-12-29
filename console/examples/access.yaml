@@ -1,0 +1,10 @@
+bindings:
+  - subject: group:developers
+    role: developer
+    global: true
+  - subject: group:platform
+    role: admin
+    global: true
+  - subject: group:support
+    role: viewer
+    global: true

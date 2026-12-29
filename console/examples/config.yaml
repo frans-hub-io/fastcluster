@@ -1,0 +1,40 @@
+server:
+  listen: 0.0.0.0:8080
+  opsListen: 0.0.0.0:9090
+  publicUrl: https://console.example.com
+  allowedHosts: []
+  trustedProxies:
+    - 198.51.100.0/24
+kubernetes:
+  releaseNamespace: fastcluster-system
+access:
+  file: /etc/fastcluster-console/access.yaml
+tokens:
+  maxDays: 90
+audit:
+  retentionDays: 180
+profiles:
+  - name: small
+    description: One developer, short experiments
+    budget:
+      cpu: "2"
+      memory: 4Gi
+      storage: 10Gi
+      pods: 30
+    maxTtl: 7d
+    defaultTtl: 1d
+  - name: large
+    description: Integration environments
+    budget:
+      cpu: "8"
+      memory: 16Gi
+      storage: 50Gi
+      pods: 100
+    maxTtl: 30d
+    defaultTtl: 7d
+limits:
+  clustersPerOwner: 3
+  totalPerOwner:
+    cpu: "12"
+    memory: 24Gi
+    storage: 80Gi

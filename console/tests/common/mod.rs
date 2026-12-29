@@ -1,0 +1,667 @@
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use fastcluster_console::app::{self, AppState};
+use fastcluster_console::config::Config;
+use fastcluster_console::model::Sensitive;
+use http_body_util::BodyExt;
+use k8s_openapi::api::core::v1::{Event, Namespace, ObjectReference, Secret};
+use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding};
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use kube::api::{Api, PostParams};
+use kube::config::{KubeConfigOptions, Kubeconfig};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+pub const HOST: &str = "console.example.com";
+pub const ORIGIN: &str = "https://console.example.com";
+pub const RELEASE_NS: &str = "fastcluster-system";
+pub const AUDIENCE: &str = "fastcluster-api";
+pub const CLIENT_SECRET: &str = "oidc-client-secret-value-0001";
+pub const STATIC_ADMIN: &str = "static-admin-token-value-0001";
+pub const STATIC_DEV: &str = "static-developer-token-value-0001";
+
+const ACCESS: &str = r#"
+bindings:
+  - subject: group:dev
+    role: developer
+    global: true
+  - subject: group:view
+    role: viewer
+    global: true
+  - subject: group:ops
+    role: admin
+    global: true
+"#;
+
+#[macro_export]
+macro_rules! env_or_skip {
+    () => {
+        match $crate::common::Env::get().await {
+            Some(e) => e,
+            None => {
+                eprintln!("skipped: run hack/test.sh");
+                return;
+            }
+        }
+    };
+}
+
+#[derive(Clone)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+static LOGS: OnceLock<Capture> = OnceLock::new();
+
+pub fn logs() -> String {
+    String::from_utf8_lossy(&LOGS.get().unwrap().0.lock().unwrap()).into_owned()
+}
+
+fn capture_logs() {
+    LOGS.get_or_init(|| {
+        let buf = Capture(Arc::new(Mutex::new(Vec::new())));
+        let writer = buf.clone();
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(
+                fastcluster_console::cli::log_filter("trace"),
+            ))
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .init();
+        buf
+    });
+}
+
+pub struct Env {
+    pub database_url: String,
+    pub admin_kubeconfig: String,
+    pub console_kubeconfig: String,
+}
+
+pub fn unique(prefix: &str) -> String {
+    static N: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
+pub async fn client(path: &str) -> kube::Client {
+    let file = Kubeconfig::read_from(path).unwrap();
+    let config = kube::Config::from_custom_kubeconfig(file, &KubeConfigOptions::default())
+        .await
+        .unwrap();
+    kube::Client::try_from(config).unwrap()
+}
+
+fn from<T: serde::de::DeserializeOwned>(v: Value) -> T {
+    serde_json::from_value(v).unwrap()
+}
+
+async fn ensure<K>(api: Api<K>, object: Value)
+where
+    K: kube::Resource + Clone + std::fmt::Debug + serde::de::DeserializeOwned + serde::Serialize,
+{
+    match api.create(&PostParams::default(), &from(object)).await {
+        Ok(_) => {}
+        Err(kube::Error::Api(e)) if e.code == 409 => {}
+        Err(e) => panic!("{e}"),
+    }
+}
+
+static SETUP: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+async fn install(admin: kube::Client) {
+    let crd: CustomResourceDefinition = serde_yaml_ng::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../charts/fastcluster/templates/fastcluster.franshub.io_virtualclusters.yaml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    ensure::<CustomResourceDefinition>(Api::all(admin.clone()), serde_json::to_value(crd).unwrap())
+        .await;
+    ensure::<Namespace>(
+        Api::all(admin.clone()),
+        json!({"metadata": {"name": RELEASE_NS}}),
+    )
+    .await;
+    ensure::<ClusterRole>(
+        Api::all(admin.clone()),
+        json!({"metadata": {"name": "console"}, "rules": [{
+            "apiGroups": ["fastcluster.franshub.io"],
+            "resources": ["virtualclusters"],
+            "verbs": ["get", "list", "watch", "create", "patch", "delete"],
+        }]}),
+    )
+    .await;
+    let subject =
+        json!([{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "console"}]);
+    ensure::<ClusterRoleBinding>(
+        Api::all(admin.clone()),
+        json!({"metadata": {"name": "console"}, "subjects": subject,
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "console"}}),
+    )
+    .await;
+    ensure::<Role>(
+        Api::namespaced(admin.clone(), RELEASE_NS),
+        json!({"metadata": {"name": "console"}, "rules": [
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]}]}),
+    )
+    .await;
+    ensure::<RoleBinding>(
+        Api::namespaced(admin.clone(), RELEASE_NS),
+        json!({"metadata": {"name": "console"}, "subjects": subject,
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "console"}}),
+    )
+    .await;
+    let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(admin);
+    for _ in 0..200 {
+        if api.list(&Default::default()).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the CRD did not become available");
+}
+
+impl Env {
+    pub async fn get() -> Option<Env> {
+        let var = |k: &str| std::env::var(k).ok();
+        let env = Env {
+            database_url: var("FASTCLUSTER_TEST_DATABASE_URL")?,
+            admin_kubeconfig: var("FASTCLUSTER_TEST_ADMIN_KUBECONFIG")?,
+            console_kubeconfig: var("FASTCLUSTER_TEST_CONSOLE_KUBECONFIG")?,
+        };
+        capture_logs();
+        SETUP
+            .get_or_init(|| async { install(client(&env.admin_kubeconfig).await).await })
+            .await;
+        Some(env)
+    }
+
+    pub async fn database(&self) -> String {
+        let name = unique("console_test").replace('-', "_");
+        let pool = sqlx::PgPool::connect(&self.database_url).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (base, _) = self.database_url.rsplit_once('/').unwrap();
+        format!("{base}/{name}")
+    }
+
+    pub async fn app(&self) -> App {
+        let database = self.database().await;
+        let idp = Idp::start().await;
+        self.replica(&database, &idp).await
+    }
+
+    pub async fn replica(&self, database: &str, idp: &Idp) -> App {
+        let dir = std::env::temp_dir().join(unique("console-cfg"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("access.yaml"), ACCESS).unwrap();
+        std::fs::write(
+            dir.join("tokens"),
+            format!("ops-bot:admin:{STATIC_ADMIN}\nci-bot:developer:{STATIC_DEV}\n"),
+        )
+        .unwrap();
+        let yaml = format!(
+            r#"
+server:
+  publicUrl: {ORIGIN}
+  authFailuresPerMinute: 30
+kubernetes:
+  releaseNamespace: {RELEASE_NS}
+access:
+  file: {dir}/access.yaml
+  staticTokensFile: {dir}/tokens
+profiles:
+  - name: small
+    budget: {{cpu: "1", memory: 1Gi, storage: 1Gi, pods: 10}}
+    maxTtl: 7d
+    defaultTtl: 1d
+  - name: huge
+    budget: {{cpu: "100", memory: 1Gi, storage: 1Gi, pods: 10}}
+    maxTtl: 7d
+limits:
+  clustersPerOwner: 3
+  totalPerOwner: {{cpu: "4", memory: 8Gi, storage: 10Gi}}
+"#,
+            dir = dir.display()
+        );
+        let cfg: Config = serde_yaml_ng::from_str(&yaml).unwrap();
+        cfg.validate().unwrap();
+        let oidc: HashMap<&str, String> = HashMap::from([
+            ("FASTCLUSTER_CONSOLE_OIDC_ISSUER", idp.issuer()),
+            ("FASTCLUSTER_CONSOLE_OIDC_CLIENT_ID", "console".into()),
+            (
+                "FASTCLUSTER_CONSOLE_OIDC_CLIENT_SECRET",
+                CLIENT_SECRET.into(),
+            ),
+            ("FASTCLUSTER_CONSOLE_OIDC_API_AUDIENCE", AUDIENCE.into()),
+        ]);
+        let inputs = app::inputs(&cfg, &|k| oidc.get(k).cloned()).unwrap();
+        let state = app::build(
+            cfg,
+            inputs,
+            client(&self.console_kubeconfig).await,
+            &Sensitive::new(database.to_string()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for _ in 0..200 {
+            if state.clusters.ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(state.clusters.ready());
+        App {
+            router: app::router(state.clone()),
+            state,
+            idp: idp.clone(),
+            admin: client(&self.admin_kubeconfig).await,
+            database: database.to_string(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct App {
+    pub router: Router,
+    pub state: AppState,
+    pub idp: Idp,
+    pub admin: kube::Client,
+    pub database: String,
+}
+
+pub struct Resp {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Value,
+    pub text: String,
+}
+
+impl App {
+    pub async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Resp {
+        let mut rb = Request::builder().method(method).uri(path);
+        if !headers.iter().any(|(k, _)| *k == "host") {
+            rb = rb.header(header::HOST, HOST);
+        }
+        for (k, v) in headers {
+            rb = rb.header(*k, *v);
+        }
+        let req = match body {
+            Some(b) => rb
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => rb.body(Body::empty()),
+        }
+        .unwrap();
+        let r = self.router.clone().oneshot(req).await.unwrap();
+        let status = r.status().as_u16();
+        let headers = r.headers().clone();
+        let bytes = r.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Resp {
+            status,
+            headers,
+            body: serde_json::from_str(&text).unwrap_or(Value::Null),
+            text,
+        }
+    }
+
+    pub async fn call(&self, method: Method, path: &str, token: &str, body: Option<Value>) -> Resp {
+        let auth = format!("Bearer {token}");
+        self.request(method, path, &[("authorization", &auth)], body)
+            .await
+    }
+
+    pub async fn get(&self, path: &str, token: &str) -> Resp {
+        self.call(Method::GET, path, token, None).await
+    }
+
+    pub async fn post(&self, path: &str, token: &str, body: Value) -> Resp {
+        self.call(Method::POST, path, token, Some(body)).await
+    }
+
+    pub async fn create(&self, token: &str, name: &str) -> Resp {
+        self.post(
+            "/api/v1/clusters",
+            token,
+            json!({"name": name, "profile": "small"}),
+        )
+        .await
+    }
+
+    pub async fn kubeconfig(&self, token: &str, name: &str) -> Resp {
+        self.post(
+            &format!("/api/v1/clusters/{name}/kubeconfig"),
+            token,
+            json!({"kind": "temporary"}),
+        )
+        .await
+    }
+
+    pub async fn api_token(&self, owner: &str, permissions: &[&str]) -> (String, String) {
+        let r = self
+            .post(
+                "/api/v1/tokens",
+                owner,
+                json!({"name": "agent", "permissions": permissions}),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        (
+            r.body["token"].as_str().unwrap().into(),
+            r.body["info"]["id"].as_str().unwrap().into(),
+        )
+    }
+
+    pub async fn mcp(&self, token: &str, tool: &str, args: Value) -> Resp {
+        let auth = format!("Bearer {token}");
+        self.request(
+            Method::POST,
+            "/mcp",
+            &[
+                ("authorization", &auth),
+                ("accept", "application/json, text/event-stream"),
+            ],
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}})),
+        )
+        .await
+    }
+
+    pub async fn audit_text(&self) -> String {
+        let pool = sqlx::PgPool::connect(&self.database).await.unwrap();
+        let rows: Vec<String> =
+            sqlx::query_scalar("select row_to_json(a)::text from platform_audit a order by id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        rows.join("\n")
+    }
+
+    pub async fn audit_events(&self, action: &str) -> Vec<Value> {
+        self.audit_text()
+            .await
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["action"] == action)
+            .collect()
+    }
+
+    pub async fn operator(
+        &self,
+        name: &str,
+        label: Option<&str>,
+        common_name: Option<&str>,
+    ) -> Issued {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let vc = api.get(name).await.unwrap();
+        let uid = vc.metadata.uid.clone().unwrap();
+        let ns = format!("vc-{name}-system");
+        ensure::<Namespace>(
+            Api::all(self.admin.clone()),
+            json!({"metadata": {"name": ns}}),
+        )
+        .await;
+        ensure::<Role>(
+            Api::namespaced(self.admin.clone(), &ns),
+            json!({"metadata": {"name": "console"}, "rules": [
+                {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["kubeconfig"], "verbs": ["get"]}]}),
+        )
+        .await;
+        ensure::<RoleBinding>(
+            Api::namespaced(self.admin.clone(), &ns),
+            json!({"metadata": {"name": "console"},
+                "subjects": [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "console"}],
+                "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "console"}}),
+        )
+        .await;
+        let cn = common_name
+            .map(String::from)
+            .unwrap_or_else(|| format!("fastcluster:{}", vc.spec.owner));
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, cn);
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+        params.not_after = time::OffsetDateTime::now_utc() + time::Duration::hours(23);
+        let cert = params.self_signed(&key).unwrap().pem();
+        let key_data = STANDARD.encode(key.serialize_pem());
+        let kubeconfig = format!(
+            "apiVersion: v1\nkind: Config\nusers:\n- name: {name}\n  user:\n    client-certificate-data: {}\n    client-key-data: {key_data}\n",
+            STANDARD.encode(cert)
+        );
+        let secrets: Api<Secret> = Api::namespaced(self.admin.clone(), &ns);
+        let _ = secrets.delete("kubeconfig", &Default::default()).await;
+        ensure::<Secret>(
+            secrets,
+            json!({"metadata": {"name": "kubeconfig",
+                "labels": {"fastcluster.franshub.io/cluster-uid": label.unwrap_or(&uid)}},
+                "data": {"kubeconfig": STANDARD.encode(&kubeconfig)}}),
+        )
+        .await;
+        Issued {
+            uid,
+            kubeconfig,
+            key_data,
+        }
+    }
+
+    pub async fn event(&self, uid: &str, name: &str, message: &str) {
+        let api: Api<Event> = Api::namespaced(self.admin.clone(), RELEASE_NS);
+        let event = Event {
+            metadata: from(json!({"name": unique("event")})),
+            involved_object: ObjectReference {
+                kind: Some("VirtualCluster".into()),
+                name: Some(name.into()),
+                uid: Some(uid.into()),
+                namespace: Some(RELEASE_NS.into()),
+                ..Default::default()
+            },
+            reason: Some("Testing".into()),
+            message: Some(message.into()),
+            type_: Some("Normal".into()),
+            ..Default::default()
+        };
+        api.create(&PostParams::default(), &event).await.unwrap();
+    }
+}
+
+pub struct Issued {
+    pub uid: String,
+    pub kubeconfig: String,
+    pub key_data: String,
+}
+
+type Codes = BTreeMap<String, (String, String, Vec<String>)>;
+
+#[derive(Clone)]
+pub struct Idp {
+    url: String,
+    key: Arc<EcdsaKeyPair>,
+    codes: Arc<Mutex<Codes>>,
+}
+
+fn b64(v: &Value) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap())
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Idp {
+    pub async fn start() -> Idp {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let idp = Idp {
+            url,
+            key: Arc::new(key),
+            codes: Arc::default(),
+        };
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/token", post(token))
+            .route("/jwks", get(jwks))
+            .with_state(idp.clone());
+        std::thread::spawn(move || {
+            let listener = listener.into_std().unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, app).await.unwrap()
+                });
+        });
+        idp
+    }
+
+    pub fn issuer(&self) -> String {
+        self.url.clone()
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let input = format!(
+            "{}.{}",
+            b64(&json!({"alg": "ES256", "typ": "JWT", "kid": "k1"})),
+            b64(claims)
+        );
+        let sig = self
+            .key
+            .sign(&SystemRandom::new(), input.as_bytes())
+            .unwrap();
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+    }
+
+    pub fn jwt(&self, name: &str, groups: &[&str]) -> String {
+        self.sign(&json!({
+            "iss": self.url, "aud": AUDIENCE, "sub": format!("sub-{name}"),
+            "preferred_username": name, "groups": groups, "iat": now(), "exp": now() + 600,
+        }))
+    }
+
+    pub async fn sign_in(&self, app: &App, name: &str, groups: &[&str]) -> String {
+        let r = app.request(Method::GET, "/auth/login", &[], None).await;
+        assert_eq!(r.status, 302, "{}", r.text);
+        let location = url::Url::parse(r.headers[header::LOCATION].to_str().unwrap()).unwrap();
+        let q: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        let code = unique("code");
+        self.codes.lock().unwrap().insert(
+            code.clone(),
+            (
+                q["nonce"].clone(),
+                name.into(),
+                groups.iter().map(|g| g.to_string()).collect(),
+            ),
+        );
+        let login = r.headers[header::SET_COOKIE].to_str().unwrap();
+        let login = login.split(';').next().unwrap().to_string();
+        let r = app
+            .request(
+                Method::GET,
+                &format!("/auth/callback?code={code}&state={}", q["state"]),
+                &[("cookie", &login)],
+                None,
+            )
+            .await;
+        assert_eq!(r.status, 302, "{}", r.text);
+        r.headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok()?.split(';').next())
+            .find(|c| c.starts_with("__Host-fastcluster_session=") && !c.ends_with('='))
+            .expect("a session cookie")
+            .to_string()
+    }
+}
+
+async fn discovery(State(idp): State<Idp>) -> impl IntoResponse {
+    axum::Json(json!({
+        "issuer": idp.url,
+        "authorization_endpoint": format!("{}/authorize", idp.url),
+        "token_endpoint": format!("{}/token", idp.url),
+        "jwks_uri": format!("{}/jwks", idp.url),
+        "response_types_supported": ["code"],
+        "id_token_signing_alg_values_supported": ["ES256"],
+        "code_challenge_methods_supported": ["S256"],
+    }))
+}
+
+async fn jwks(State(idp): State<Idp>) -> impl IntoResponse {
+    let p = idp.key.public_key().as_ref();
+    axum::Json(
+        json!({"keys": [{"kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig", "alg": "ES256",
+        "x": URL_SAFE_NO_PAD.encode(&p[1..33]), "y": URL_SAFE_NO_PAD.encode(&p[33..65])}]}),
+    )
+}
+
+async fn token(
+    State(idp): State<Idp>,
+    Query(_): Query<HashMap<String, String>>,
+    Form(f): Form<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let entry = f
+        .get("code")
+        .and_then(|c| idp.codes.lock().unwrap().remove(c));
+    let Some((nonce, name, groups)) = entry else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": "invalid_grant"})),
+        );
+    };
+    let id_token = idp.sign(&json!({
+        "iss": idp.url, "aud": "console", "sub": format!("sub-{name}"), "nonce": nonce,
+        "preferred_username": name, "groups": groups, "iat": now(), "exp": now() + 600,
+    }));
+    (
+        StatusCode::OK,
+        axum::Json(json!({"id_token": id_token, "access_token": "opaque", "token_type": "Bearer"})),
+    )
+}

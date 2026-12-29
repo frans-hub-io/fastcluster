@@ -34,3 +34,7 @@ go.work.sum
 # .vscode/
 
 bin/
+
+/console/target/
+/console/ui/node_modules/
+/console/ui/dist/

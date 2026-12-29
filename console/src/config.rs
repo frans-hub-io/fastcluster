@@ -1,0 +1,337 @@
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use ipnet::IpNet;
+use serde::Deserialize;
+use url::Url;
+
+use crate::crd::KUBERNETES_VERSIONS;
+use crate::model::Budget;
+use crate::quantity::parse_milli;
+
+pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
+pub const ENV_PREFIX: &str = "FASTCLUSTER_CONSOLE_";
+pub const ENV_DATABASE_URL: &str = "FASTCLUSTER_CONSOLE_DATABASE_URL";
+pub const ENV_DATABASE_URL_FILE: &str = "FASTCLUSTER_CONSOLE_DATABASE_URL_FILE";
+pub const ENV_NAMESPACE: &str = "POD_NAMESPACE";
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/fastcluster-console/config.yaml";
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Config {
+    pub server: Server,
+    #[serde(default)]
+    pub kubernetes: Kubernetes,
+    #[serde(default)]
+    pub database: Database,
+    pub access: Access,
+    #[serde(default)]
+    pub tokens: Tokens,
+    #[serde(default)]
+    pub audit: Audit,
+    #[serde(default)]
+    pub log: Log,
+    pub profiles: Vec<Profile>,
+    pub limits: Limits,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Server {
+    #[serde(default = "listen")]
+    pub listen: SocketAddr,
+    #[serde(default = "ops_listen")]
+    pub ops_listen: SocketAddr,
+    pub public_url: Url,
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    #[serde(default)]
+    pub trusted_proxies: Vec<IpNet>,
+    pub tls: Option<Tls>,
+    #[serde(default = "request_timeout")]
+    pub request_timeout_seconds: u64,
+    #[serde(default = "max_concurrent")]
+    pub max_concurrent_requests: usize,
+    #[serde(default = "failures")]
+    pub auth_failures_per_minute: u32,
+}
+
+fn listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 8080))
+}
+fn ops_listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 9090))
+}
+fn request_timeout() -> u64 {
+    30
+}
+fn max_concurrent() -> usize {
+    256
+}
+fn failures() -> u32 {
+    30
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Tls {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Kubernetes {
+    pub release_namespace: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Database {
+    pub url_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Access {
+    pub file: PathBuf,
+    pub static_tokens_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Tokens {
+    pub max_days: u32,
+}
+
+impl Default for Tokens {
+    fn default() -> Self {
+        Self { max_days: 90 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Audit {
+    pub retention_days: u32,
+}
+
+impl Default for Audit {
+    fn default() -> Self {
+        Self {
+            retention_days: 180,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Log {
+    pub format: String,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            format: "json".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Profile {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub budget: Budget,
+    pub max_ttl: String,
+    #[serde(default)]
+    pub default_ttl: Option<String>,
+    #[serde(default = "versions")]
+    pub versions: Vec<String>,
+    #[serde(default = "pod_security")]
+    pub pod_security: String,
+}
+
+fn versions() -> Vec<String> {
+    KUBERNETES_VERSIONS.iter().map(|v| v.to_string()).collect()
+}
+fn pod_security() -> String {
+    "baseline".into()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Limits {
+    pub clusters_per_owner: u32,
+    pub total_per_owner: TotalLimits,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TotalLimits {
+    pub cpu: String,
+    pub memory: String,
+    pub storage: String,
+}
+
+pub fn ttl_seconds(ttl: &str) -> Option<i64> {
+    let (number, unit) = ttl.split_at_checked(ttl.len().checked_sub(1)?)?;
+    let unit = match unit {
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    if number.is_empty()
+        || number.len() > 6
+        || number.starts_with('0')
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(number.parse::<i64>().ok()? * unit)
+}
+
+pub fn dns_label(s: &str) -> bool {
+    let b = s.as_bytes();
+    let edge = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter().all(|&c| edge(c) || c == b'-')
+        && edge(b[0])
+        && edge(b[b.len() - 1])
+}
+
+fn positive(raw: &str, what: &str) -> anyhow::Result<()> {
+    match parse_milli(raw) {
+        Some(v) if v > 0 => Ok(()),
+        _ => bail!("{what}: `{raw}` is not a positive quantity"),
+    }
+}
+
+impl Profile {
+    pub fn initial_ttl(&self) -> &str {
+        self.default_ttl.as_deref().unwrap_or(&self.max_ttl)
+    }
+}
+
+impl Config {
+    pub fn load(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let path = env(ENV_CONFIG)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_CONFIG_PATH.into());
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
+        let mut c: Config =
+            serde_yaml_ng::from_str(&text).with_context(|| format!("parsing {path}"))?;
+        if let Some(ns) = env(ENV_NAMESPACE).filter(|v| !v.is_empty()) {
+            c.kubernetes.release_namespace.get_or_insert(ns);
+        }
+        c.validate().with_context(|| path.clone())?;
+        Ok(c)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let u = &self.server.public_url;
+        let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
+            bail!("server.publicUrl: must be https (http only for localhost)");
+        }
+        if u.path() != "/" || u.query().is_some() || !u.username().is_empty() {
+            bail!("server.publicUrl: must be an origin without path, query or credentials");
+        }
+        if !self
+            .kubernetes
+            .release_namespace
+            .as_deref()
+            .is_some_and(dns_label)
+        {
+            bail!("kubernetes.releaseNamespace: set it or POD_NAMESPACE");
+        }
+        if self.server.request_timeout_seconds == 0 || self.server.max_concurrent_requests == 0 {
+            bail!("server: the request timeout and concurrency limit must be positive");
+        }
+        if !(1..=365).contains(&self.tokens.max_days) {
+            bail!("tokens.maxDays: 1 to 365");
+        }
+        if self.audit.retention_days == 0 {
+            bail!("audit.retentionDays: at least 1");
+        }
+        if self.profiles.is_empty() {
+            bail!("profiles: at least one is needed");
+        }
+        let mut names = BTreeSet::new();
+        for p in &self.profiles {
+            let at = format!("profile `{}`", p.name);
+            if !dns_label(&p.name) || !names.insert(p.name.as_str()) {
+                bail!("{at}: names are unique DNS labels");
+            }
+            let b = &p.budget;
+            positive(&b.cpu, &at)?;
+            positive(&b.memory, &at)?;
+            positive(&b.storage, &at)?;
+            positive(&b.ephemeral_storage, &at)?;
+            if !(1..=10_000).contains(&b.pods) {
+                bail!("{at}: pods must be 1 to 10000");
+            }
+            if let Some(d) = &p.default_ttl
+                && ttl_seconds(d)
+                    .zip(ttl_seconds(&p.max_ttl))
+                    .is_none_or(|(d, m)| d > m)
+            {
+                bail!("{at}: defaultTtl is hours or days, at most maxTtl");
+            }
+            if ttl_seconds(&p.max_ttl).is_none() {
+                bail!("{at}: maxTtl is hours or days, such as 8h or 30d");
+            }
+            if p.versions.is_empty()
+                || p.versions
+                    .iter()
+                    .any(|v| !KUBERNETES_VERSIONS.contains(&v.as_str()))
+            {
+                bail!(
+                    "{at}: versions must be from {}",
+                    KUBERNETES_VERSIONS.join(", ")
+                );
+            }
+            if !matches!(p.pod_security.as_str(), "baseline" | "restricted") {
+                bail!("{at}: podSecurity is baseline or restricted");
+            }
+        }
+        let t = &self.limits.total_per_owner;
+        positive(&t.cpu, "limits.totalPerOwner.cpu")?;
+        positive(&t.memory, "limits.totalPerOwner.memory")?;
+        positive(&t.storage, "limits.totalPerOwner.storage")?;
+        Ok(())
+    }
+
+    pub fn origin(&self) -> String {
+        self.server.public_url.origin().ascii_serialization()
+    }
+
+    pub fn allowed_origins(&self) -> Vec<String> {
+        let mut v = vec![self.origin()];
+        v.extend(self.server.allowed_origins.iter().cloned());
+        v
+    }
+
+    pub fn database_url(
+        &self,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<crate::model::Sensitive> {
+        if let Some(v) = env(ENV_DATABASE_URL).filter(|v| !v.is_empty()) {
+            return Ok(crate::model::Sensitive::new(v));
+        }
+        let file = env(ENV_DATABASE_URL_FILE)
+            .map(PathBuf::from)
+            .or_else(|| self.database.url_file.clone())
+            .with_context(|| format!("set {ENV_DATABASE_URL} or database.urlFile"))?;
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("reading {}", file.display()))?;
+        Ok(crate::model::Sensitive::new(text.trim().to_string()))
+    }
+}
