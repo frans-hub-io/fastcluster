@@ -196,7 +196,8 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 		Image:         images.Kine,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args: []string{
-			"--endpoint=sqlite:///var/lib/kine/state.db?_journal=WAL&cache=shared&_busy_timeout=30000&_txlock=immediate",
+			// The kine defaults, except synchronous: NORMAL can roll back committed writes after a power failure.
+			"--endpoint=sqlite:///var/lib/kine/state.db?_journal_mode=WAL&_synchronous=FULL&_busy_timeout=30000&_txlock=immediate&_stmt_cache_size=20&cache=shared",
 			"--listen-address=unix:///run/kine/kine.sock",
 			"--metrics-bind-address=0",
 		},
