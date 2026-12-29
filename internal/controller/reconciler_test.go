@@ -4,9 +4,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -21,10 +25,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -35,7 +42,13 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
-var api client.WithWatch
+// api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
+var api, asOperator client.WithWatch
+
+const (
+	operatorNamespace = "fastcluster"
+	operatorAccount   = "fastcluster-operator"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -57,9 +70,50 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if err := installChart(context.Background()); err != nil {
+		panic(err)
+	}
+	restricted := rest.CopyConfig(config)
+	restricted.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:" + operatorNamespace + ":" + operatorAccount,
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated"},
+	}
+	asOperator, err = client.NewWithWatch(restricted, client.Options{Scheme: scheme})
+	if err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
+}
+
+// installChart applies the permissions and admission policies of the chart.
+func installChart(ctx context.Context) error {
+	if err := api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: operatorNamespace}}); err != nil {
+		return err
+	}
+	out, err := exec.CommandContext(ctx, "helm", "template", "fastcluster", filepath.Join("..", "..", "charts", "fastcluster"),
+		"--namespace", operatorNamespace, "--kube-version", "1.37.0",
+		"--show-only", "templates/rbac.yaml", "--show-only", "templates/policies.yaml").Output()
+	if err != nil {
+		return fmt.Errorf("helm template: %w", err)
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+	for {
+		obj := &unstructured.Unstructured{}
+		if err := decoder.Decode(&obj.Object); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return err
+		}
+		if len(obj.Object) == 0 {
+			continue
+		}
+		if err := api.Create(ctx, obj); err != nil {
+			return fmt.Errorf("%s %s: %w", obj.GetKind(), obj.GetName(), err)
+		}
+	}
+	return nil
 }
 
 type harness struct {
@@ -73,7 +127,7 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, virtual: fake.NewClientset(), now: time.Now()}
 	count := func() { h.writes.Add(1) }
-	counted := interceptor.NewClient(api, interceptor.Funcs{
+	counted := interceptor.NewClient(asOperator, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 			count()
 			return c.Create(ctx, o, opts...)
@@ -96,8 +150,9 @@ func newHarness(t *testing.T) *harness {
 		},
 	})
 	h.Reconciler = &Reconciler{
-		Client: counted, APIReader: api, Namespace: "fastcluster",
-		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k"},
+		Client: counted, APIReader: asOperator, Namespace: operatorNamespace, ServiceAccount: operatorAccount,
+		HostAPIPorts:  []int{443, 6443},
+		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient: func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:           func() time.Time { return h.now },
 	}
@@ -152,12 +207,17 @@ func (h *harness) get(obj client.Object, namespace, name string) {
 func (h *harness) controlPlaneUp(name string) {
 	h.t.Helper()
 	ns := names.SystemNamespace(name)
-	sts, deploy := &appsv1.StatefulSet{}, &appsv1.Deployment{}
+	sts := &appsv1.StatefulSet{}
 	h.get(sts, ns, names.ComponentAPIServer)
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
-	h.get(deploy, ns, names.ComponentControllerManager)
-	deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
-	for _, obj := range []client.Object{sts, deploy} {
+	objects := []client.Object{sts}
+	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer} {
+		deploy := &appsv1.Deployment{}
+		h.get(deploy, ns, component)
+		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+		objects = append(objects, deploy)
+	}
+	for _, obj := range objects {
 		if err := api.Status().Update(h.t.Context(), obj); err != nil {
 			h.t.Fatal(err)
 		}

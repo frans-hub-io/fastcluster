@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -79,6 +80,9 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 
 // retainNamespace removes everything except the volumes and the isolation around them.
 func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCluster, ns *corev1.Namespace) (bool, error) {
+	if err := r.bindOperator(ctx, vc); err != nil {
+		return false, err
+	}
 	in := client.InNamespace(ns.Name)
 	background := client.PropagationPolicy(metav1.DeletePropagationBackground)
 	for _, obj := range []client.Object{&appsv1.StatefulSet{}, &appsv1.Deployment{}, &corev1.Pod{}} {
@@ -94,7 +98,7 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	if len(pods.Items) > 0 {
 		return false, nil
 	}
-	for _, obj := range []client.Object{&corev1.Service{}, &corev1.Secret{}, &corev1.ConfigMap{}} {
+	for _, obj := range []client.Object{&corev1.Service{}, &corev1.Secret{}, &corev1.ConfigMap{}, &rbacv1.RoleBinding{}} {
 		if err := r.DeleteAllOf(ctx, obj, in); err != nil {
 			return false, err
 		}

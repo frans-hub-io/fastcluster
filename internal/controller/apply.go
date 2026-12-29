@@ -13,8 +13,10 @@ import (
 	"reflect"
 
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,7 +42,7 @@ func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 
 	live := reflect.New(reflect.TypeOf(desired).Elem()).Interface().(client.Object)
 	key := client.ObjectKeyFromObject(desired)
-	err := r.Get(ctx, key, live)
+	err := r.reader(desired).Get(ctx, key, live)
 	if apierrors.IsNotFound(err) {
 		err = r.Create(ctx, desired)
 		if !apierrors.IsAlreadyExists(err) {
@@ -63,6 +65,15 @@ func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 	updated.SetAnnotations(merge(live.GetAnnotations(), desired.GetAnnotations()))
 	copySpec(desired, updated)
 	return r.Update(ctx, updated)
+}
+
+// reader returns the API server for kinds that the operator may not list across namespaces.
+func (r *Reconciler) reader(obj client.Object) client.Reader {
+	switch obj.(type) {
+	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease:
+		return r.APIReader
+	}
+	return r.Client
 }
 
 // hashed kinds get defaults from the API server, so their live spec never equals the desired one.
@@ -105,7 +116,11 @@ func differs(desired, live client.Object) bool {
 		return !equal.DeepEqual(d.Spec, live.(*networkingv1.NetworkPolicy).Spec)
 	case *corev1.ServiceAccount:
 		return !equal.DeepEqual(d.AutomountServiceAccountToken, live.(*corev1.ServiceAccount).AutomountServiceAccountToken)
-	case *corev1.Namespace, *corev1.PersistentVolumeClaim:
+	case *rbacv1.RoleBinding:
+		return !equal.DeepEqual(d.Subjects, live.(*rbacv1.RoleBinding).Subjects)
+	case *rbacv1.ClusterRoleBinding:
+		return !equal.DeepEqual(d.Subjects, live.(*rbacv1.ClusterRoleBinding).Subjects)
+	case *corev1.Namespace, *corev1.PersistentVolumeClaim, *corev1.ConfigMap, *coordinationv1.Lease:
 		return false
 	}
 	panic(fmt.Sprintf("apply: unsupported type %T", desired))
@@ -132,6 +147,10 @@ func copySpec(desired, target client.Object) {
 		target.(*networkingv1.NetworkPolicy).Spec = d.Spec
 	case *corev1.ServiceAccount:
 		target.(*corev1.ServiceAccount).AutomountServiceAccountToken = d.AutomountServiceAccountToken
+	case *rbacv1.RoleBinding:
+		target.(*rbacv1.RoleBinding).Subjects = d.Subjects
+	case *rbacv1.ClusterRoleBinding:
+		target.(*rbacv1.ClusterRoleBinding).Subjects = d.Subjects
 	}
 }
 

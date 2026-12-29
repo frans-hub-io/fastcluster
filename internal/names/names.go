@@ -16,6 +16,8 @@ const (
 	LabelClusterUID = Prefix + "cluster-uid"
 	// LabelComponent holds the control plane component name.
 	LabelComponent = Prefix + "component"
+	// LabelWorkload marks the namespaces that the host admission policies guard.
+	LabelWorkload = Prefix + "workload"
 	// LabelRetained marks a namespace kept for its volumes.
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner on a retained namespace.
@@ -31,6 +33,11 @@ const (
 	ComponentAPIServer = "apiserver"
 	// ComponentControllerManager is the virtual controller manager.
 	ComponentControllerManager = "controller-manager"
+	// ComponentSyncer copies Pods to the host and their status back. Its ServiceAccount, Lease, Secret and bindings
+	// have the same name.
+	ComponentSyncer = "syncer"
+	// ComponentDNS is the virtual DNS server.
+	ComponentDNS = "coredns"
 
 	// APIService is the Service of the virtual API server.
 	APIService = "kube-apiserver"
@@ -42,6 +49,16 @@ const (
 	PKISecret = "pki"
 	// KubeconfigSecret holds the developer kubeconfig.
 	KubeconfigSecret = "kubeconfig"
+	// StateConfigMap is the record of the syncer. Nobody configures anything through it.
+	StateConfigMap = "syncer-state"
+	// DNSService is the Service of the virtual DNS server.
+	DNSService = "kube-dns"
+
+	// The ClusterRoles come with the chart. The operator may bind these and no others.
+	RoleTenantOperator = "fastcluster-tenant-operator"
+	RoleSyncerWorkload = "fastcluster-syncer-workload"
+	RoleSyncerSystem   = "fastcluster-syncer-system"
+	RoleSyncerCluster  = "fastcluster-syncer-cluster"
 )
 
 // WorkloadNamespace is the host namespace of the developer's Pods.

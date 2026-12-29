@@ -7,9 +7,13 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,11 +38,16 @@ func run() error {
 		images      controlplane.Images
 		metricsAddr string
 		healthAddr  string
+		pullPolicy  string
+		apiPorts    string
 		concurrency int
 	)
 	flag.StringVar(&images.APIServer, "apiserver-image", "", "kube-apiserver image")
 	flag.StringVar(&images.ControllerManager, "controller-manager-image", "", "kube-controller-manager image")
 	flag.StringVar(&images.Kine, "kine-image", "", "kine image")
+	flag.StringVar(&images.Syncer, "syncer-image", "", "FastCluster image with the syncer")
+	flag.StringVar(&pullPolicy, "syncer-image-pull-policy", "IfNotPresent", "pull policy of the syncer image")
+	flag.StringVar(&apiPorts, "host-api-ports", "443,6443", "ports of the host API server that syncers may reach")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
@@ -47,12 +56,21 @@ func run() error {
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options)))
 
-	if images.APIServer == "" || images.ControllerManager == "" || images.Kine == "" {
-		return errors.New("--apiserver-image, --controller-manager-image and --kine-image are required")
+	if images.APIServer == "" || images.ControllerManager == "" || images.Kine == "" || images.Syncer == "" {
+		return errors.New("--apiserver-image, --controller-manager-image, --kine-image and --syncer-image are required")
 	}
-	namespace := os.Getenv("POD_NAMESPACE")
-	if namespace == "" {
-		return errors.New("POD_NAMESPACE is required")
+	images.SyncerPullPolicy = corev1.PullPolicy(pullPolicy)
+	var hostAPIPorts []int
+	for _, value := range strings.Split(apiPorts, ",") {
+		port, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("--host-api-ports: %w", err)
+		}
+		hostAPIPorts = append(hostAPIPorts, port)
+	}
+	namespace, serviceAccount := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_SERVICE_ACCOUNT")
+	if namespace == "" || serviceAccount == "" {
+		return errors.New("POD_NAMESPACE and POD_SERVICE_ACCOUNT are required")
 	}
 
 	scheme := runtime.NewScheme()
@@ -81,13 +99,15 @@ func run() error {
 		return err
 	}
 	if err := (&controller.Reconciler{
-		Client:        mgr.GetClient(),
-		APIReader:     mgr.GetAPIReader(),
-		Images:        images,
-		Namespace:     namespace,
-		VirtualClient: controller.ConnectVirtual,
-		Now:           time.Now,
-		Concurrency:   concurrency,
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		Images:         images,
+		Namespace:      namespace,
+		ServiceAccount: serviceAccount,
+		HostAPIPorts:   hostAPIPorts,
+		VirtualClient:  controller.ConnectVirtual,
+		Now:            time.Now,
+		Concurrency:    concurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}

@@ -64,6 +64,7 @@ metadata:
   name: probe
 spec:
   serviceAccountName: workload
+  automountServiceAccountToken: false
   containers:
     - name: probe
       image: $PROBE_IMAGE
@@ -135,11 +136,23 @@ check "a Pod cannot reach the host API node address" refute reach "vc-$A" "$HOST
 check "a Pod has no host token" refused_with "No such file" kubectl -n "vc-$A" exec probe -- ls /var/run/secrets/kubernetes.io
 
 echo "== budget and Pod Security"
-create() { kubectl -n "vc-$A" run "$1" --image="$PROBE_IMAGE" --restart=Never --dry-run=server --overrides="$2"; }
-check "an ordinary Pod is accepted" create ok '{}'
-check "a privileged Pod is refused" refused_with "violates PodSecurity.*privileged" create bad '{"spec":{"containers":[{"name":"bad","image":"x","securityContext":{"privileged":true}}]}}'
-check "a hostNetwork Pod is refused" refused_with "violates PodSecurity.*hostNetwork" create bad '{"spec":{"hostNetwork":true}}'
-check "a Pod over the CPU budget is refused" refused_with "exceeded quota: budget" create bad '{"spec":{"containers":[{"name":"bad","image":"x","resources":{"limits":{"cpu":"3"},"requests":{"cpu":"10m"}}}]}}'
+create() {
+  local name=$1 spec=$2 container=$3
+  kubectl create --dry-run=server -f - <<YAML
+{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "$name", "namespace": "vc-$A"},
+ "spec": {"serviceAccountName": "workload", "automountServiceAccountToken": false, $spec
+          "containers": [{"name": "c", "image": "$PROBE_IMAGE"$container}]}}
+YAML
+}
+check "an ordinary Pod is accepted" create ok '' ''
+check "a privileged Pod is refused" refused_with "violates PodSecurity.*privileged" create bad '' ', "securityContext": {"privileged": true}'
+check "a hostNetwork Pod is refused" refused_with "violates PodSecurity.*hostNetwork" create bad '"hostNetwork": true,' ''
+check "a Pod over the CPU budget is refused" refused_with "exceeded quota: budget" create bad '' ', "resources": {"limits": {"cpu": "3"}, "requests": {"cpu": "10m"}}'
+check "a Pod with a zero limit is refused" refused_with "minimum cpu usage" create bad '' ', "resources": {"limits": {"cpu": "0"}}'
+check "a Pod that tolerates everything is refused" refused_with "tolerations" create bad '"tolerations": [{"operator": "Exists"}],' ''
+operator_can() { kubectl auth can-i "$@" --as="system:serviceaccount:${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator"; }
+check "the operator cannot read Secrets of the host" refute operator_can get secrets -n kube-system
+check "the operator reads Secrets of its own cluster" operator_can get secrets -n "vc-$A-system"
 check "a NodePort Service is refused" refused_with "exceeded quota: budget" kubectl -n "vc-$A" create service nodeport bad --tcp=80 --dry-run=server
 vc "$A-system" Delete > "$WORK/bad.yaml"
 check "a name ending in -system is refused" refused_with "must not end with -system" kubectl apply --dry-run=server -f "$WORK/bad.yaml"

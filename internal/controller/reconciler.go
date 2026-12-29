@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,7 +49,8 @@ const (
 
 	maxVirtualAnswer = 4 << 20
 
-	ownerBinding = "fastcluster:owner"
+	ownerBinding  = "fastcluster:owner"
+	syncerBinding = "fastcluster:syncer"
 )
 
 // Reconciler brings the host in line with VirtualCluster objects.
@@ -57,8 +59,10 @@ type Reconciler struct {
 	// APIReader bypasses the cache where stale data could cause damage.
 	APIReader client.Reader
 	Images    controlplane.Images
-	// Namespace is the namespace of the operator.
-	Namespace string
+	// Namespace and ServiceAccount identify the operator.
+	Namespace, ServiceAccount string
+	// HostAPIPorts are the ports of the host API server that syncers may reach.
+	HostAPIPorts []int
 	// VirtualClient connects to a virtual API server as administrator.
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
 	Now           func() time.Time
@@ -81,9 +85,10 @@ func CacheOptions() (cache.Options, error) {
 
 func children() []client.Object {
 	return []client.Object{
-		&corev1.Namespace{}, &corev1.Secret{}, &corev1.Service{}, &corev1.ServiceAccount{},
+		&corev1.Namespace{}, &corev1.Service{}, &corev1.ServiceAccount{},
 		&corev1.PersistentVolumeClaim{}, &corev1.ResourceQuota{}, &corev1.LimitRange{},
 		&networkingv1.NetworkPolicy{}, &appsv1.StatefulSet{}, &appsv1.Deployment{},
+		&rbacv1.RoleBinding{}, &rbacv1.ClusterRoleBinding{},
 	}
 }
 
@@ -172,8 +177,12 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	}
 	meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionNamespaceRetained)
 
+	if err := r.bindOperator(ctx, vc); err != nil {
+		return 0, err
+	}
+
 	// Isolation comes before anything that can run.
-	for _, policy := range controlplane.NetworkPolicies(vc, r.Namespace) {
+	for _, policy := range controlplane.NetworkPolicies(vc, r.Namespace, r.HostAPIPorts) {
 		if err := r.apply(ctx, policy); err != nil {
 			return 0, err
 		}
@@ -200,10 +209,15 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 
 	statefulSet := controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash)
 	deployment := controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash)
-	for _, obj := range []client.Object{controlplane.StateVolume(vc), controlplane.APIService(vc), statefulSet, deployment} {
+	for _, obj := range []client.Object{
+		controlplane.StateVolume(vc), controlplane.APIService(vc), controlplane.DNSService(vc), statefulSet, deployment,
+	} {
 		if err := r.apply(ctx, obj); err != nil {
 			return 0, err
 		}
+	}
+	if err := r.applySyncer(ctx, vc, certs.syncerHash); err != nil {
+		return 0, err
 	}
 
 	ready, reason, err := r.controlPlaneReady(ctx, vc)
@@ -214,6 +228,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		if err := r.bootstrap(ctx, vc, certs.root); err != nil {
 			return 0, virtualapi.Error(err)
 		}
+		// The syncer can start only after bootstrap has given it its rights.
+		if ready, err = r.deploymentReady(ctx, vc, names.ComponentSyncer); err != nil {
+			return 0, err
+		}
+		reason = "waiting for the syncer"
+	}
+	if ready {
 		vc.Status.Phase = v1alpha1.PhaseReady
 		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
 		setCondition(vc, v1alpha1.ConditionReady, true, "Available", "")
@@ -283,9 +304,9 @@ func (r *Reconciler) serviceCIDRs(ctx context.Context) ([]string, error) {
 }
 
 type certificates struct {
-	root                                 map[string][]byte
-	apiServerHash, controllerManagerHash string
-	renewAt                              time.Time
+	root                                             map[string][]byte
+	apiServerHash, controllerManagerHash, syncerHash string
+	renewAt                                          time.Time
 }
 
 func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, now time.Time) (*certificates, error) {
@@ -336,11 +357,18 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 	if err != nil {
 		return nil, err
 	}
+	syncer, err := issue(names.ComponentSyncer, func(current map[string][]byte) (map[string][]byte, error) {
+		return controlplane.SyncerSecret(vc, root, current, now)
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &certificates{
+		syncerHash:            controlplane.HashData(syncer),
 		root:                  root,
 		apiServerHash:         controlplane.HashData(apiServer),
 		controllerManagerHash: controlplane.HashData(manager),
-		renewAt:               controlplane.NextRenewal(apiServer.Data, manager.Data, developer.Data),
+		renewAt:               controlplane.NextRenewal(apiServer.Data, manager.Data, developer.Data, syncer.Data),
 	}, nil
 }
 
@@ -372,17 +400,64 @@ func (r *Reconciler) controlPlaneReady(ctx context.Context, vc *v1alpha1.Virtual
 	if api.Status.ObservedGeneration < api.Generation || api.Status.ReadyReplicas < 1 || api.Status.UpdatedReplicas < 1 {
 		return false, "waiting for the API server", nil
 	}
-	manager := &appsv1.Deployment{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: names.ComponentControllerManager}, manager); err != nil {
-		return false, "waiting for the controller manager", client.IgnoreNotFound(err)
-	}
-	if manager.Status.ObservedGeneration < manager.Generation || manager.Status.ReadyReplicas < 1 || manager.Status.UpdatedReplicas < 1 {
-		return false, "waiting for the controller manager", nil
-	}
-	return true, "", nil
+	ready, err := r.deploymentReady(ctx, vc, names.ComponentControllerManager)
+	return ready, "waiting for the controller manager", err
 }
 
-// bootstrap makes the owner cluster-admin inside the virtual cluster.
+func (r *Reconciler) deploymentReady(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (bool, error) {
+	d := &appsv1.Deployment{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, d); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return d.Status.ObservedGeneration >= d.Generation && d.Status.ReadyReplicas > 0 && d.Status.UpdatedReplicas > 0, nil
+}
+
+// bindOperator gives the operator its rights in the two namespaces and waits until the API server knows them.
+func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+	subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Namespace, Name: r.ServiceAccount}
+	for _, b := range controlplane.OperatorBindings(vc, subject) {
+		if err := r.apply(ctx, b); err != nil {
+			return err
+		}
+		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+			err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: b.Namespace, Name: names.PKISecret}, &corev1.Secret{})
+			if apierrors.IsForbidden(err) {
+				return false, nil
+			}
+			return true, client.IgnoreNotFound(err)
+		})
+		if err != nil {
+			return fmt.Errorf("rights in namespace %s: %w", b.Namespace, err)
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, pkiHash string) error {
+	addresses := map[string]string{}
+	for _, name := range []string{names.APIService, names.DNSService} {
+		service := &corev1.Service{}
+		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, service); err != nil {
+			return err
+		}
+		addresses[name] = service.Spec.ClusterIP
+	}
+	objects := []client.Object{
+		controlplane.SyncerServiceAccount(vc), controlplane.SyncerLease(vc), controlplane.SyncerState(vc), controlplane.SyncerClusterBinding(vc),
+	}
+	for _, b := range controlplane.SyncerBindings(vc) {
+		objects = append(objects, b)
+	}
+	objects = append(objects, controlplane.Syncer(vc, r.Images, addresses[names.APIService], addresses[names.DNSService], pkiHash))
+	for _, obj := range objects {
+		if err := r.apply(ctx, obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bootstrap makes the owner and the syncer cluster-admin inside the virtual cluster.
 func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -390,19 +465,28 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster,
 	if err != nil {
 		return err
 	}
-	desired := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: ownerBinding},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: controlplane.OwnerUser(vc)}},
-	}
-	bindings := virtual.RbacV1().ClusterRoleBindings()
-	live, err := bindings.Get(ctx, ownerBinding, metav1.GetOptions{})
-	if err == nil && live.RoleRef != desired.RoleRef {
-		// roleRef is immutable.
-		if err := bindings.Delete(ctx, ownerBinding, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &live.UID}}); err != nil {
+	for name, user := range map[string]string{ownerBinding: controlplane.OwnerUser(vc), syncerBinding: controlplane.SyncerUser} {
+		if err := bindAdmin(ctx, virtual, name, user); err != nil {
 			return err
 		}
-		err = apierrors.NewNotFound(rbacv1.Resource("clusterrolebindings"), ownerBinding)
+	}
+	return nil
+}
+
+func bindAdmin(ctx context.Context, virtual kubernetes.Interface, name, user string) error {
+	desired := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+	}
+	bindings := virtual.RbacV1().ClusterRoleBindings()
+	live, err := bindings.Get(ctx, name, metav1.GetOptions{})
+	if err == nil && live.RoleRef != desired.RoleRef {
+		// roleRef is immutable.
+		if err := bindings.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &live.UID}}); err != nil {
+			return err
+		}
+		err = apierrors.NewNotFound(rbacv1.Resource("clusterrolebindings"), name)
 	}
 	if apierrors.IsNotFound(err) {
 		_, err = bindings.Create(ctx, desired, metav1.CreateOptions{})

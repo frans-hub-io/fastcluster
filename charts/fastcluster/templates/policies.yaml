@@ -1,0 +1,137 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-operator-scope
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*/*"]
+  matchConditions:
+    - name: operator
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "fastcluster.name" . }}'
+  variables:
+    - name: isNamespace
+      expression: request.resource.group == '' && request.resource.resource == 'namespaces'
+    - name: isBinding
+      expression: request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource in ['rolebindings', 'clusterrolebindings']
+  validations:
+    - expression: >-
+        !variables.isNamespace || request.name.startsWith('vc-')
+      message: the operator manages only namespaces with the prefix vc-
+    - expression: >-
+        !variables.isNamespace || request.operation == 'CREATE' || 'fastcluster.franshub.io/cluster-uid' in oldObject.metadata.?labels.orValue({})
+      message: the namespace does not belong to a virtual cluster
+    - expression: >-
+        variables.isNamespace || request.?namespace.orValue('') == '' || request.namespace == '{{ .Release.Namespace }}' || 'fastcluster.franshub.io/cluster-uid' in namespaceObject.metadata.?labels.orValue({})
+      message: the namespace does not belong to a virtual cluster
+    - expression: >-
+        !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
+      message: the operator may bind only the roles of its chart to ServiceAccounts
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-operator-scope
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-operator-scope
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-workload-pods
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/workload
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  variables:
+    - name: containers
+      expression: object.spec.containers + object.spec.?initContainers.orValue([])
+    - name: budgeted
+      expression: "['cpu', 'memory', 'ephemeral-storage']"
+  validations:
+    - expression: >-
+        object.spec.?serviceAccountName.orValue('') == 'workload' && !object.spec.?automountServiceAccountToken.orValue(true)
+      message: the Pod must use the ServiceAccount workload without its token
+    - expression: >-
+        request.operation != 'CREATE' || object.spec.?nodeName.orValue('') == ''
+      message: nodeName is not allowed
+    - expression: >-
+        object.spec.?runtimeClassName.orValue('') == ''
+      message: runtimeClassName is not allowed
+    - expression: >-
+        object.spec.?tolerations.orValue([]).all(t, t.?key.orValue('').startsWith('node.kubernetes.io/'))
+      message: only tolerations of node conditions are allowed
+    - expression: >-
+        !has(object.spec.resources) && !has(object.spec.resourceClaims)
+      message: Pod-level resources and resource claims are not allowed
+    - expression: >-
+        variables.containers.all(c, variables.budgeted.all(r, r in c.?resources.?limits.orValue({}) && quantity(c.resources.limits[r]).isGreaterThan(quantity('0'))))
+      message: every container needs limits above zero for cpu, memory and ephemeral-storage
+    - expression: >-
+        variables.containers.all(c, c.?resources.?requests.orValue({}).all(r, r in variables.budgeted) && c.?resources.?limits.orValue({}).all(r, r in variables.budgeted))
+      message: the resource is not covered by the budget
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v, has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.downwardAPI) || has(v.persistentVolumeClaim) || has(v.image) || (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.secret) || has(s.configMap) || has(s.downwardAPI))))
+      message: the volume type is not allowed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-workload-pods
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-workload-pods
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-workload-objects
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/workload
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  validations:
+    - expression: >-
+        object.?type.orValue('') != 'kubernetes.io/service-account-token'
+      message: ServiceAccount token Secrets are not allowed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-workload-objects
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-workload-objects
+  validationActions: ["Deny"]

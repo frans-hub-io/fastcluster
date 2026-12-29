@@ -32,6 +32,8 @@ const (
 
 	// OwnerUserPrefix keeps developer user names apart from system users.
 	OwnerUserPrefix = "fastcluster:"
+	// SyncerUser cannot collide with an owner: an owner name has no colon.
+	SyncerUser = "system:fastcluster:syncer"
 )
 
 // cas are the certificate authorities, by the key prefix in the PKI Secret.
@@ -116,6 +118,20 @@ anonymous:
   - path: /readyz
 `
 
+// SyncerSecret returns the credentials of the syncer in the virtual cluster.
+func SyncerSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
+		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
+	if err != nil {
+		return nil, err
+	}
+	kubeconfig, err := kubeconfig(vc.Name, "https://"+names.APIHost(vc.Name)+":443", root["serving-ca.crt"], pair)
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{"client.crt": pair.Cert, "client.key": pair.Key, "kubeconfig": kubeconfig}, nil
+}
+
 // ControllerManagerSecret returns the files of the controller manager.
 func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
@@ -193,11 +209,11 @@ func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string) ([]string,
 		names.APIService,
 		names.APIService + "." + ns,
 		names.APIHost(vc.Name),
-		names.APIHost(vc.Name) + "." + clusterDomain,
+		names.APIHost(vc.Name) + "." + ClusterDomain,
 		"kubernetes",
 		"kubernetes.default",
 		"kubernetes.default.svc",
-		"kubernetes.default.svc." + clusterDomain,
+		"kubernetes.default.svc." + ClusterDomain,
 		"localhost",
 	}
 	if vc.Spec.Access.Hostname != "" {

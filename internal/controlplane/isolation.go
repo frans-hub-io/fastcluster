@@ -61,7 +61,7 @@ func Limits(vc *v1alpha1.VirtualCluster) *corev1.LimitRange {
 }
 
 // NetworkPolicies closes both namespaces except for the paths in docs/design.md, section 11.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string) []*networkingv1.NetworkPolicy {
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, hostAPIPorts []int) []*networkingv1.NetworkPolicy {
 	system, workload := names.SystemNamespace(vc.Name), names.WorkloadNamespace(vc.Name)
 	component := func(name string) metav1.LabelSelector {
 		return metav1.LabelSelector{MatchLabels: Labels(vc, name)}
@@ -80,6 +80,11 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string) []*n
 	toAPI := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(system, &apiServer)},
 		Ports: ports(corev1.ProtocolTCP, apiPort),
+	}
+	// A rule without peers is the only standard way to reach a host API server that is not a Pod.
+	var toHostAPI networkingv1.NetworkPolicyEgressRule
+	for _, port := range hostAPIPorts {
+		toHostAPI.Ports = append(toHostAPI.Ports, ports(corev1.ProtocolTCP, port)...)
 	}
 	policy := func(namespace, name string, pods metav1.LabelSelector, ingress []networkingv1.NetworkPolicyIngressRule, egress []networkingv1.NetworkPolicyEgressRule) *networkingv1.NetworkPolicy {
 		return &networkingv1.NetworkPolicy{
@@ -106,6 +111,8 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string) []*n
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, {To: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}}}),
 		policy(system, names.ComponentControllerManager, component(names.ComponentControllerManager), nil,
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI}),
+		policy(system, names.ComponentSyncer, component(names.ComponentSyncer), nil,
+			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI, toHostAPI}),
 		policy(workload, "workload", metav1.LabelSelector{},
 			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
 				{PodSelector: &metav1.LabelSelector{}},

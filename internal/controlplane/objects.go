@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	clusterDomain = "cluster.local"
+	// ClusterDomain is the DNS domain of every virtual cluster.
+	ClusterDomain = "cluster.local"
 	apiPort       = 6443
 	managerPort   = 10257
 	nonRoot       = 65532
@@ -29,6 +30,8 @@ type Images struct {
 	APIServer         string
 	ControllerManager string
 	Kine              string
+	Syncer            string
+	SyncerPullPolicy  corev1.PullPolicy
 }
 
 // disabledControllers do work that belongs to the host. See docs/design.md, section 10.
@@ -77,10 +80,9 @@ func Namespaces(vc *v1alpha1.VirtualCluster) []*corev1.Namespace {
 		}
 		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 	}
-	return []*corev1.Namespace{
-		build(names.SystemNamespace(vc.Name), "restricted"),
-		build(names.WorkloadNamespace(vc.Name), vc.Spec.Isolation.PodSecurity),
-	}
+	workload := build(names.WorkloadNamespace(vc.Name), vc.Spec.Isolation.PodSecurity)
+	workload.Labels[names.LabelWorkload] = "true"
+	return []*corev1.Namespace{build(names.SystemNamespace(vc.Name), "restricted"), workload}
 }
 
 // Secret returns a labelled Secret in the system namespace.
@@ -172,7 +174,7 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 			"--requestheader-extra-headers-prefix=X-Remote-Extra-",
 			"--proxy-client-cert-file=" + pkiDir + "/front-proxy-client.crt",
 			"--proxy-client-key-file=" + pkiDir + "/front-proxy-client.key",
-			"--service-account-issuer=https://kubernetes.default.svc." + clusterDomain,
+			"--service-account-issuer=https://kubernetes.default.svc." + ClusterDomain,
 			"--service-account-key-file=" + pkiDir + "/sa.pub",
 			"--service-account-signing-key-file=" + pkiDir + "/sa.key",
 			"--service-cluster-ip-range=" + strings.Join(serviceCIDRs, ","),
