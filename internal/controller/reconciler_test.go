@@ -4,13 +4,9 @@
 package controller
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -25,13 +21,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -40,14 +33,15 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/testenv"
 )
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
 var api, asOperator client.WithWatch
 
 const (
-	operatorNamespace = "fastcluster"
-	operatorAccount   = "fastcluster-operator"
+	operatorNamespace = testenv.OperatorNamespace
+	operatorAccount   = testenv.OperatorAccount
 )
 
 func TestMain(m *testing.M) {
@@ -70,50 +64,16 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	if err := installChart(context.Background()); err != nil {
+	if err := testenv.InstallChart(context.Background(), api, filepath.Join("..", "..")); err != nil {
 		panic(err)
 	}
-	restricted := rest.CopyConfig(config)
-	restricted.Impersonate = rest.ImpersonationConfig{
-		UserName: "system:serviceaccount:" + operatorNamespace + ":" + operatorAccount,
-		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNamespace, "system:authenticated"},
-	}
-	asOperator, err = client.NewWithWatch(restricted, client.Options{Scheme: scheme})
+	asOperator, err = client.NewWithWatch(testenv.As(config, operatorNamespace, operatorAccount), client.Options{Scheme: scheme})
 	if err != nil {
 		panic(err)
 	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
-}
-
-// installChart applies the permissions and admission policies of the chart.
-func installChart(ctx context.Context) error {
-	if err := api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: operatorNamespace}}); err != nil {
-		return err
-	}
-	out, err := exec.CommandContext(ctx, "helm", "template", "fastcluster", filepath.Join("..", "..", "charts", "fastcluster"),
-		"--namespace", operatorNamespace, "--kube-version", "1.37.0",
-		"--show-only", "templates/rbac.yaml", "--show-only", "templates/policies.yaml").Output()
-	if err != nil {
-		return fmt.Errorf("helm template: %w", err)
-	}
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
-	for {
-		obj := &unstructured.Unstructured{}
-		if err := decoder.Decode(&obj.Object); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return err
-		}
-		if len(obj.Object) == 0 {
-			continue
-		}
-		if err := api.Create(ctx, obj); err != nil {
-			return fmt.Errorf("%s %s: %w", obj.GetKind(), obj.GetName(), err)
-		}
-	}
-	return nil
 }
 
 type harness struct {

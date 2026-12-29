@@ -1,0 +1,99 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+// Package syncer runs the Pods of one virtual cluster on the host and reports their state back.
+//
+// One rule carries the safety of the developer's data: a host object is never deleted because its virtual object is
+// absent. See docs/design.md, section 13.
+package syncer
+
+import (
+	"context"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
+)
+
+const (
+	// Finalizer keeps a virtual object until its host object is gone.
+	Finalizer = names.Prefix + "host"
+
+	// AnnotationIgnored lists the virtual fields that have no effect.
+	AnnotationIgnored = names.Prefix + "ignored-fields"
+	// AnnotationRenewAt is the time at which the tokens in a Secret are due for renewal.
+	AnnotationRenewAt = names.Prefix + "renew-at"
+
+	// ConditionFieldsIgnored tells the developer about ignored fields after the Event has expired.
+	ConditionFieldsIgnored corev1.PodConditionType = names.Prefix + "FieldsIgnored"
+)
+
+// Cluster identifies the virtual cluster that a syncer serves.
+type Cluster struct {
+	Name, UID              string
+	APIAddress, DNSAddress string
+	Domain                 string
+}
+
+func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }
+
+func (c Cluster) labels() map[string]string {
+	return map[string]string{names.LabelCluster: c.Name, names.LabelClusterUID: c.UID}
+}
+
+func (c Cluster) owns(obj metav1.Object) bool {
+	return obj != nil && obj.GetLabels()[names.LabelClusterUID] == c.UID
+}
+
+func (c Cluster) options() translate.Options {
+	return translate.Options{
+		Namespace: c.workload(), OwnerLabels: c.labels(),
+		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain,
+	}
+}
+
+// Side is one of the two clusters. Client may read from a cache; Live never does.
+type Side struct {
+	client.Client
+	Live client.Reader
+}
+
+// validIdentity checks what a hostile API server could have sent, before it is used in a name, a log or a path.
+func validIdentity(obj metav1.Object) bool {
+	return len(validation.IsDNS1123Label(obj.GetNamespace())) == 0 &&
+		len(validation.IsDNS1123Subdomain(obj.GetName())) == 0 &&
+		isUUID(string(obj.GetUID()))
+}
+
+func isUUID(s string) bool {
+	if len(s) != len(uuid.NewUUID()) {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if r != '-' {
+				return false
+			}
+		case (r < '0' || r > '9') && (r < 'a' || r > 'f'):
+			return false
+		}
+	}
+	return true
+}
+
+// matches reports whether a host object belongs to exactly this virtual object.
+func (c Cluster) matches(host, virtual metav1.Object) bool {
+	return c.owns(host) && host.GetAnnotations()[translate.AnnotationUID] == string(virtual.GetUID())
+}
+
+// live reads an object without the cache and returns false when it does not exist.
+func live(ctx context.Context, r client.Reader, namespace, name string, obj client.Object) (bool, error) {
+	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, obj)
+	return err == nil, client.IgnoreNotFound(err)
+}

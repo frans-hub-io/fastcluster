@@ -37,6 +37,7 @@ jobs:
       - run: make image
       - run: test/e2e/setup.sh
       - run: test/e2e/stage1.sh
+      - run: test/e2e/stage2.sh
       - name: Diagnostics
         if: failure()
         run: |

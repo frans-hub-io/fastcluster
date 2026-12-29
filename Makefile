@@ -10,6 +10,7 @@ generate:
 
 build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o bin/operator-linux-$(GOARCH) ./cmd/operator
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o bin/syncer-linux-$(GOARCH) ./cmd/syncer
 
 image: build
 	docker build --build-arg TARGETARCH=$(GOARCH) -t $(IMAGE) .

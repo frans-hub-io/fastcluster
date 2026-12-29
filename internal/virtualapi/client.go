@@ -21,14 +21,27 @@ var errRedirect = errors.New("the virtual API server answered with a redirect")
 // NewClient returns a client that reads at most limit bytes of each answer and never follows a redirect. One virtual
 // cluster must not be able to use up the memory of a process that serves all of them.
 func NewClient(config *rest.Config, limit int64) (kubernetes.Interface, error) {
-	config = rest.CopyConfig(config)
+	config = NoRedirects(config)
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper { return limiter{next, limit} })
-	client, err := rest.HTTPClientFor(config)
-	if err != nil {
-		return nil, err
+	return kubernetes.NewForConfig(config)
+}
+
+// NoRedirects returns a copy of the configuration whose clients fail on a redirect instead of following it.
+func NoRedirects(config *rest.Config) *rest.Config {
+	config = rest.CopyConfig(config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper { return noRedirects{next} })
+	return config
+}
+
+type noRedirects struct{ next http.RoundTripper }
+
+func (n noRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := n.next.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {
+		_ = resp.Body.Close()
+		return nil, errRedirect
 	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
-	return kubernetes.NewForConfigAndClient(config, client)
+	return resp, err
 }
 
 type limiter struct {
