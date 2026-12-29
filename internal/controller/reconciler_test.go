@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -221,6 +222,45 @@ func TestNameRules(t *testing.T) {
 	bad.Spec.Owner = "system:admin"
 	if err := h.Client.Create(t.Context(), bad, client.DryRunAll); err == nil {
 		t.Error("an owner with a system: prefix was accepted")
+	}
+}
+
+func TestTeamIsImmutable(t *testing.T) {
+	h := newHarness(t)
+	for team, ok := range map[string]bool{
+		"payments":              true,
+		strings.Repeat("x", 63): true,
+		strings.Repeat("x", 64): false,
+		"Payments":              false,
+		"a.b":                   false,
+		"-a":                    false,
+	} {
+		vc := cluster("team-name")
+		vc.Spec.Team = team
+		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != ok {
+			t.Errorf("%s: %v", team, err)
+		}
+	}
+	with, without := cluster("team-with"), cluster("team-without")
+	with.Spec.Team = "payments"
+	h.create(with)
+	h.create(without)
+	for name, patch := range map[string]string{
+		"team-with":    `{"spec":{"team":null}}`,
+		"team-without": `{"spec":{"team":"payments"}}`,
+	} {
+		vc := cluster(name)
+		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(patch))); err == nil || !strings.Contains(err.Error(), "team is immutable") {
+			t.Errorf("%s: %v", name, err)
+		}
+		vc = cluster(name)
+		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ttl":"9d"}}`))); err != nil {
+			t.Errorf("%s: another field: %v", name, err)
+		}
+	}
+	vc := cluster("team-with")
+	if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"team":"billing"}}`))); err == nil {
+		t.Error("the team was changed")
 	}
 }
 

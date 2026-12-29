@@ -10,12 +10,20 @@ import (
 )
 
 // VirtualClusterSpec is the desired state, written only by the administrator.
+// +kubebuilder:validation:XValidation:rule="has(self.team) == has(oldSelf.team) && (!has(self.team) || self.team == oldSelf.team)",message="team is immutable"
 type VirtualClusterSpec struct {
 	// Owner is the user who gets cluster-admin inside the virtual cluster.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._%+@-]*$`
 	Owner string `json:"owner"`
+
+	// Team is the team whose quota this cluster also counts against. It gives nobody rights and cannot be set, changed
+	// or removed after creation.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +optional
+	Team string `json:"team,omitempty"`
 
 	// KubernetesVersion is the minor version of the virtual control plane.
 	// +kubebuilder:validation:Enum="1.37"

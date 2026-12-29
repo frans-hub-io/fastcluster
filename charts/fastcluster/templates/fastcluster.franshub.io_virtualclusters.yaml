@@ -229,6 +229,13 @@ spec:
                 x-kubernetes-validations:
                 - message: only one class can be the default
                   rule: self.filter(c, has(c.default) && c.default).size() <= 1
+              team:
+                description: |-
+                  Team is the team whose quota this cluster also counts against. It gives nobody rights and cannot be set, changed
+                  or removed after creation.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               ttl:
                 description: TTL is the lifetime counted from creation, in hours or
                   days, for example 90d. Unset means no expiry.
@@ -238,6 +245,10 @@ spec:
             - budget
             - owner
             type: object
+            x-kubernetes-validations:
+            - message: team is immutable
+              rule: has(self.team) == has(oldSelf.team) && (!has(self.team) || self.team
+                == oldSelf.team)
           status:
             description: VirtualClusterStatus is the observed state.
             properties:
