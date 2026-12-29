@@ -126,7 +126,7 @@ metadata:
     {{- include "fastcluster.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["pods", "secrets", "configmaps", "services"]
+    resources: ["pods", "secrets", "configmaps", "services", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
   - apiGroups: [""]
     resources: ["events", "resourcequotas"]
@@ -157,4 +157,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]

@@ -19,6 +19,7 @@ import (
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -89,6 +90,15 @@ func TestMain(m *testing.M) {
 	if err := hostAPI.Create(context.Background(), node); err != nil {
 		panic(err)
 	}
+	for name, reclaim := range map[string]corev1.PersistentVolumeReclaimPolicy{"fast": corev1.PersistentVolumeReclaimDelete, "secret": corev1.PersistentVolumeReclaimRetain} {
+		class := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name}, Provisioner: "disks.example.com", Parameters: map[string]string{"pool": "internal"},
+			ReclaimPolicy: &reclaim, VolumeBindingMode: new(storagev1.VolumeBindingWaitForFirstConsumer), AllowVolumeExpansion: new(true),
+		}
+		if err := hostAPI.Create(context.Background(), class); err != nil {
+			panic(err)
+		}
+	}
 	code := m.Run()
 	_ = errors.Join(hostEnv.Stop(), virtualEnv.Stop())
 	os.Exit(code)
@@ -150,6 +160,7 @@ type world struct {
 	host      client.Client
 	virtual   client.Client
 	stop      func()
+	sweeper   *Sweeper
 
 	mu    sync.Mutex
 	verbs []string // host writes, such as "delete Pod grace=1"
@@ -164,7 +175,8 @@ func newWorld(t *testing.T) *world {
 	n := clusters.Add(1)
 	w := &world{T: t, host: hostAPI, virtual: virtualAPI, namespace: fmt.Sprintf("shop-%d", n), stop: func() {}}
 	w.budget.Store(-1)
-	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local"}
+	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local",
+		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast"}
 	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	vc.Spec.Isolation.PodSecurity = "baseline"
 	vc.Spec.Budget = v1alpha1.Budget{CPU: resource.MustParse("100"), Memory: resource.MustParse("100Gi"), Storage: resource.MustParse("10Gi"), EphemeralStorage: resource.MustParse("200Gi"), Pods: 100}
@@ -209,6 +221,13 @@ func newWorld(t *testing.T) *world {
 			_ = syncer.Update(context.Background(), &s)
 			_ = virtualAPI.Delete(context.Background(), &s)
 		}
+		claims := &corev1.PersistentVolumeClaimList{}
+		_ = virtualAPI.List(context.Background(), claims, client.InNamespace(w.namespace))
+		for _, c := range claims.Items {
+			c.Finalizers = nil
+			_ = syncer.Update(context.Background(), &c)
+			_ = virtualAPI.Delete(context.Background(), &c)
+		}
 		_ = virtualAPI.List(context.Background(), pods, client.InNamespace(w.namespace))
 		for _, p := range pods.Items {
 			p.Finalizers = nil
@@ -240,7 +259,7 @@ func (w *world) start() {
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	w.must(err)
-	_, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress}, func(h, v Side) (Side, Side) {
+	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress}, func(h, v Side) (Side, Side) {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)
@@ -754,6 +773,39 @@ func TestNodes(t *testing.T) {
 	w.eventually("a cordon is visible", func() bool {
 		return w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-1"}, node) == nil && node.Spec.Unschedulable
 	})
+	if a := node.Status.Addresses; len(a) != 1 || a[0].Address != "127.0.0.1" || node.Status.DaemonEndpoints.KubeletEndpoint.Port != controlplane.StreamingPort {
+		t.Errorf("kubelet address %+v %+v", a, node.Status.DaemonEndpoints)
+	}
+
+	// A node that no longer qualifies stays as long as a Pod runs there, and so does one that is gone.
+	second := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "host-2"}}
+	w.must(w.host.Create(t.Context(), second))
+	defer func() { _ = w.host.Delete(context.Background(), second) }()
+	second.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	w.must(w.host.Status().Update(t.Context(), second))
+	seen := func() *corev1.Node {
+		n := &corev1.Node{}
+		if w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-2"}, n) != nil {
+			return nil
+		}
+		return n
+	}
+	w.eventually("the second node is visible", func() bool { return seen() != nil })
+	w.pod("there", nil)
+	w.eventually("the Pod is on the host", func() bool { return w.hostPod("there") != nil })
+	w.must(w.host.SubResource("binding").Create(t.Context(), w.hostPod("there"), &corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "host-2"}}))
+	w.eventually("the Pod is bound", func() bool { return w.virtualPod("there").Spec.NodeName == "host-2" })
+	w.must(w.host.Delete(t.Context(), second))
+	w.eventually("the node is unknown", func() bool {
+		n := seen()
+		return n != nil && len(n.Status.Conditions) == 1 && n.Status.Conditions[0].Status == corev1.ConditionUnknown
+	})
+	w.must(w.virtual.Delete(t.Context(), w.virtualPod("there")))
+	w.kubeletStop("there")
+	w.gone("there")
+	w.stop()
+	w.start() // Instead of a minute until the next look.
+	w.eventually("the node is removed", func() bool { return seen() == nil })
 }
 
 // watchless lets the interceptor wrap a client that cannot watch.

@@ -54,7 +54,7 @@ func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind
 	if err := r.Virtual.Get(ctx, key, known); client.IgnoreNotFound(err) != nil {
 		return err
 	}
-	cacheKey := kind + "/" + key.String()
+	cacheKey := copyKey(kind, key)
 	if version, ok := r.copies.Load(cacheKey); ok && known.ResourceVersion != "" && version == known.ResourceVersion {
 		return nil
 	}
@@ -70,6 +70,8 @@ func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind
 	r.copies.Store(cacheKey, source.GetResourceVersion())
 	return nil
 }
+
+func copyKey(kind string, key client.ObjectKey) string { return kind + "/" + key.String() }
 
 func metadata(kind string) *metav1.PartialObjectMetadata {
 	m := &metav1.PartialObjectMetadata{}

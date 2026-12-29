@@ -321,6 +321,53 @@ func TestOwnerBindingIsRestored(t *testing.T) {
 	}
 }
 
+func TestSyncerStateBecomesConditions(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("state")
+	vc.Spec.StorageClasses = []v1alpha1.StorageClass{{Name: "a", Default: true}, {Name: "b", Default: true}}
+	if err := api.Create(t.Context(), vc.DeepCopy()); err == nil {
+		t.Error("two default classes were accepted")
+	}
+	vc.Spec.StorageClasses[0].Default = false
+	h.create(vc)
+	vc = h.ready("state")
+	if meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused) || meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld) {
+		t.Errorf("conditions %+v", vc.Status.Conditions)
+	}
+	syncer := &appsv1.Deployment{}
+	h.get(syncer, names.SystemNamespace("state"), names.ComponentSyncer)
+	if command := strings.Join(syncer.Spec.Template.Spec.Containers[0].Command, " "); !strings.Contains(command, "--storage-classes=a,b --default-storage-class=b") {
+		t.Error(command)
+	}
+
+	state := &corev1.ConfigMap{}
+	h.get(state, names.SystemNamespace("state"), names.StateConfigMap)
+	token := strings.Repeat("a", 64)
+	write := func(data map[string]string) *v1alpha1.VirtualCluster {
+		state.Data = data
+		if err := api.Update(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		return h.mustReconcile("state")
+	}
+	vc = write(map[string]string{
+		names.StatePaused: "another database\x1b[31m", names.StateAcceptToken: token, names.StateHeldCount: "2", names.StateHeld: "Pod a u1\nService b u2",
+	})
+	paused := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused)
+	held := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld)
+	if paused.Status != metav1.ConditionTrue || paused.Message != "another database?[31m; accept token "+token {
+		t.Errorf("%+v", paused)
+	}
+	if held.Status != metav1.ConditionTrue || !strings.HasSuffix(held.Message, ": Pod a u1, Service b u2") {
+		t.Errorf("%+v", held)
+	}
+	vc = write(map[string]string{names.StatePaused: strings.Repeat("x", 100000), names.StateAcceptToken: "no token", names.StateHeldCount: "-1", names.StateHeld: "y"})
+	paused = meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused)
+	if len(paused.Message) > 600 || strings.Contains(paused.Message, "token") || meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld) {
+		t.Errorf("conditions %+v", vc.Status.Conditions)
+	}
+}
+
 func TestDNS(t *testing.T) {
 	h := newHarness(t)
 	vc := cluster("dns")

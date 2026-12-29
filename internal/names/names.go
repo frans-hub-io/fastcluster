@@ -54,6 +54,11 @@ const (
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.
 	StateConfigMap = "syncer-state"
+	// These are the keys of StateConfigMap that the operator reads.
+	StatePaused      = "paused"
+	StateHeld        = "held"
+	StateHeldCount   = "heldCount"
+	StateAcceptToken = "acceptToken"
 	// DNSService is the Service of the virtual DNS server.
 	DNSService = "kube-dns"
 

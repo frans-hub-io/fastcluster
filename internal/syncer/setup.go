@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -41,7 +42,12 @@ func HostCache(c Cluster) cache.Options {
 			Namespaces: map[string]cache.Config{c.workload(): {}},
 			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
 		},
-		&corev1.Node{}: {},
+		&corev1.PersistentVolumeClaim{}: {
+			Namespaces: map[string]cache.Config{c.workload(): {}},
+			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
+		},
+		&corev1.Node{}:            {},
+		&storagev1.StorageClass{}: {},
 	}}
 }
 
@@ -57,7 +63,7 @@ func virtualKey(host client.Object) []reconcile.Request {
 }
 
 // Setup registers everything on the manager of the virtual cluster. wrap lets tests watch and break requests.
-func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, wrap func(host, virtual Side) (Side, Side)) (*Guard, error) {
+func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, wrap func(host, virtual Side) (Side, Side)) (*Sweeper, error) {
 	hostSide := Side{Client: host.GetClient(), Live: host.GetAPIReader()}
 	virtualSide := Side{Client: mgr.GetClient(), Live: mgr.GetAPIReader()}
 	if wrap != nil {
@@ -74,12 +80,15 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
 		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
 	}
+	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: mgr.GetEventRecorder("fastcluster")}
+	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
 		Handler: (&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}).Handler(),
 	}
 
-	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook)); err != nil {
+	sweeper := &Sweeper{pods}
+	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook), mgr.Add(sweeper)); err != nil {
 		return nil, err
 	}
 
@@ -123,14 +132,34 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		return nil, err
 	}
 
+	if err := ctrl.NewControllerManagedBy(mgr).Named("persistentvolumeclaim").
+		For(&corev1.PersistentVolumeClaim{}).
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.PersistentVolumeClaim{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, claim *corev1.PersistentVolumeClaim) []reconcile.Request {
+				return virtualKey(claim)
+			}))).
+		Complete(claims); err != nil {
+		return nil, err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).Named("storageclass").
+		For(&storagev1.StorageClass{}).
+		WatchesRawSource(source.Kind(host.GetCache(), &storagev1.StorageClass{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, class *storagev1.StorageClass) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(class)}}
+			}))).
+		Complete(classes); err != nil {
+		return nil, err
+	}
+
 	sameName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, node *corev1.Node) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(node)}}
 	})
 	err := ctrl.NewControllerManagedBy(mgr).Named("node").
 		For(&corev1.Node{}, builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Node{}, sameName)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(nodes)
-	return guard, err
+	return sweeper, err
 }
 
 // Wait returns when the virtual API server answers and the operator has given the syncer its rights.

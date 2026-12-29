@@ -25,6 +25,14 @@ type VirtualClusterSpec struct {
 	// Budget limits what the developer's Pods and volumes may use on the host.
 	Budget Budget `json:"budget"`
 
+	// StorageClasses are the host StorageClasses that the developer may use. Unset means no volumes.
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:XValidation:rule="self.filter(c, has(c.default) && c.default).size() <= 1",message="only one class can be the default"
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	StorageClasses []StorageClass `json:"storageClasses,omitempty"`
+
 	// ControlPlane configures the virtual control plane.
 	// +optional
 	ControlPlane ControlPlane `json:"controlPlane,omitempty"`
@@ -49,6 +57,17 @@ type VirtualClusterSpec struct {
 	// DeletionPolicy selects what survives deletion of the VirtualCluster.
 	// +kubebuilder:default={persistentVolumeClaims: "Retain"}
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// StorageClass allows one host StorageClass.
+type StorageClass struct {
+	// Name of the host StorageClass. The virtual cluster has a class of the same name.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+	// Default makes it the default class of the virtual cluster.
+	// +optional
+	Default bool `json:"default,omitempty"`
 }
 
 // Budget is enforced with a ResourceQuota on the host.
@@ -154,6 +173,11 @@ const (
 	ConditionQuotaApplied      = "QuotaApplied"
 	ConditionNamespaceRetained = "NamespaceRetained"
 	ConditionExpiring          = "Expiring"
+	// ConditionDeletionPaused is true while the syncer does not write to the host, because the virtual database is not
+	// the one that it knows.
+	ConditionDeletionPaused = "DeletionPaused"
+	// ConditionHostObjectsHeld is true while the host has objects that the virtual cluster does not know.
+	ConditionHostObjectsHeld = "HostObjectsHeld"
 )
 
 // VirtualClusterStatus is the observed state.

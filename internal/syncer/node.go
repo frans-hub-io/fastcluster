@@ -33,12 +33,33 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{RequeueAfter: pausedRetry}, nil
 	}
 	host := &corev1.Node{}
-	if err := r.Host.Get(ctx, req.NamespacedName, host); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+	hostErr := r.Host.Get(ctx, req.NamespacedName, host)
+	if client.IgnoreNotFound(hostErr) != nil {
+		return ctrl.Result{}, hostErr
 	}
 	virtual := &corev1.Node{}
 	err := r.Virtual.Get(ctx, req.NamespacedName, virtual)
 	missing := apierrors.IsNotFound(err)
+	if err == nil && (hostErr != nil || !usable(host)) {
+		// Logs and exec of the Pods that still run there need the Node.
+		used, err := r.used(ctx, req.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !used {
+			return ctrl.Result{}, client.IgnoreNotFound(r.Virtual.Delete(ctx, virtual, client.Preconditions{UID: &virtual.UID}))
+		}
+	}
+	if hostErr != nil {
+		if missing {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{RequeueAfter: unusedRetry}, client.IgnoreNotFound(r.unknown(ctx, virtual))
+	}
+	result := ctrl.Result{}
+	if !usable(host) {
+		result.RequeueAfter = unusedRetry
+	}
 	switch {
 	case client.IgnoreNotFound(err) != nil:
 		return ctrl.Result{}, err
@@ -74,10 +95,40 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	updated := virtual.DeepCopy()
 	updated.Status = nodeStatus(host, quota)
+	updated.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: r.Cluster.NodeAddress}}
+	updated.Status.DaemonEndpoints.KubeletEndpoint.Port = controlplane.StreamingPort
 	if equality.Semantic.DeepEqual(virtual.Status, updated.Status) {
-		return ctrl.Result{}, nil
+		return result, nil
 	}
-	return ctrl.Result{}, client.IgnoreNotFound(r.Virtual.Status().Patch(ctx, updated, client.MergeFrom(virtual)))
+	return result, client.IgnoreNotFound(r.Virtual.Status().Patch(ctx, updated, client.MergeFrom(virtual)))
+}
+
+// used reports whether a Pod of this cluster is still on the node, on either side.
+func (r *NodeReconciler) used(ctx context.Context, node string) (bool, error) {
+	pods := &corev1.PodList{}
+	if err := r.Host.List(ctx, pods, client.InNamespace(r.Cluster.workload())); err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return p.Spec.NodeName == node }) {
+		return true, nil
+	}
+	if err := r.Virtual.List(ctx, pods); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return p.Spec.NodeName == node && !terminal(&p) }), nil
+}
+
+// unknown shows that nobody reports about the node any more.
+func (r *NodeReconciler) unknown(ctx context.Context, virtual *corev1.Node) error {
+	updated := virtual.DeepCopy()
+	for i, c := range updated.Status.Conditions {
+		if c.Type == corev1.NodeReady && c.Status != corev1.ConditionUnknown {
+			updated.Status.Conditions[i].Status, updated.Status.Conditions[i].Reason = corev1.ConditionUnknown, "HostNodeGone"
+			updated.Status.Conditions[i].LastTransitionTime = metav1.Now()
+			return r.Virtual.Status().Patch(ctx, updated, client.MergeFrom(virtual))
+		}
+	}
+	return nil
 }
 
 // usable reports whether Pods without tolerations may run on the node. Taints of node conditions come and go.

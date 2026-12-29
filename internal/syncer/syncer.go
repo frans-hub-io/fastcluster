@@ -40,6 +40,9 @@ type Cluster struct {
 	Domain                 string
 	// NodeAddress is where the virtual API server reaches the servers of the syncer.
 	NodeAddress string
+	// StorageClasses are the host classes that the developer may use.
+	StorageClasses      []string
+	DefaultStorageClass string
 }
 
 func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -26,7 +27,7 @@ const (
 	keySystem   = "kubeSystemUID"
 	keyEpoch    = "epoch"
 	keyNext     = "next"
-	keyPaused   = "paused"
+	keyPaused   = names.StatePaused
 	bumpPeriod  = time.Minute
 	watchPeriod = 5 * time.Second
 )
@@ -108,7 +109,7 @@ func (g *Guard) read(ctx context.Context) (*record, error) {
 }
 
 func (g *Guard) hostEmpty(ctx context.Context) (bool, error) {
-	for _, list := range []client.ObjectList{&corev1.PodList{}, &corev1.ServiceList{}} {
+	for _, list := range []client.ObjectList{&corev1.PodList{}, &corev1.ServiceList{}, &corev1.PersistentVolumeClaimList{}} {
 		err := g.Host.Live.List(ctx, list, client.InNamespace(g.Cluster.workload()), client.MatchingLabels{names.LabelClusterUID: g.Cluster.UID}, client.Limit(1))
 		if err != nil || meta.LenList(list) > 0 {
 			return false, err
@@ -183,7 +184,11 @@ func (g *Guard) Advance(ctx context.Context) error {
 }
 
 func (g *Guard) writeHost(ctx context.Context, r *record, epoch, next string) error {
-	r.host.Data = map[string]string{keySystem: r.system, keyEpoch: epoch, keyNext: next}
+	if r.host.Data == nil {
+		r.host.Data = map[string]string{}
+	}
+	maps.Copy(r.host.Data, map[string]string{keySystem: r.system, keyEpoch: epoch, keyNext: next})
+	delete(r.host.Data, keyPaused)
 	return g.Host.Update(ctx, r.host)
 }
 
@@ -222,6 +227,9 @@ func (g *Guard) Start(ctx context.Context) error {
 				log.FromContext(ctx).Error(err, "Cannot check the database")
 			} else {
 				nextBump = time.Now().Add(bumpPeriod)
+				if err := g.report(ctx); err != nil {
+					log.FromContext(ctx).Error(err, "Cannot report held objects")
+				}
 			}
 		}
 		if !sleep(ctx, watchPeriod) {

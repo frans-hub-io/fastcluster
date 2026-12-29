@@ -202,6 +202,33 @@ spec:
                 minLength: 1
                 pattern: ^[A-Za-z0-9][A-Za-z0-9._%+@-]*$
                 type: string
+              storageClasses:
+                description: StorageClasses are the host StorageClasses that the developer
+                  may use. Unset means no volumes.
+                items:
+                  description: StorageClass allows one host StorageClass.
+                  properties:
+                    default:
+                      description: Default makes it the default class of the virtual
+                        cluster.
+                      type: boolean
+                    name:
+                      description: Name of the host StorageClass. The virtual cluster
+                        has a class of the same name.
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 20
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: only one class can be the default
+                  rule: self.filter(c, has(c.default) && c.default).size() <= 1
               ttl:
                 description: TTL is the lifetime counted from creation, in hours or
                   days, for example 90d. Unset means no expiry.

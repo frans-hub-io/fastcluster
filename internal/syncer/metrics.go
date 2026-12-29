@@ -12,9 +12,9 @@ var (
 	pausedMetric = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "fastcluster_syncer_paused", Help: "1 while host writes are stopped because the virtual database is not the known one.",
 	})
-	heldMetric = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "fastcluster_syncer_held_pods", Help: "Host Pods without a virtual Pod. The syncer never deletes them on its own.",
-	})
+	heldMetric = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "fastcluster_syncer_held_objects", Help: "Host objects without a virtual one. The syncer never deletes them on its own.",
+	}, []string{"kind"})
 	rejectedMetric = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "fastcluster_syncer_pod_refusals_total", Help: "Refused attempts to run a virtual Pod on the host.",
 	}, []string{"reason"})

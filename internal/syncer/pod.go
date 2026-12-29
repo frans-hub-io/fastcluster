@@ -22,7 +22,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -31,6 +30,7 @@ import (
 const (
 	pausedRetry = 5 * time.Second
 	budgetRetry = 30 * time.Second
+	unusedRetry = time.Minute
 
 	reasonRejected = "FastClusterRejected"
 	reasonBudget   = "BudgetExceeded"
@@ -50,7 +50,8 @@ type PodReconciler struct {
 
 	copies copies
 	renew  sync.Map // virtual Pod UID to time.Time
-	held   held
+	// copying is held for reading while a Pod is created, so that its copies are not taken for unused ones.
+	copying sync.RWMutex
 }
 
 // Reconcile implements reconcile.Reconciler. The cases are the table in docs/design.md, section 5.
@@ -68,7 +69,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return ctrl.Result{}, err
 		}
 		if !found {
-			return ctrl.Result{}, r.hold(ctx, req)
+			return ctrl.Result{}, nil // A host Pod without a virtual one is held, see Guard.
 		}
 	} else if err != nil {
 		return ctrl.Result{}, err
@@ -114,14 +115,14 @@ func (r *PodReconciler) hostPod(ctx context.Context, virtual *corev1.Pod) (*core
 }
 
 // budgetExists proves that the host namespace is the prepared one, and not a new or half restored one.
-func (r *PodReconciler) budgetExists(ctx context.Context) error {
+func budgetExists(ctx context.Context, host Side, c Cluster) error {
 	quota := &corev1.ResourceQuota{}
-	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), controlplane.BudgetName, quota)
+	found, err := live(ctx, host.Live, c.workload(), controlplane.BudgetName, quota)
 	if err != nil {
 		return err
 	}
-	if !found || !r.Cluster.owns(quota) {
-		return fmt.Errorf("the host namespace %s has no budget of this cluster", r.Cluster.workload())
+	if !found || !c.owns(quota) {
+		return fmt.Errorf("the host namespace %s has no budget of this cluster", c.workload())
 	}
 	return nil
 }
@@ -134,7 +135,7 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	if terminal(virtual) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.budgetExists(ctx); err != nil {
+	if err := budgetExists(ctx, r.Host, r.Cluster); err != nil {
 		return ctrl.Result{}, err
 	}
 	if virtual.Spec.NodeName != "" {
@@ -148,6 +149,8 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	r.copying.RLock()
+	defer r.copying.RUnlock()
 	links, err := r.serviceLinks(ctx, virtual.Namespace)
 	if err != nil {
 		return r.hostRefusal(ctx, virtual, err)
@@ -161,6 +164,11 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
 	if len(pod.Ignored) > 0 {
 		pod.Host.Annotations[AnnotationIgnored] = shorten(strings.Join(pod.Ignored, ", "), 1000)
+	}
+	if conflict, err := r.claimConflict(ctx, pod.Host); err != nil {
+		return ctrl.Result{}, err
+	} else if conflict != "" {
+		return ctrl.Result{RequeueAfter: budgetRetry}, r.refuse(ctx, virtual, reasonVolumeInUse, conflict)
 	}
 	if err := r.addFinalizer(ctx, virtual); err != nil {
 		return ctrl.Result{}, err
@@ -264,7 +272,7 @@ func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if err := r.budgetExists(ctx); err != nil {
+	if err := budgetExists(ctx, r.Host, r.Cluster); err != nil {
 		return ctrl.Result{}, err
 	}
 	if virtual.DeletionGracePeriodSeconds == nil || *virtual.DeletionGracePeriodSeconds != 0 {
@@ -399,34 +407,4 @@ func shorten(s string, limit int) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:limit-3], "") + "..."
-}
-
-// held are host Pods without a virtual one.
-type held struct {
-	sync.Mutex
-	names map[types.NamespacedName]bool
-}
-
-// hold reports a host Pod whose virtual Pod does not exist. It is not deleted: the virtual database may have lost it.
-func (r *PodReconciler) hold(ctx context.Context, req reconcile.Request) error {
-	host := &corev1.Pod{}
-	err := r.Host.Get(ctx, client.ObjectKey{Namespace: r.Cluster.workload(), Name: translate.HostName(req.Namespace, req.Name)}, host)
-	if client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	r.held.Lock()
-	defer r.held.Unlock()
-	if r.held.names == nil {
-		r.held.names = map[types.NamespacedName]bool{}
-	}
-	if err == nil && r.Cluster.owns(host) {
-		if !r.held.names[req.NamespacedName] {
-			log.FromContext(ctx).Info("Holding a host Pod without a virtual Pod", "hostPod", host.Name)
-		}
-		r.held.names[req.NamespacedName] = true
-	} else {
-		delete(r.held.names, req.NamespacedName)
-	}
-	heldMetric.Set(float64(len(r.held.names)))
-	return nil
 }

@@ -112,6 +112,42 @@ func TestHostPolicies(t *testing.T) {
 		p.Spec.Containers[0].Resources.Limits = limits
 		refused(t, name, "limits above zero", api.Create(t.Context(), p, client.DryRunAll))
 	}
+	service := func(change func(*corev1.ServiceSpec)) *corev1.Service {
+		s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
+		change(&s.Spec)
+		return s
+	}
+	if err := api.Create(t.Context(), service(func(*corev1.ServiceSpec) {}), client.DryRunAll); err != nil {
+		t.Errorf("a correct Service: %v", err)
+	}
+	refused(t, "ExternalName Service", "ClusterIP", api.Create(t.Context(), service(func(s *corev1.ServiceSpec) {
+		s.Type, s.ExternalName = corev1.ServiceTypeExternalName, "example.com"
+	}), client.DryRunAll))
+	refused(t, "external address", "ClusterIP", api.Create(t.Context(), service(func(s *corev1.ServiceSpec) { s.ExternalIPs = []string{"192.0.2.1"} }), client.DryRunAll))
+
+	claim := func(change func(*corev1.PersistentVolumeClaimSpec)) *corev1.PersistentVolumeClaim {
+		c := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "c"}, Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		}}
+		change(&c.Spec)
+		return c
+	}
+	if err := api.Create(t.Context(), claim(func(*corev1.PersistentVolumeClaimSpec) {}), client.DryRunAll); err != nil {
+		t.Errorf("a correct claim: %v", err)
+	}
+	for name, change := range map[string]func(*corev1.PersistentVolumeClaimSpec){
+		"volumeName": func(s *corev1.PersistentVolumeClaimSpec) { s.VolumeName = "pv-of-somebody" },
+		"selector": func(s *corev1.PersistentVolumeClaimSpec) {
+			s.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}
+		},
+		"dataSource": func(s *corev1.PersistentVolumeClaimSpec) {
+			s.DataSource = &corev1.TypedLocalObjectReference{Kind: "PersistentVolumeClaim", Name: "other"}
+		},
+		"volumeAttributesClassName": func(s *corev1.PersistentVolumeClaimSpec) { s.VolumeAttributesClassName = new("gold") },
+	} {
+		refused(t, name, "denied request", api.Create(t.Context(), claim(change), client.DryRunAll))
+	}
 	refused(t, "token Secret", "token Secrets", api.Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s", Annotations: map[string]string{corev1.ServiceAccountNameKey: names.WorkloadServiceAccount}},
 		Type:       corev1.SecretTypeServiceAccountToken,

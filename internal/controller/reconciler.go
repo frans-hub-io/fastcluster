@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -43,7 +45,8 @@ import (
 )
 
 const (
-	resyncPeriod  = 10 * time.Minute
+	// The state record of the syncer is read this often. Watching it would need a cluster-wide right.
+	resyncPeriod  = 2 * time.Minute
 	retryPeriod   = 5 * time.Second
 	expiryWarning = 7 * 24 * time.Hour
 
@@ -222,6 +225,10 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		}
 	}
 	if err := r.applySyncer(ctx, vc, addresses, certs.syncerHash); err != nil {
+		return 0, err
+	}
+
+	if err := r.readSyncerState(ctx, vc); err != nil {
 		return 0, err
 	}
 
@@ -511,6 +518,48 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster,
 		}
 	}
 	return nil
+}
+
+// readSyncerState copies the record of the syncer into conditions. The syncer talks to an API that a developer controls,
+// so its record is not trusted: only known keys, only the expected form, and never more than fits into a condition.
+func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+	state := &corev1.ConfigMap{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(controlplane.SyncerState(vc)), state); err != nil {
+		return err
+	}
+	paused, reason, message := state.Data[names.StatePaused] != "", "DatabaseKnown", ""
+	if paused {
+		reason, message = "DatabaseUnknown", printable(state.Data[names.StatePaused], 500)
+		if token := state.Data[names.StateAcceptToken]; acceptTokenForm.MatchString(token) {
+			message += "; accept token " + token
+		}
+	}
+	setCondition(vc, v1alpha1.ConditionDeletionPaused, paused, reason, message)
+
+	count, err := strconv.ParseUint(state.Data[names.StateHeldCount], 10, 31)
+	held := err == nil && count > 0
+	reason, message = "None", ""
+	if held {
+		reason = "VirtualObjectMissing"
+		message = fmt.Sprintf("%d host objects have no virtual object: %s", count,
+			printable(strings.ReplaceAll(state.Data[names.StateHeld], "\n", ", "), 2000))
+	}
+	setCondition(vc, v1alpha1.ConditionHostObjectsHeld, held, reason, message)
+	return nil
+}
+
+var acceptTokenForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func printable(s string, limit int) string {
+	if len(s) > limit {
+		s = s[:limit] + "..."
+	}
+	return strings.Map(func(c rune) rune {
+		if c < ' ' || c > '~' {
+			return '?'
+		}
+		return c
+	}, s)
 }
 
 func applyRole(ctx context.Context, virtual kubernetes.Interface, name string, rules []rbacv1.PolicyRule) error {

@@ -4,6 +4,8 @@
 package controlplane
 
 import (
+	"strings"
+
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -80,6 +82,14 @@ func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
 func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
+	var classes []string
+	defaultClass := ""
+	for _, class := range vc.Spec.StorageClasses {
+		classes = append(classes, class.Name)
+		if class.Default {
+			defaultClass = class.Name
+		}
+	}
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -115,6 +125,8 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pki
 							"--cluster-domain=" + ClusterDomain,
 							"--node-address=" + addresses.Syncer,
 							"--server-dir=" + pkiDir,
+							"--storage-classes=" + strings.Join(classes, ","),
+							"--default-storage-class=" + defaultClass,
 						},
 						Resources:       resources("50m", "96Mi", "1", "512Mi"),
 						LivenessProbe:   probe("/healthz"),

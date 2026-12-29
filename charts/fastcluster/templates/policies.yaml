@@ -120,11 +120,20 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["secrets"]
+        resources: ["secrets", "services", "persistentvolumeclaims"]
   validations:
     - expression: >-
-        object.?type.orValue('') != 'kubernetes.io/service-account-token'
+        request.resource.resource != 'secrets' || object.?type.orValue('') != 'kubernetes.io/service-account-token'
       message: ServiceAccount token Secrets are not allowed
+    - expression: >-
+        request.resource.resource != 'services' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP' && object.spec.?externalIPs.orValue([]).size() == 0)
+      message: only Services of the type ClusterIP without external addresses are allowed
+    - expression: >-
+        request.resource.resource != 'persistentvolumeclaims' || request.operation != 'CREATE' || object.spec.?volumeName.orValue('') == ''
+      message: volumeName is chosen by the host
+    - expression: >-
+        request.resource.resource != 'persistentvolumeclaims' || !(has(object.spec.selector) || has(object.spec.dataSource) || has(object.spec.dataSourceRef) || object.spec.?volumeAttributesClassName.orValue('') != '')
+      message: only new and empty volumes are allowed
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
