@@ -103,6 +103,43 @@ check "the workload survives an empty database" value_is "$B_UID" kubectl -n "vc
 echo "== deletion"
 va delete ns shop --timeout=120s > /dev/null
 check "deleting a virtual namespace removes its host Pods" count_is 0 kubectl -n "vc-$A" get pods
+
+echo "== old copy of the database"
+SYSTEM_A="vc-$A-system"
+OPERATOR_NS=${OPERATOR_NAMESPACE:-fastcluster}
+operator() { kubectl -n "$OPERATOR_NS" scale deploy -l app.kubernetes.io/name=fastcluster-operator --replicas="$1" > /dev/null; }
+api() {
+  kubectl -n "$SYSTEM_A" scale sts apiserver --replicas="$1" > /dev/null
+  if [[ "$1" == 0 ]]; then kubectl -n "$SYSTEM_A" wait pod/apiserver-0 --for=delete --timeout=120s > /dev/null; else kubectl -n "$SYSTEM_A" rollout status sts/apiserver --timeout=120s > /dev/null; fi
+}
+host_uids() { kubectl -n "vc-$A" get pods -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort; }
+operator 0
+kubectl -n "$OPERATOR_NS" wait pod -l app.kubernetes.io/name=fastcluster-operator --for=delete --timeout=60s > /dev/null
+VOLUME=$(kubectl -n "$SYSTEM_A" get pvc state -o jsonpath='{.spec.volumeName}')
+NODE=$(kubectl get pv "$VOLUME" -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}')
+DIR=$(kubectl get pv "$VOLUME" -o jsonpath='{.spec.hostPath.path}{.spec.local.path}')
+va create ns old > /dev/null
+va -n old create deployment gone --image="$IMAGE" > /dev/null
+va -n old rollout status deploy/gone --timeout=120s > /dev/null
+api 0
+docker exec "$NODE" cp -a "$DIR" "$DIR.copy"
+api 1
+eventually va get ns old > /dev/null
+va -n old delete deploy gone --timeout=60s > /dev/null
+eventually count_is 0 kubectl -n "vc-$A" get pods > /dev/null
+va -n old create deployment late --image="$IMAGE" > /dev/null
+check "work continues before the restore" va -n old rollout status deploy/late --timeout=120s
+sleep 130
+host_uids > "$WORK/uids"
+api 0
+docker exec "$NODE" sh -c "rm -rf '$DIR' && mv '$DIR.copy' '$DIR'"
+api 1
+paused_a() { [[ -n $(kubectl -n "$SYSTEM_A" get cm syncer-state -o jsonpath='{.data.paused}') ]]; }
+check "an old copy pauses the syncer" long_wait paused_a
+sleep 45
+check "an old copy neither deletes nor creates a host Pod" diff "$WORK/uids" <(host_uids)
+operator 1
+
 kubectl delete vc "$A" "$B" --timeout=180s > /dev/null
 check "deleting the clusters removes the namespaces" count_is 0 kubectl get ns "vc-$A" "vc-$B" "vc-$A-system" "vc-$B-system" --ignore-not-found
 
