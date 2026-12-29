@@ -57,6 +57,7 @@ var update = flag.Bool("update", false, "rewrite testdata/podspec.golden")
 // silent are the fields that have no effect on the host Pod by design. Everything else must be translated or rejected.
 var silent = regexp.MustCompile(`^spec\.(` + strings.Join([]string{
 	`serviceAccountName`, `serviceAccount`, `automountServiceAccountToken`, `nodeName`, `subdomain`,
+	`hostUsers`, // The test sets true, the default. TestUserNamespaces covers false.
 	`topologySpreadConstraints\[\]\.matchLabelKeys\[\]`,
 	`affinity\.pod(Anti)?Affinity\..*\.(mis)?matchLabelKeys\[\]`,
 	`(c|initC|ephemeralC)ontainers\[\]\.resizePolicy\[\]\.resourceName`,
@@ -68,7 +69,7 @@ var silent = regexp.MustCompile(`^spec\.(` + strings.Join([]string{
 // Run with -update after a review.
 func TestEveryFieldHasADecision(t *testing.T) {
 	opts := options()
-	opts.ServiceEnv = func(string) []corev1.EnvVar { return []corev1.EnvVar{{Name: "LINK"}} }
+	opts.ServiceLinks = "links"
 	var lines []string
 	walk(reflect.TypeFor[corev1.PodSpec](), "spec", nil, func(path string, steps []step) {
 		p, parent := pod(nil), pod(nil)
@@ -86,10 +87,18 @@ func TestEveryFieldHasADecision(t *testing.T) {
 			outcome = "rejected"
 		case len(baseErrs) > 0:
 			outcome = "parent rejected"
+		case len(got.Ignored) > len(base.Ignored):
+			outcome = "ignored"
 		case silent.MatchString(path):
 			outcome = "no effect"
 		case equality.Semantic.DeepEqual(got, base):
-			t.Errorf("%s is ignored without an error", path)
+			reported := slices.ContainsFunc(got.Ignored, func(ignored string) bool {
+				return strings.HasPrefix(path, strings.ReplaceAll(ignored, "[0]", "[]"))
+			})
+			if !reported {
+				t.Errorf("%s is ignored without an error", path)
+			}
+			outcome = "ignored"
 		}
 		if outcome != "parent rejected" {
 			lines = append(lines, outcome+" "+path)
@@ -211,16 +220,14 @@ func fill(v reflect.Value) bool {
 
 func TestForbidden(t *testing.T) {
 	spec := map[string]func(*corev1.PodSpec){
-		"spec.hostNetwork":        func(s *corev1.PodSpec) { s.HostNetwork = true },
-		"spec.hostPID":            func(s *corev1.PodSpec) { s.HostPID = true },
-		"spec.hostIPC":            func(s *corev1.PodSpec) { s.HostIPC = true },
-		"spec.priorityClassName":  func(s *corev1.PodSpec) { s.PriorityClassName = "system-node-critical" },
-		"spec.priority":           func(s *corev1.PodSpec) { s.Priority = new(int32(10)) },
-		"spec.runtimeClassName":   func(s *corev1.PodSpec) { s.RuntimeClassName = new("x") },
-		"spec.schedulerName":      func(s *corev1.PodSpec) { s.SchedulerName = "x" },
-		"spec.hostUsers":          func(s *corev1.PodSpec) { s.HostUsers = new(true) },
-		"spec.tolerations[0]":     func(s *corev1.PodSpec) { s.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}} },
-		"spec.nodeSelector[role]": func(s *corev1.PodSpec) { s.NodeSelector = map[string]string{"role": "x"} },
+		"spec.hostNetwork":                   func(s *corev1.PodSpec) { s.HostNetwork = true },
+		"spec.hostPID":                       func(s *corev1.PodSpec) { s.HostPID = true },
+		"spec.hostIPC":                       func(s *corev1.PodSpec) { s.HostIPC = true },
+		"spec.runtimeClassName":              func(s *corev1.PodSpec) { s.RuntimeClassName = new("x") },
+		"spec.resources":                     func(s *corev1.PodSpec) { s.Resources = &corev1.ResourceRequirements{} },
+		"spec.terminationGracePeriodSeconds": func(s *corev1.PodSpec) { s.TerminationGracePeriodSeconds = new(int64(86401)) },
+		"spec.schedulerName":                 func(s *corev1.PodSpec) { s.SchedulerName = "x" },
+		"spec.nodeSelector[role]":            func(s *corev1.PodSpec) { s.NodeSelector = map[string]string{"role": "x"} },
 		"spec.volumes[0].hostPath": func(s *corev1.PodSpec) {
 			s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 		},
@@ -284,6 +291,9 @@ func TestForbidden(t *testing.T) {
 				}
 			})
 			full := fmt.Sprintf("spec.%s[0].%s", kind, want)
+			if kind == "ephemeralContainers" && strings.HasPrefix(want, "resources") {
+				full = "spec.ephemeralContainers[0].resources" // Refused as a whole.
+			}
 			if _, errs := TranslatePod(p, options()); len(errs) != 1 || errs[0].Field != full {
 				t.Errorf("%s: got %v", full, errs)
 			}
@@ -291,15 +301,96 @@ func TestForbidden(t *testing.T) {
 	}
 }
 
-func TestDaemonSetTolerationsAreAcceptedAndDropped(t *testing.T) {
+func TestIgnoredFieldsAreReportedAndNotCopied(t *testing.T) {
 	p := pod(func(p *corev1.Pod) {
+		p.Spec.PriorityClassName, p.Spec.Priority = "system-node-critical", new(int32(2000001000))
 		p.Spec.Tolerations = []corev1.Toleration{
 			{Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
-			{Key: corev1.TaintNodeUnschedulable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+			{Operator: corev1.TolerationOpExists},
 		}
 	})
-	if got := mustTranslate(t, p).Host.Spec.Tolerations; got != nil {
-		t.Errorf("copied %v", got)
+	out := mustTranslate(t, p)
+	if s := out.Host.Spec; s.Tolerations != nil || s.PriorityClassName != "" || s.Priority != nil {
+		t.Error("copied to the host")
+	}
+	if !slices.Equal(out.Ignored, []string{"spec.priorityClassName", "spec.tolerations[1]"}) {
+		t.Errorf("ignored %v", out.Ignored)
+	}
+}
+
+func TestResources(t *testing.T) {
+	list := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	for name, c := range map[string]struct {
+		in                                               corev1.ResourceRequirements
+		requestCPU, requestMemory, limitCPU, limitMemory string
+	}{
+		"empty":            {corev1.ResourceRequirements{}, "50m", "128Mi", "500m", "512Mi"},
+		"zero limits":      {corev1.ResourceRequirements{Limits: list("0", "0"), Requests: list("0", "0")}, "50m", "128Mi", "500m", "512Mi"},
+		"large requests":   {corev1.ResourceRequirements{Requests: list("2", "1Gi")}, "2", "1Gi", "2", "1Gi"},
+		"small limits":     {corev1.ResourceRequirements{Limits: list("10m", "16Mi")}, "10m", "16Mi", "10m", "16Mi"},
+		"developer values": {corev1.ResourceRequirements{Requests: list("1", "1Gi"), Limits: list("2", "2Gi")}, "1", "1Gi", "2", "2Gi"},
+	} {
+		p := pod(func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources = c.in
+			p.Spec.InitContainers = []corev1.Container{{Name: "init", Resources: c.in}}
+		})
+		host := mustTranslate(t, p).Host.Spec
+		for _, container := range append(host.Containers, host.InitContainers...) {
+			r := container.Resources
+			for _, v := range []struct {
+				got  resource.Quantity
+				want string
+			}{{r.Requests[corev1.ResourceCPU], c.requestCPU}, {r.Requests[corev1.ResourceMemory], c.requestMemory}, {r.Limits[corev1.ResourceCPU], c.limitCPU}, {r.Limits[corev1.ResourceMemory], c.limitMemory}} {
+				if v.got.Cmp(resource.MustParse(v.want)) != 0 {
+					t.Errorf("%s, %s: got %s, want %s", name, container.Name, v.got.String(), v.want)
+				}
+			}
+			if limit := r.Limits[corev1.ResourceEphemeralStorage]; limit.Sign() <= 0 {
+				t.Errorf("%s: no ephemeral storage limit", name)
+			}
+		}
+	}
+}
+
+func TestUserNamespaces(t *testing.T) {
+	p := pod(func(p *corev1.Pod) { p.Spec.HostUsers = new(false) })
+	if got := mustTranslate(t, p).Host.Spec.HostUsers; got == nil || *got {
+		t.Error("hostUsers: false was lost")
+	}
+}
+
+func TestDNS(t *testing.T) {
+	for policy, search := range map[corev1.DNSPolicy]int{corev1.DNSClusterFirst: 3, corev1.DNSClusterFirstWithHostNet: 3, corev1.DNSDefault: 0} {
+		p := pod(func(p *corev1.Pod) {
+			p.Spec.DNSPolicy = policy
+			p.Spec.DNSConfig = &corev1.PodDNSConfig{Nameservers: []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"}}
+		})
+		spec := mustTranslate(t, p).Host.Spec
+		if spec.DNSPolicy != corev1.DNSNone || len(spec.DNSConfig.Searches) != search {
+			t.Errorf("%s: %s %+v", policy, spec.DNSPolicy, spec.DNSConfig)
+		}
+		if n := spec.DNSConfig.Nameservers; len(n) != 3 || n[0] != "198.51.100.2" {
+			t.Errorf("%s: nameservers %v", policy, n)
+		}
+	}
+}
+
+func TestDeveloperVariablesWinOverServiceLinks(t *testing.T) {
+	opts := options()
+	opts.ServiceLinks = "links"
+	p := pod(func(p *corev1.Pod) {
+		p.Spec.EnableServiceLinks = nil
+		p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "own"}}}}
+	})
+	out, errs := TranslatePod(p, opts)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	from := out.Host.Spec.Containers[0].EnvFrom
+	if len(from) != 2 || from[0].ConfigMapRef == nil || from[0].ConfigMapRef.Name != "links" || from[1].SecretRef == nil {
+		t.Errorf("envFrom %+v", from)
 	}
 }
 

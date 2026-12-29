@@ -1,4 +1,19 @@
+ignored spec.containers[].resizePolicy[].restartPolicy
+ignored spec.ephemeralContainers[].resizePolicy[].restartPolicy
+ignored spec.initContainers[].resizePolicy[].restartPolicy
+ignored spec.preemptionPolicy
+ignored spec.priority
+ignored spec.priorityClassName
+ignored spec.tolerations[].effect
+ignored spec.tolerations[].key
+ignored spec.tolerations[].operator
+ignored spec.tolerations[].tolerationSeconds
+ignored spec.tolerations[].value
 no effect spec.automountServiceAccountToken
+no effect spec.containers[].resizePolicy[].resourceName
+no effect spec.ephemeralContainers[].resizePolicy[].resourceName
+no effect spec.hostUsers
+no effect spec.initContainers[].resizePolicy[].resourceName
 no effect spec.nodeName
 no effect spec.serviceAccount
 no effect spec.serviceAccountName
@@ -80,7 +95,6 @@ rejected spec.ephemeralContainers[].volumeMounts[].bindMountOptions[]
 rejected spec.hostIPC
 rejected spec.hostNetwork
 rejected spec.hostPID
-rejected spec.hostUsers
 rejected spec.hostnameOverride
 rejected spec.initContainers[].lifecycle.postStart.httpGet.host
 rejected spec.initContainers[].lifecycle.preStop.httpGet.host
@@ -100,11 +114,6 @@ rejected spec.initContainers[].startupProbe.tcpSocket.host
 rejected spec.initContainers[].volumeMounts[].bindMountOptions[]
 rejected spec.nodeSelector
 rejected spec.overhead
-rejected spec.preemptionPolicy
-rejected spec.priority
-rejected spec.priorityClassName
-rejected spec.resources.limits
-rejected spec.resources.requests
 rejected spec.runtimeClassName
 rejected spec.schedulerName
 rejected spec.securityContext.seLinuxChangePolicy
@@ -132,6 +141,10 @@ translated spec.containers[].env[].value
 translated spec.containers[].env[].valueFrom.configMapKeyRef.key
 translated spec.containers[].env[].valueFrom.configMapKeyRef.name
 translated spec.containers[].env[].valueFrom.configMapKeyRef.optional
+translated spec.containers[].env[].valueFrom.fileKeyRef.key
+translated spec.containers[].env[].valueFrom.fileKeyRef.optional
+translated spec.containers[].env[].valueFrom.fileKeyRef.path
+translated spec.containers[].env[].valueFrom.fileKeyRef.volumeName
 translated spec.containers[].env[].valueFrom.resourceFieldRef.containerName
 translated spec.containers[].env[].valueFrom.resourceFieldRef.divisor
 translated spec.containers[].env[].valueFrom.resourceFieldRef.resource
@@ -254,6 +267,10 @@ translated spec.ephemeralContainers[].env[].value
 translated spec.ephemeralContainers[].env[].valueFrom.configMapKeyRef.key
 translated spec.ephemeralContainers[].env[].valueFrom.configMapKeyRef.name
 translated spec.ephemeralContainers[].env[].valueFrom.configMapKeyRef.optional
+translated spec.ephemeralContainers[].env[].valueFrom.fileKeyRef.key
+translated spec.ephemeralContainers[].env[].valueFrom.fileKeyRef.optional
+translated spec.ephemeralContainers[].env[].valueFrom.fileKeyRef.path
+translated spec.ephemeralContainers[].env[].valueFrom.fileKeyRef.volumeName
 translated spec.ephemeralContainers[].env[].valueFrom.resourceFieldRef.containerName
 translated spec.ephemeralContainers[].env[].valueFrom.resourceFieldRef.divisor
 translated spec.ephemeralContainers[].env[].valueFrom.resourceFieldRef.resource
@@ -376,6 +393,10 @@ translated spec.initContainers[].env[].value
 translated spec.initContainers[].env[].valueFrom.configMapKeyRef.key
 translated spec.initContainers[].env[].valueFrom.configMapKeyRef.name
 translated spec.initContainers[].env[].valueFrom.configMapKeyRef.optional
+translated spec.initContainers[].env[].valueFrom.fileKeyRef.key
+translated spec.initContainers[].env[].valueFrom.fileKeyRef.optional
+translated spec.initContainers[].env[].valueFrom.fileKeyRef.path
+translated spec.initContainers[].env[].valueFrom.fileKeyRef.volumeName
 translated spec.initContainers[].env[].valueFrom.resourceFieldRef.containerName
 translated spec.initContainers[].env[].valueFrom.resourceFieldRef.divisor
 translated spec.initContainers[].env[].valueFrom.resourceFieldRef.resource
@@ -505,6 +526,8 @@ translated spec.volumes[].downwardAPI.items[].resourceFieldRef.containerName
 translated spec.volumes[].downwardAPI.items[].resourceFieldRef.divisor
 translated spec.volumes[].downwardAPI.items[].resourceFieldRef.resource
 translated spec.volumes[].emptyDir.sizeLimit
+translated spec.volumes[].image.pullPolicy
+translated spec.volumes[].image.reference
 translated spec.volumes[].name
 translated spec.volumes[].persistentVolumeClaim.claimName
 translated spec.volumes[].persistentVolumeClaim.readOnly

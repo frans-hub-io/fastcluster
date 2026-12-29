@@ -24,6 +24,26 @@ var NodeLabels = []string{
 	corev1.LabelHostname, corev1.LabelOSStable, corev1.LabelArchStable, corev1.LabelTopologyZone, corev1.LabelTopologyRegion,
 }
 
+const (
+	maxGracePeriodSeconds = 24 * 60 * 60
+	maxNameservers        = 3
+	maxSearches           = 32
+	maxSearchLength       = 2048
+)
+
+// capabilities and sysctls are what the baseline Pod Security Standard allows on every supported host version.
+var (
+	capabilities = []corev1.Capability{
+		"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETGID",
+		"SETPCAP", "SETUID", "SYS_CHROOT",
+	}
+	sysctls = []string{
+		"kernel.shm_rmid_forced", "net.ipv4.ip_local_port_range", "net.ipv4.ip_unprivileged_port_start", "net.ipv4.tcp_syncookies",
+		"net.ipv4.ping_group_range", "net.ipv4.ip_local_reserved_ports", "net.ipv4.tcp_keepalive_time", "net.ipv4.tcp_fin_timeout",
+		"net.ipv4.tcp_keepalive_intvl", "net.ipv4.tcp_keepalive_probes", "net.ipv4.tcp_rmem", "net.ipv4.tcp_wmem",
+	}
+)
+
 // Options describe the cluster a Pod belongs to.
 type Options struct {
 	// Namespace is the host namespace of all developer Pods.
@@ -38,8 +58,8 @@ type Options struct {
 	ClusterDomain string
 	// NodeSelector is set by the administrator and wins over the developer's.
 	NodeSelector map[string]string
-	// ServiceEnv returns the service link variables of a virtual namespace.
-	ServiceEnv func(namespace string) []corev1.EnvVar
+	// ServiceLinks is the host ConfigMap with the service link variables of the Pod's namespace.
+	ServiceLinks string
 }
 
 // Token is a ServiceAccount token that the Pod expects in its token Secret.
@@ -52,6 +72,10 @@ type Token struct {
 // Pod is a translated Pod with everything it needs on the host.
 type Pod struct {
 	Host *corev1.Pod
+	// Ephemeral containers can only be added after the host Pod exists.
+	Ephemeral []corev1.EphemeralContainer
+	// Ignored lists virtual fields that were accepted but have no effect. The developer must see them.
+	Ignored []string
 	// Secrets, ConfigMaps and Claims are names in the virtual namespace.
 	Secrets, ConfigMaps, Claims []string
 	Tokens                      []Token
@@ -77,11 +101,14 @@ func TranslatePod(virtual *corev1.Pod, opts Options) (*Pod, field.ErrorList) {
 		Spec: t.podSpec(field.NewPath("spec"), virtual.Spec),
 	}
 	host.Annotations = t.annotations
+	ephemeral := take(&host.Spec.EphemeralContainers)
 	if len(t.errs) > 0 {
 		return nil, t.errs
 	}
 	return &Pod{
 		Host:       host,
+		Ephemeral:  ephemeral,
+		Ignored:    t.ignored,
 		Secrets:    slices.Sorted(maps.Keys(t.secrets)),
 		ConfigMaps: slices.Sorted(maps.Keys(t.configMaps)),
 		Claims:     slices.Sorted(maps.Keys(t.claims)),
@@ -94,6 +121,7 @@ type translator struct {
 	opts                        Options
 	name                        string
 	errs                        field.ErrorList
+	ignored                     []string
 	annotations                 map[string]string
 	secrets, configMaps, claims map[string]bool
 	tokens                      []Token
@@ -115,6 +143,10 @@ func (t *translator) denyIf(bad bool, path *field.Path) {
 		t.deny(path, "not allowed")
 	}
 }
+
+// ignore accepts a field that the host Pod does not get. Use it only where losing the value takes nothing away from
+// the safety of the Pod.
+func (t *translator) ignore(path *field.Path) { t.ignored = append(t.ignored, path.String()) }
 
 // leftovers rejects every field that is still set. New Kubernetes fields are rejected here by default.
 func (t *translator) leftovers(path *field.Path, rest any) {
@@ -151,17 +183,17 @@ func (t *translator) podSpec(path *field.Path, in corev1.PodSpec) corev1.PodSpec
 	// The syncer wrote nodeName when it bound the Pod. The caller refuses Pods created with one.
 	take(&in.NodeName)
 
-	// The admission plugins of the virtual API server always set these.
-	if in.Priority != nil && *in.Priority == 0 {
-		take(&in.Priority)
+	if g := out.TerminationGracePeriodSeconds; g != nil && *g > maxGracePeriodSeconds {
+		t.deny(path.Child("terminationGracePeriodSeconds"), "must not exceed 24 hours")
 	}
-	if in.PreemptionPolicy != nil && *in.PreemptionPolicy == corev1.PreemptLowerPriority {
-		take(&in.PreemptionPolicy)
-	}
+	t.priority(path, take(&in.PriorityClassName), take(&in.Priority), take(&in.PreemptionPolicy))
 	if in.SchedulerName == corev1.DefaultSchedulerName {
 		take(&in.SchedulerName)
 	}
 	t.tolerations(path.Child("tolerations"), take(&in.Tolerations))
+	if users := take(&in.HostUsers); users != nil && !*users {
+		out.HostUsers = new(false)
+	}
 
 	if os := take(&in.OS); os != nil {
 		t.denyIf(os.Name != corev1.Linux, path.Child("os", "name"))
@@ -178,8 +210,8 @@ func (t *translator) podSpec(path *field.Path, in corev1.PodSpec) corev1.PodSpec
 
 	out.DNSPolicy, out.DNSConfig = t.dns(path, take(&in.DNSPolicy), take(&in.DNSConfig))
 	out.SecurityContext = t.podSecurityContext(path.Child("securityContext"), take(&in.SecurityContext))
-	if r := take(&in.Resources); r != nil {
-		out.Resources = new(t.resources(path.Child("resources"), *r))
+	if take(&in.Resources) != nil {
+		t.deny(path.Child("resources"), "set resources on the containers")
 	}
 	out.NodeSelector = t.nodeSelector(path.Child("nodeSelector"), take(&in.NodeSelector))
 	out.Affinity = t.affinity(path.Child("affinity"), take(&in.Affinity))
@@ -205,17 +237,25 @@ func (t *translator) podSpec(path *field.Path, in corev1.PodSpec) corev1.PodSpec
 
 	links := in.EnableServiceLinks == nil || *in.EnableServiceLinks
 	take(&in.EnableServiceLinks)
-	env := t.injectedEnv(links)
+	env := t.injectedEnv()
 	for i, c := range take(&in.InitContainers) {
-		out.InitContainers = append(out.InitContainers, t.container(path.Child("initContainers").Index(i), c, env))
+		p := path.Child("initContainers").Index(i)
+		resources := t.resources(p.Child("resources"), take(&c.Resources))
+		host := t.container(p, c, env, links)
+		host.Resources = resources
+		out.InitContainers = append(out.InitContainers, host)
 	}
 	for i, c := range take(&in.Containers) {
-		out.Containers = append(out.Containers, t.container(path.Child("containers").Index(i), c, env))
+		p := path.Child("containers").Index(i)
+		resources := t.resources(p.Child("resources"), take(&c.Resources))
+		host := t.container(p, c, env, links)
+		host.Resources = resources
+		out.Containers = append(out.Containers, host)
 	}
 	for i, c := range take(&in.EphemeralContainers) {
 		p := path.Child("ephemeralContainers").Index(i)
 		out.EphemeralContainers = append(out.EphemeralContainers, corev1.EphemeralContainer{
-			EphemeralContainerCommon: corev1.EphemeralContainerCommon(t.container(p, corev1.Container(c.EphemeralContainerCommon), env)),
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon(t.container(p, corev1.Container(c.EphemeralContainerCommon), env, links)),
 			TargetContainerName:      c.TargetContainerName,
 		})
 	}
@@ -231,42 +271,63 @@ func defaultHostname(name string) string {
 	return strings.ReplaceAll(name, ".", "-")
 }
 
-// tolerations accepts, without copying, what the DaemonSet controller adds to its Pods.
-func (t *translator) tolerations(path *field.Path, in []corev1.Toleration) {
-	for i, toleration := range in {
-		ok := toleration.Operator == corev1.TolerationOpExists && toleration.Value == "" && toleration.TolerationSeconds == nil
-		switch toleration.Key {
-		case corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable:
-			ok = ok && toleration.Effect == corev1.TaintEffectNoExecute
-		case corev1.TaintNodeDiskPressure, corev1.TaintNodeMemoryPressure, corev1.TaintNodePIDPressure, corev1.TaintNodeUnschedulable:
-			ok = ok && toleration.Effect == corev1.TaintEffectNoSchedule
-		default:
-			ok = false
-		}
-		t.denyIf(!ok, path.Index(i))
+// priority never reaches the host, where it would let one cluster push out another. The virtual admission plugins write
+// it into Pods whose authors did not ask for it, so it is not an error.
+func (t *translator) priority(path *field.Path, class string, value *int32, preemption *corev1.PreemptionPolicy) {
+	switch {
+	case class != "":
+		t.ignore(path.Child("priorityClassName"))
+	case value != nil && *value != 0:
+		t.ignore(path.Child("priority"))
+	}
+	if preemption != nil && *preemption != corev1.PreemptLowerPriority {
+		t.ignore(path.Child("preemptionPolicy"))
 	}
 }
 
-func (t *translator) dns(path *field.Path, policy corev1.DNSPolicy, in *corev1.PodDNSConfig) (corev1.DNSPolicy, *corev1.PodDNSConfig) {
-	var custom corev1.PodDNSConfig
-	if in != nil {
-		custom = corev1.PodDNSConfig{Nameservers: in.Nameservers, Searches: in.Searches, Options: in.Options}
+// tolerations never reach the host. Without them a Pod can run on fewer nodes, never on more. Those that the DaemonSet
+// controller and admission add are not worth a warning.
+func (t *translator) tolerations(path *field.Path, in []corev1.Toleration) {
+	for i, toleration := range in {
+		usual := false
+		switch toleration.Key {
+		case corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable:
+			usual = toleration.Effect == corev1.TaintEffectNoExecute
+		case corev1.TaintNodeDiskPressure, corev1.TaintNodeMemoryPressure, corev1.TaintNodePIDPressure, corev1.TaintNodeUnschedulable:
+			usual = toleration.Effect == corev1.TaintEffectNoSchedule
+		}
+		if !usual {
+			t.ignore(path.Index(i))
+		}
 	}
+}
+
+// dns never uses the resolver of the node. The limits are those of the host API, and the kubelet cuts lists the same way.
+func (t *translator) dns(path *field.Path, policy corev1.DNSPolicy, in *corev1.PodDNSConfig) (corev1.DNSPolicy, *corev1.PodDNSConfig) {
+	out := &corev1.PodDNSConfig{}
+	if in != nil {
+		rest := *in
+		out = &corev1.PodDNSConfig{Nameservers: take(&rest.Nameservers), Searches: take(&rest.Searches), Options: take(&rest.Options)}
+		t.leftovers(path.Child("dnsConfig"), rest)
+	}
+	domain := t.opts.ClusterDomain
 	switch policy {
-	case corev1.DNSNone, corev1.DNSDefault:
-		return policy, in
-	case corev1.DNSClusterFirst, "":
+	case corev1.DNSNone:
+		return corev1.DNSNone, out
+	case corev1.DNSDefault:
+	case corev1.DNSClusterFirst, corev1.DNSClusterFirstWithHostNet, "":
+		out.Searches = append([]string{t.virtual.Namespace + ".svc." + domain, "svc." + domain, domain}, out.Searches...)
+		if !slices.ContainsFunc(out.Options, func(o corev1.PodDNSConfigOption) bool { return o.Name == "ndots" }) {
+			out.Options = append([]corev1.PodDNSConfigOption{{Name: "ndots", Value: new("5")}}, out.Options...)
+		}
 	default:
 		t.deny(path.Child("dnsPolicy"), "not allowed")
 	}
-	domain := t.opts.ClusterDomain
-	out := &corev1.PodDNSConfig{
-		Nameservers: append([]string{t.opts.DNSAddress}, custom.Nameservers...),
-		Searches:    append([]string{t.virtual.Namespace + ".svc." + domain, "svc." + domain, domain}, custom.Searches...),
-		Options:     custom.Options,
-	}
-	if !slices.ContainsFunc(custom.Options, func(o corev1.PodDNSConfigOption) bool { return o.Name == "ndots" }) {
-		out.Options = append([]corev1.PodDNSConfigOption{{Name: "ndots", Value: new("5")}}, custom.Options...)
+	out.Nameservers = append([]string{t.opts.DNSAddress}, out.Nameservers...)
+	out.Nameservers = out.Nameservers[:min(len(out.Nameservers), maxNameservers)]
+	out.Searches = out.Searches[:min(len(out.Searches), maxSearches)]
+	for len(strings.Join(out.Searches, " ")) > maxSearchLength {
+		out.Searches = out.Searches[:len(out.Searches)-1]
 	}
 	return corev1.DNSNone, out
 }
@@ -393,6 +454,10 @@ func (t *translator) podSecurityContext(path *field.Path, in *corev1.PodSecurity
 	if out.SeccompProfile == nil {
 		out.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	}
+	for i, s := range take(&rest.Sysctls) {
+		t.denyIf(!slices.Contains(sysctls, s.Name), path.Child("sysctls").Index(i))
+		out.Sysctls = append(out.Sysctls, corev1.Sysctl{Name: s.Name, Value: s.Value})
+	}
 	t.leftovers(path, rest)
 	return out
 }
@@ -426,7 +491,7 @@ func (t *translator) securityContext(path *field.Path, in *corev1.SecurityContex
 	}
 	if c := take(&rest.Capabilities); c != nil {
 		for i, add := range c.Add {
-			t.denyIf(add != "NET_BIND_SERVICE", path.Child("capabilities", "add").Index(i))
+			t.denyIf(!slices.Contains(capabilities, add), path.Child("capabilities", "add").Index(i))
 		}
 		out.Capabilities = &corev1.Capabilities{Add: c.Add, Drop: c.Drop}
 	}
@@ -440,34 +505,14 @@ func (t *translator) securityContext(path *field.Path, in *corev1.SecurityContex
 	return out
 }
 
-// resources accepts only what the budget covers. Extended resources and huge pages would be free of charge.
-func (t *translator) resources(path *field.Path, in corev1.ResourceRequirements) corev1.ResourceRequirements {
-	check := func(p *field.Path, list corev1.ResourceList) corev1.ResourceList {
-		for name := range list {
-			switch name {
-			case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
-			default:
-				t.deny(p.Key(string(name)), "not covered by the budget")
-			}
-		}
-		return list
-	}
-	out := corev1.ResourceRequirements{
-		Requests: check(path.Child("requests"), take(&in.Requests)),
-		Limits:   check(path.Child("limits"), take(&in.Limits)),
-	}
-	t.leftovers(path, in)
-	return out
-}
-
-func (t *translator) container(path *field.Path, in corev1.Container, env []corev1.EnvVar) corev1.Container {
+// container translates everything except resources, which ephemeral containers cannot have.
+func (t *translator) container(path *field.Path, in corev1.Container, env []corev1.EnvVar, links bool) corev1.Container {
 	out := corev1.Container{
 		Name: take(&in.Name), Image: take(&in.Image), Command: take(&in.Command), Args: take(&in.Args), WorkingDir: take(&in.WorkingDir),
 		ImagePullPolicy: take(&in.ImagePullPolicy), Stdin: take(&in.Stdin), StdinOnce: take(&in.StdinOnce), TTY: take(&in.TTY),
 		TerminationMessagePath: take(&in.TerminationMessagePath), TerminationMessagePolicy: take(&in.TerminationMessagePolicy),
 		RestartPolicy: take(&in.RestartPolicy), RestartPolicyRules: take(&in.RestartPolicyRules),
 		VolumeDevices:   take(&in.VolumeDevices),
-		Resources:       t.resources(path.Child("resources"), take(&in.Resources)),
 		SecurityContext: t.securityContext(path.Child("securityContext"), take(&in.SecurityContext)),
 		LivenessProbe:   t.probe(path.Child("livenessProbe"), take(&in.LivenessProbe)),
 		ReadinessProbe:  t.probe(path.Child("readinessProbe"), take(&in.ReadinessProbe)),
@@ -493,12 +538,20 @@ func (t *translator) container(path *field.Path, in corev1.Container, env []core
 		out.VolumeMounts = append(out.VolumeMounts, mount)
 	}
 	for i, r := range take(&in.ResizePolicy) {
-		t.denyIf(r.RestartPolicy != corev1.NotRequired, path.Child("resizePolicy").Index(i))
+		if r.RestartPolicy != corev1.NotRequired {
+			t.ignore(path.Child("resizePolicy").Index(i)) // Resizing is refused by the virtual API server.
+		}
 	}
 	// The developer's variables come last and win, as they do over the kubelet's.
 	out.Env = slices.Clone(env)
 	for i, v := range take(&in.Env) {
 		out.Env = append(out.Env, t.env(path.Child("env").Index(i), v))
+	}
+	if links && t.opts.ServiceLinks != "" {
+		// Later sources win, so a service link never replaces a variable of the developer.
+		out.EnvFrom = append(out.EnvFrom, corev1.EnvFromSource{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: t.opts.ServiceLinks},
+		}})
 	}
 	for i, source := range take(&in.EnvFrom) {
 		out.EnvFrom = append(out.EnvFrom, t.envFrom(path.Child("envFrom").Index(i), source))
@@ -521,6 +574,13 @@ func (t *translator) env(path *field.Path, in corev1.EnvVar) corev1.EnvVar {
 		if ref := take(&rest.SecretKeyRef); ref != nil {
 			out.ValueFrom.SecretKeyRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: t.secret(ref.Name)}, Key: ref.Key, Optional: ref.Optional}
 		}
+		if ref := take(&rest.FileKeyRef); ref != nil {
+			file := *ref
+			out.ValueFrom.FileKeyRef = &corev1.FileKeySelector{
+				VolumeName: take(&file.VolumeName), Path: take(&file.Path), Key: take(&file.Key), Optional: take(&file.Optional),
+			}
+			t.leftovers(p.Child("fileKeyRef"), file)
+		}
 		t.leftovers(p, rest)
 	}
 	t.leftovers(path, in)
@@ -541,13 +601,13 @@ func (t *translator) envFrom(path *field.Path, in corev1.EnvFromSource) corev1.E
 
 // injectedEnv points clients at the virtual API. The kubelet adds the host's values even without service links,
 // but variables of the container take precedence.
-func (t *translator) injectedEnv(links bool) []corev1.EnvVar {
+func (t *translator) injectedEnv() []corev1.EnvVar {
 	host := t.opts.APIAddress
 	url := "tcp://" + host + ":443"
 	if strings.Contains(host, ":") {
 		url = "tcp://[" + host + "]:443"
 	}
-	env := []corev1.EnvVar{
+	return []corev1.EnvVar{
 		{Name: "KUBERNETES_SERVICE_HOST", Value: host},
 		{Name: "KUBERNETES_SERVICE_PORT", Value: "443"},
 		{Name: "KUBERNETES_SERVICE_PORT_HTTPS", Value: "443"},
@@ -557,10 +617,6 @@ func (t *translator) injectedEnv(links bool) []corev1.EnvVar {
 		{Name: "KUBERNETES_PORT_443_TCP_PORT", Value: "443"},
 		{Name: "KUBERNETES_PORT_443_TCP_ADDR", Value: host},
 	}
-	if links && t.opts.ServiceEnv != nil {
-		env = append(env, t.opts.ServiceEnv(t.virtual.Namespace)...)
-	}
-	return env
 }
 
 func (t *translator) probe(path *field.Path, in *corev1.Probe) *corev1.Probe {
@@ -647,6 +703,10 @@ func (t *translator) volume(path *field.Path, in corev1.Volume) corev1.Volume {
 		out.EmptyDir = &corev1.EmptyDirVolumeSource{Medium: take(&v.Medium), SizeLimit: take(&v.SizeLimit)}
 		t.denyIf(out.EmptyDir.Medium != corev1.StorageMediumDefault && out.EmptyDir.Medium != corev1.StorageMediumMemory, p.Child("medium"))
 		t.leftovers(p, v)
+	case in.Image != nil:
+		v := *take(&in.Image)
+		out.Image = &corev1.ImageVolumeSource{Reference: take(&v.Reference), PullPolicy: take(&v.PullPolicy)}
+		t.leftovers(path.Child("image"), v)
 	case in.DownwardAPI != nil:
 		v := *take(&in.DownwardAPI)
 		out.DownwardAPI = &corev1.DownwardAPIVolumeSource{Items: t.downwardItems(path.Child("downwardAPI", "items"), take(&v.Items)), DefaultMode: take(&v.DefaultMode)}
@@ -691,12 +751,20 @@ func (t *translator) projection(path *field.Path, volume string, index int, in c
 		t.tokens = append(t.tokens, token)
 		out.Secret = &corev1.SecretProjection{
 			LocalObjectReference: corev1.LocalObjectReference{Name: TokenSecretName(t.name)},
-			Items:                []corev1.KeyToPath{{Key: token.Key, Path: take(&rest.Path)}},
+			Items:                []corev1.KeyToPath{{Key: token.Key, Path: take(&rest.Path), Mode: t.tokenMode()}},
 		}
 		t.leftovers(path.Child("serviceAccountToken"), rest)
 	}
 	t.leftovers(path, in)
 	return out
+}
+
+// tokenMode lets a container that is not root read its token, whatever the default mode of the volume.
+func (t *translator) tokenMode() *int32 {
+	if sc := t.virtual.Spec.SecurityContext; sc != nil && sc.FSGroup != nil {
+		return new(int32(0o440))
+	}
+	return new(int32(0o444))
 }
 
 func (t *translator) downwardItems(path *field.Path, in []corev1.DownwardAPIVolumeFile) []corev1.DownwardAPIVolumeFile {

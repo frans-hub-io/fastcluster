@@ -30,9 +30,13 @@ func PodStatus(virtual, host *corev1.Pod) corev1.PodStatus {
 
 	out.Phase, out.Reason, out.Message = in.Phase, in.Reason, text.Replace(in.Message)
 	out.HostIP, out.HostIPs, out.PodIP, out.PodIPs, out.StartTime = in.HostIP, in.HostIPs, in.PodIP, in.PodIPs, in.StartTime
-	out.InitContainerStatuses = containerStatuses(in.InitContainerStatuses, text)
-	out.ContainerStatuses = containerStatuses(in.ContainerStatuses, text)
-	out.EphemeralContainerStatuses = containerStatuses(in.EphemeralContainerStatuses, text)
+	out.InitContainerStatuses = containerStatuses(in.InitContainerStatuses, containerNames(virtual.Spec.InitContainers), text)
+	out.ContainerStatuses = containerStatuses(in.ContainerStatuses, containerNames(virtual.Spec.Containers), text)
+	var ephemeral []string
+	for _, c := range virtual.Spec.EphemeralContainers {
+		ephemeral = append(ephemeral, c.Name)
+	}
+	out.EphemeralContainerStatuses = containerStatuses(in.EphemeralContainerStatuses, ephemeral, text)
 
 	// Generations of the two objects are unrelated. The host has seen the virtual generation recorded in the
 	// annotation once it has observed its own current one.
@@ -59,9 +63,21 @@ func PodStatus(virtual, host *corev1.Pod) corev1.PodStatus {
 	return out
 }
 
-func containerStatuses(in []corev1.ContainerStatus, text *strings.Replacer) []corev1.ContainerStatus {
+func containerNames(in []corev1.Container) []string {
+	var out []string
+	for _, c := range in {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+// containerStatuses leaves out containers that the host added, such as those of a service mesh.
+func containerStatuses(in []corev1.ContainerStatus, known []string, text *strings.Replacer) []corev1.ContainerStatus {
 	var out []corev1.ContainerStatus
 	for _, s := range in {
+		if !slices.Contains(known, s.Name) {
+			continue
+		}
 		out = append(out, corev1.ContainerStatus{
 			Name: s.Name, State: containerState(s.State, text), LastTerminationState: containerState(s.LastTerminationState, text),
 			Ready: s.Ready, RestartCount: s.RestartCount, Image: s.Image, ImageID: s.ImageID, ContainerID: s.ContainerID, Started: s.Started,

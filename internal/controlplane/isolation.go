@@ -12,6 +12,7 @@ import (
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 // BudgetName is the name of the ResourceQuota and the LimitRange.
@@ -47,16 +48,14 @@ func Limits(vc *v1alpha1.VirtualCluster) *corev1.LimitRange {
 		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), BudgetName, ""),
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
 			Type: corev1.LimitTypeContainer,
-			DefaultRequest: corev1.ResourceList{
-				corev1.ResourceCPU:              resource.MustParse("50m"),
-				corev1.ResourceMemory:           resource.MustParse("128Mi"),
-				corev1.ResourceEphemeralStorage: resource.MustParse("100Mi"),
+			// The quota counts a zero limit as nothing, but the kubelet applies no limit at all.
+			Min: corev1.ResourceList{
+				corev1.ResourceCPU:              resource.MustParse("1m"),
+				corev1.ResourceMemory:           resource.MustParse("1Mi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("1Mi"),
 			},
-			Default: corev1.ResourceList{
-				corev1.ResourceCPU:              resource.MustParse("500m"),
-				corev1.ResourceMemory:           resource.MustParse("512Mi"),
-				corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
-			},
+			DefaultRequest: translate.DefaultRequests,
+			Default:        translate.DefaultLimits,
 		}}},
 	}
 }
