@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -181,7 +182,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	}
 	meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionNamespaceRetained)
 
-	if err := r.bindOperator(ctx, vc); err != nil {
+	if err := r.bindOperator(ctx, vc, names.WorkloadNamespace(vc.Name), names.SystemNamespace(vc.Name)); err != nil {
 		return 0, err
 	}
 
@@ -436,10 +437,13 @@ func (r *Reconciler) deploymentReady(ctx context.Context, vc *v1alpha1.VirtualCl
 	return d.Status.ObservedGeneration >= d.Generation && d.Status.ReadyReplicas > 0 && d.Status.UpdatedReplicas > 0, nil
 }
 
-// bindOperator gives the operator its rights in the two namespaces and waits until the API server knows them.
-func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+// bindOperator gives the operator its rights in these namespaces of the cluster and waits until the API server knows them.
+func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualCluster, namespaces ...string) error {
 	subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Namespace, Name: r.ServiceAccount}
 	for _, b := range controlplane.OperatorBindings(vc, subject) {
+		if !slices.Contains(namespaces, b.Namespace) {
+			continue
+		}
 		if err := r.apply(ctx, b); err != nil {
 			return err
 		}

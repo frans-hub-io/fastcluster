@@ -80,7 +80,8 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 
 // retainNamespace removes everything except the volumes and the isolation around them.
 func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCluster, ns *corev1.Namespace) (bool, error) {
-	if err := r.bindOperator(ctx, vc); err != nil {
+	// Only here: the other namespace may be gone already.
+	if err := r.bindOperator(ctx, vc, ns.Name); err != nil {
 		return false, err
 	}
 	in := client.InNamespace(ns.Name)

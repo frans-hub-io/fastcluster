@@ -495,3 +495,38 @@ func TestDeletionPolicy(t *testing.T) {
 		})
 	}
 }
+
+// TestRetainAfterTheWorkloadNamespaceIsGone is the usual order when the workload namespace has no volumes: it disappears
+// while Pods of the control plane still stop.
+func TestRetainAfterTheWorkloadNamespaceIsGone(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("del-late")
+	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Retain
+	h.create(vc)
+	h.ready("del-late")
+	workload := &corev1.Namespace{}
+	h.get(workload, "", names.WorkloadNamespace("del-late"))
+	if err := api.Delete(t.Context(), workload); err != nil {
+		t.Fatal(err)
+	}
+	// The namespace controller does not run here.
+	if err := api.DeleteAllOf(t.Context(), &rbacv1.RoleBinding{}, client.InNamespace(workload.Name)); err != nil {
+		t.Fatal(err)
+	}
+	h.get(workload, "", workload.Name)
+	workload.Spec.Finalizers = nil
+	if err := api.SubResource("finalize").Update(t.Context(), workload); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Delete(t.Context(), vc); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.reconcile("del-late"); err != nil {
+		t.Fatal(err)
+	}
+	system := &corev1.Namespace{}
+	h.get(system, "", names.SystemNamespace("del-late"))
+	if system.Labels[names.LabelRetained] != "true" {
+		t.Errorf("system namespace %+v", system.ObjectMeta)
+	}
+}
