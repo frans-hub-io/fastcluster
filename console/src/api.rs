@@ -170,7 +170,7 @@ pub async fn extend_cluster(
 }
 
 #[utoipa::path(delete, path = "/api/v1/clusters/{name}", tag = "clusters",
-    description = "Starts deletion. Needs clusters:delete.",
+    description = "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete.",
     params(("name" = String, Path)),
     responses((status = 202, description = "Deletion started"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
 pub async fn delete_cluster(

@@ -26,6 +26,31 @@ pub struct Budget {
     pub pods: i32,
 }
 
+/// What happens to the volumes and the database of a cluster when it is deleted or expires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum VolumePolicy {
+    #[default]
+    Delete,
+    Retain,
+}
+
+impl VolumePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delete => "Delete",
+            Self::Retain => "Retain",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StorageClass {
+    pub name: String,
+    #[serde(default)]
+    pub default: bool,
+}
+
 fn default_ephemeral() -> String {
     "20Gi".into()
 }
@@ -75,6 +100,7 @@ pub struct Cluster {
     pub ttl: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub max_ttl: Option<String>,
+    pub volumes: VolumePolicy,
     pub conditions: Vec<Condition>,
     pub actions: Actions,
 }
@@ -179,6 +205,8 @@ pub struct Profile {
     pub default_ttl: String,
     pub versions: Vec<String>,
     pub pod_security: String,
+    pub storage_classes: Vec<StorageClass>,
+    pub volumes: VolumePolicy,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

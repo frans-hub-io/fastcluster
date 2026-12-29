@@ -170,6 +170,15 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
           <Text size="sm" className="fc-break">
             This deletes <b>{cluster.name}</b> and everything in it. It cannot be undone.
           </Text>
+          {cluster.volumes === 'Delete' ? (
+            <Alert color="red" title="The data is deleted too">
+              Its volumes and its database are deleted for good. Copy what you need first.
+            </Alert>
+          ) : (
+            <Alert color="yellow" title="The volumes are kept">
+              Its volumes and its database stay on the host. The name stays taken until an administrator releases them.
+            </Alert>
+          )}
           <TextInput label="Type the cluster name to confirm" value={typed} onChange={(e) => setTyped(e.currentTarget.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} data-autofocus />
           {remove.isError && (
             <Alert color="red" title="Not deleted" role="alert">
@@ -279,6 +288,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
     ['Pod security', cluster.podSecurity ?? '—'],
     ['Created', formatDateTime(cluster.createdAt)],
     ['Time to live', cluster.ttl ?? 'none'],
+    ['Volumes on deletion', cluster.volumes === 'Delete' ? 'deleted' : 'kept'],
     ['Expires', cluster.expiresAt ? `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})` : 'never'],
     ['API endpoint', cluster.endpoint ?? '—'],
   ];

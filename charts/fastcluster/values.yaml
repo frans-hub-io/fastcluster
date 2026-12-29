@@ -52,10 +52,12 @@ console:
       budget:
         cpu: "2"
         memory: 4Gi
-        storage: 10Gi
+        storage: "0"
         pods: 30
       maxTtl: 7d
       defaultTtl: 1d
+      storageClasses: []
+      volumes: Delete
   limits:
     clustersPerOwner: 3
     totalPerOwner:

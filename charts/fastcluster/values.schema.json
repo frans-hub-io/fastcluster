@@ -227,6 +227,66 @@
               "name",
               "budget",
               "maxTtl"
+            ],
+            "properties": {
+              "budget": {
+                "type": "object",
+                "required": [
+                  "cpu",
+                  "memory",
+                  "storage",
+                  "pods"
+                ]
+              },
+              "storageClasses": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "default": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "volumes": {
+                "enum": [
+                  "Delete",
+                  "Retain"
+                ]
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "budget": {
+                    "properties": {
+                      "storage": {
+                        "const": "0"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "required": [
+                  "storageClasses"
+                ],
+                "properties": {
+                  "storageClasses": {
+                    "minItems": 1
+                  }
+                }
+              }
             ]
           }
         },

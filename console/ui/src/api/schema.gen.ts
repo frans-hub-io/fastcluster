@@ -67,7 +67,7 @@ export interface paths {
         get: operations["get_cluster"];
         put?: never;
         post?: never;
-        /** @description Starts deletion. Needs clusters:delete. */
+        /** @description Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete. */
         delete: operations["delete_cluster"];
         options?: never;
         head?: never;
@@ -253,6 +253,7 @@ export interface components {
             profile?: string | null;
             ttl?: string | null;
             used?: components["schemas"]["Usage"] | null;
+            volumes: components["schemas"]["VolumePolicy"];
         };
         ClusterList: {
             items: components["schemas"]["Cluster"][];
@@ -363,13 +364,19 @@ export interface components {
             maxTtl: string;
             name: string;
             podSecurity: string;
+            storageClasses: components["schemas"]["StorageClass"][];
             versions: string[];
+            volumes: components["schemas"]["VolumePolicy"];
         };
         ProfileList: {
             items: components["schemas"]["Profile"][];
             limits: components["schemas"]["Totals"];
             remaining: components["schemas"]["Totals"];
             used: components["schemas"]["Totals"];
+        };
+        StorageClass: {
+            default?: boolean;
+            name: string;
         };
         Token: {
             /** Format: date-time */
@@ -415,6 +422,11 @@ export interface components {
             pods?: string | null;
             storage?: string | null;
         };
+        /**
+         * @description What happens to the volumes and the database of a cluster when it is deleted or expires.
+         * @enum {string}
+         */
+        VolumePolicy: "Delete" | "Retain";
     };
     responses: never;
     parameters: never;

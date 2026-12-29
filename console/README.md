@@ -37,6 +37,8 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `audit.retentionDays` | 180 | |
 | `log.format` | `json` | or `text` |
 | `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxTtl`, `defaultTtl` (default `maxTtl`), `versions`, `podSecurity` |
+| `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
+| `profiles[].volumes` | `Delete` | `Delete` removes the volumes and the database with the cluster. `Retain` keeps them and the namespace, and the name stays taken until an administrator releases them |
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the

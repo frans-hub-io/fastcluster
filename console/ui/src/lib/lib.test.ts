@@ -61,7 +61,7 @@ describe('names', () => {
 
 describe('budget, phase, config, me', () => {
   it('names every resource that does not fit', () => {
-    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxTtl: '1d', defaultTtl: '1d', versions: [], podSecurity: 'baseline' };
+    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxTtl: '1d', defaultTtl: '1d', versions: [], podSecurity: 'baseline', storageClasses: [], volumes: 'Delete' as const };
     expect(blockers(profile, { remaining: { clusters: 1, cpu: '2000m', memory: '4096Mi', storage: '10Gi' } })).toEqual([]);
     expect(blockers(profile, { remaining: { clusters: 0, cpu: '1', memory: '1Gi', storage: '1Gi' } })).toHaveLength(4);
   });

@@ -85,7 +85,7 @@ fn schema<T: JsonSchema>() -> Value {
 const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "list_profiles",
-        description: "Profiles you can create clusters from, your limits and what you have left.",
+        description: "Profiles you can create clusters from, your limits and what you have left. volumes says whether the data of a cluster is deleted with it (Delete) or kept (Retain).",
         schema: schema::<NoArgs>,
         read_only: true,
         destructive: false,
@@ -120,7 +120,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "delete_cluster",
-        description: "Deletes a virtual cluster. confirm must repeat the name.",
+        description: "Deletes a virtual cluster with everything in it. Its volumes and database are deleted for good when volumes of the cluster is Delete; with Retain they are kept on the host and the name stays taken until an administrator releases them. confirm must repeat the name.",
         schema: schema::<DeleteArgs>,
         read_only: false,
         destructive: true,
@@ -258,8 +258,8 @@ impl McpServer {
             }
             "delete_cluster" => {
                 let x: DeleteArgs = self.mutation_args(&caller, "cluster.delete", a).await?;
-                service::delete(s, caller, x.name, Some(x.confirm)).await?;
-                Ok(json!({"deleting": true}))
+                let volumes = service::delete(s, caller, x.name, Some(x.confirm)).await?;
+                Ok(json!({"deleting": true, "volumes": volumes}))
             }
             "get_kubeconfig" => {
                 let x: NameArgs = self

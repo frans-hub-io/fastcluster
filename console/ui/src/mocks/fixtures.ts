@@ -46,8 +46,8 @@ export function infoFor(role: MockRole): Info {
 }
 
 export const PROFILES: Profile[] = [
-  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxTtl: '7d', defaultTtl: '1d', versions: ['1.37'], podSecurity: 'baseline' },
-  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxTtl: '30d', defaultTtl: '7d', versions: ['1.37'], podSecurity: 'restricted' },
+  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxTtl: '7d', defaultTtl: '1d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
+  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxTtl: '30d', defaultTtl: '7d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Retain' },
 ];
 
 export const LIMITS = { clusters: 3, cpu: 12, memoryGi: 24, storageGi: 80 };
@@ -73,6 +73,7 @@ export function makeCluster(name: string, owner: string, profile: Profile, ttl: 
     ttl,
     expiresAt: iso(ttlHours * HOUR - createdAgo),
     maxTtl: profile.maxTtl,
+    volumes: profile.volumes,
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
   };
 }

@@ -136,12 +136,19 @@ describe('cluster', () => {
     state.transitionMs = 100;
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('The data is deleted too')).toBeInTheDocument();
     const confirm = within(dialog).getByRole('button', { name: 'Delete cluster' });
     await user.type(within(dialog).getByRole('textbox'), 'dem');
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByRole('textbox'), 'o');
     await user.click(confirm);
     expect(await screen.findByText('demo is deleted', {}, { timeout: 12_000 })).toBeInTheDocument();
+  });
+
+  it('says that a cluster keeps its volumes', async () => {
+    const { user } = renderApp('/clusters/payments-integration-environment-eu');
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(within(screen.getByRole('dialog')).getByText('The volumes are kept')).toBeInTheDocument();
   });
 
   it('says so when the cluster does not exist', async () => {

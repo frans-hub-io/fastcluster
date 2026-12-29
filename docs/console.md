@@ -44,7 +44,10 @@ virtual API servers, so the name in the console, in `spec.owner` and inside the 
 ### Self-service stays inside a budget
 
 Developers choose a **profile**, not free numbers. The administrator defines profiles in the configuration: name, budget,
-largest TTL, versions. `limits.clustersPerOwner` and `limits.totalPerOwner` (CPU, memory, storage) bound one person over
+largest TTL, versions,
+storage classes, and what happens to volumes. A profile with storage names at least one class, because a cluster without
+classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the default of the
+resource, unless the profile says `volumes: Retain`. `limits.clustersPerOwner` and `limits.totalPerOwner` (CPU, memory, storage) bound one person over
 all their clusters. The check and the create run under one lock in PostgreSQL, so parallel requests cannot pass it together.
 
 ## 4. Kubeconfig

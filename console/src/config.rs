@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::crd::KUBERNETES_VERSIONS;
-use crate::model::Budget;
+use crate::model::{Budget, StorageClass, VolumePolicy};
 use crate::quantity::parse_milli;
 
 pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
@@ -147,6 +147,10 @@ pub struct Profile {
     pub versions: Vec<String>,
     #[serde(default = "pod_security")]
     pub pod_security: String,
+    #[serde(default)]
+    pub storage_classes: Vec<StorageClass>,
+    #[serde(default)]
+    pub volumes: VolumePolicy,
 }
 
 fn versions() -> Vec<String> {
@@ -198,6 +202,10 @@ pub fn dns_label(s: &str) -> bool {
         && edge(b[b.len() - 1])
 }
 
+fn dns_subdomain(s: &str) -> bool {
+    s.len() <= 253 && s.split('.').all(dns_label)
+}
+
 fn positive(raw: &str, what: &str) -> anyhow::Result<()> {
     match parse_milli(raw) {
         Some(v) if v > 0 => Ok(()),
@@ -217,7 +225,7 @@ impl Config {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_CONFIG_PATH.into());
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
-        let mut c: Config =
+        let c: Config =
             serde_yaml_ng::from_str(&text).with_context(|| format!("parsing {path}"))?;
         c.validate().with_context(|| path.clone())?;
         Ok(c)
@@ -253,7 +261,29 @@ impl Config {
             let b = &p.budget;
             positive(&b.cpu, &at)?;
             positive(&b.memory, &at)?;
-            positive(&b.storage, &at)?;
+            match parse_milli(&b.storage) {
+                Some(0) => {}
+                Some(v) if v > 0 => {
+                    if p.storage_classes.is_empty() {
+                        bail!(
+                            "{at}: the budget has storage but storageClasses is empty, so no volume could be created; name a class or set storage to 0"
+                        );
+                    }
+                }
+                _ => bail!("{at}: `{}` is not a quantity", b.storage),
+            }
+            let mut classes = BTreeSet::new();
+            if p.storage_classes.len() > 20
+                || p.storage_classes.iter().filter(|c| c.default).count() > 1
+                || !p
+                    .storage_classes
+                    .iter()
+                    .all(|c| dns_subdomain(&c.name) && classes.insert(c.name.as_str()))
+            {
+                bail!(
+                    "{at}: storageClasses has at most 20 different StorageClass names, one of them the default"
+                );
+            }
             positive(&b.ephemeral_storage, &at)?;
             if !(1..=10_000).contains(&b.pods) {
                 bail!("{at}: pods must be 1 to 10000");
@@ -313,5 +343,47 @@ impl Config {
         let text = std::fs::read_to_string(&file)
             .with_context(|| format!("reading {}", file.display()))?;
         Ok(crate::model::Sensitive::new(text.trim().to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(storage: &str, rest: &str) -> anyhow::Result<()> {
+        let yaml = format!(
+            "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxTtl: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '{storage}', pods: 1}}, {rest}}}]}}"
+        );
+        serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
+    }
+
+    #[test]
+    fn a_profile_with_storage_needs_a_class() {
+        let e = profile("1Gi", "").unwrap_err().to_string();
+        assert!(e.contains("storageClasses is empty"), "{e}");
+        assert!(profile("1Gi", "storageClasses: []").is_err());
+        profile("0", "").unwrap();
+        profile(
+            "1Gi",
+            "storageClasses: [{name: fast.ssd}, {name: slow, default: true}]",
+        )
+        .unwrap();
+        for bad in [
+            "storageClasses: [{name: a}, {name: a}]",
+            "storageClasses: [{name: a, default: true}, {name: b, default: true}]",
+            "storageClasses: [{name: 'A b'}]",
+            "volumes: Keep, storageClasses: [{name: a}]",
+        ] {
+            assert!(profile("1Gi", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn volumes_are_deleted_unless_the_profile_keeps_them() {
+        let p: Profile = serde_yaml_ng::from_str(
+            "{name: p, maxTtl: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}}",
+        )
+        .unwrap();
+        assert_eq!(p.volumes, VolumePolicy::Delete);
     }
 }

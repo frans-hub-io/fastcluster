@@ -239,9 +239,15 @@ profiles:
     budget: {{cpu: "1", memory: 1Gi, storage: 1Gi, pods: 10}}
     maxTtl: 7d
     defaultTtl: 1d
+    storageClasses: [{{name: fast, default: true}}, {{name: bulk}}]
   - name: huge
     budget: {{cpu: "100", memory: 1Gi, storage: 1Gi, pods: 10}}
     maxTtl: 7d
+    storageClasses: [{{name: fast}}]
+  - name: keep
+    budget: {{cpu: "1", memory: 1Gi, storage: "0", pods: 10}}
+    maxTtl: 7d
+    volumes: Retain
 limits:
   clustersPerOwner: 3
   totalPerOwner: {{cpu: "4", memory: 8Gi, storage: 10Gi}}

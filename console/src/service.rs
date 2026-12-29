@@ -17,11 +17,11 @@ use crate::app::AppState;
 use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label, ttl_seconds};
 use crate::crd::{
-    ANNOTATION_PROFILE, Budget, Isolation, LABEL_CLUSTER_UID, OWNER_USER_PREFIX, VirtualCluster,
-    VirtualClusterSpec,
+    ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation, LABEL_CLUSTER_UID, OWNER_USER_PREFIX,
+    StorageClass, VirtualCluster, VirtualClusterSpec,
 };
 use crate::error::{ErrorCode, error, not_found, unavailable};
-use crate::model::{self, bounded};
+use crate::model::{self, VolumePolicy, bounded};
 use crate::quantity::{format_bytes, format_count, milli, parse_milli};
 
 const DEFAULT_LIST: u32 = 100;
@@ -84,6 +84,15 @@ fn profile_of<'a>(s: &'a AppState, vc: &VirtualCluster) -> Option<&'a Profile> {
     s.cfg.profiles.iter().find(|p| p.name == *name)
 }
 
+/// The API keeps volumes when the field is unset.
+fn volumes(vc: &VirtualCluster) -> VolumePolicy {
+    let policy = vc.spec.deletion_policy.as_ref();
+    match policy.and_then(|p| p.persistent_volume_claims.as_deref()) {
+        Some("Delete") => VolumePolicy::Delete,
+        _ => VolumePolicy::Retain,
+    }
+}
+
 fn expiry(created: Option<DateTime<Utc>>, ttl: Option<&str>) -> Option<DateTime<Utc>> {
     created?.checked_add_signed(Duration::try_seconds(ttl_seconds(ttl?)?)?)
 }
@@ -135,6 +144,7 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
             .and_then(parse_time)
             .or_else(|| expiry(created_at(vc), vc.spec.ttl.as_deref())),
         max_ttl: profile_of(s, vc).map(|p| p.max_ttl.clone()),
+        volumes: volumes(vc),
         conditions: status
             .conditions
             .unwrap_or_default()
@@ -310,6 +320,8 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 default_ttl: p.initial_ttl().to_string(),
                 versions: p.versions.clone(),
                 pod_security: p.pod_security.clone(),
+                storage_classes: p.storage_classes.clone(),
+                volumes: p.volumes,
             })
             .collect(),
         limits: totals(&max),
@@ -462,6 +474,19 @@ async fn create_inner(
                 pod_security: Some(profile.pod_security.clone()),
             }),
             ttl: Some(ttl.clone()),
+            storage_classes: Some(
+                profile
+                    .storage_classes
+                    .iter()
+                    .map(|c| StorageClass {
+                        name: c.name.clone(),
+                        default: c.default,
+                    })
+                    .collect(),
+            ),
+            deletion_policy: Some(DeletionPolicy {
+                persistent_volume_claims: Some(profile.volumes.as_str().into()),
+            }),
         },
         status: None,
     };
@@ -585,7 +610,7 @@ pub async fn delete(
     caller: Caller,
     name: String,
     confirm: Option<String>,
-) -> Result<(), ApiError> {
+) -> Result<VolumePolicy, ApiError> {
     detached(async move {
         let result = delete_inner(&s, &caller, &name, confirm).await;
         refused(&s, &caller, "cluster.delete", Some(&name), result).await
@@ -598,7 +623,7 @@ async fn delete_inner(
     caller: &Caller,
     name: &str,
     confirm: Option<String>,
-) -> Result<(), ApiError> {
+) -> Result<VolumePolicy, ApiError> {
     for attempt in 1.. {
         let vc = live(s, caller, Action::Delete, name).await?;
         if confirm.as_deref().is_some_and(|c| c != name) {
@@ -616,10 +641,14 @@ async fn delete_inner(
                         caller,
                         "cluster.delete",
                         Some(name),
-                        json!({"owner": vc.spec.owner, "uid": uid_of(&vc)}),
+                        json!({
+                            "owner": vc.spec.owner,
+                            "volumes": volumes(&vc),
+                            "uid": uid_of(&vc),
+                        }),
                     )
                     .await;
-                return Ok(());
+                return Ok(volumes(&vc));
             }
             Err(KubeError::Conflict) if attempt < ATTEMPTS => {}
             Err(e) => return Err(e.into()),

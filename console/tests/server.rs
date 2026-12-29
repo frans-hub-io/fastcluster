@@ -744,3 +744,47 @@ async fn failed_authentication_is_rate_limited() {
     assert!((9..=10).contains(&limited), "{limited}");
     assert!(app.audit_events("auth.denied").await.len() <= 31);
 }
+
+#[tokio::test]
+async fn a_created_cluster_has_its_storage_classes_and_leaves_no_volumes() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let nora = app.idp.jwt(&unique("nora"), &["dev"]);
+    let resource = kube::api::ApiResource::erase::<fastcluster_console::crd::VirtualCluster>(&());
+    let api: kube::Api<kube::api::DynamicObject> =
+        kube::Api::all_with(app.admin.clone(), &resource);
+    for (profile, volumes, classes) in [
+        (
+            "small",
+            "Delete",
+            json!([{"name": "fast", "default": true}, {"name": "bulk", "default": false}]),
+        ),
+        ("keep", "Retain", json!([])),
+    ] {
+        let name = unique("vol");
+        let r = app
+            .post(
+                "/api/v1/clusters",
+                &nora,
+                json!({"name": name, "profile": profile}),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        assert_eq!(r.body["volumes"], volumes);
+        let spec = api.get(&name).await.unwrap().data["spec"].clone();
+        assert_eq!(
+            spec["deletionPolicy"]["persistentVolumeClaims"], volumes,
+            "{spec}"
+        );
+        assert_eq!(spec["storageClasses"], classes, "{spec}");
+        let r = app
+            .mcp(
+                &nora,
+                "delete_cluster",
+                json!({"name": name, "confirm": name}),
+            )
+            .await;
+        let answer = &r.body["result"]["structuredContent"];
+        assert_eq!(answer["volumes"], volumes, "{}", r.text);
+    }
+}

@@ -21,6 +21,9 @@ profiles:
       pods: 30
     maxTtl: 7d
     defaultTtl: 1d
+    storageClasses:
+      - name: standard
+        default: true
   - name: large
     description: Integration environments
     budget:
@@ -30,6 +33,10 @@ profiles:
       pods: 100
     maxTtl: 30d
     defaultTtl: 7d
+    storageClasses:
+      - name: standard
+        default: true
+    volumes: Retain
 limits:
   clustersPerOwner: 3
   totalPerOwner:

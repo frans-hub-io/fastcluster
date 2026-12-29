@@ -97,7 +97,7 @@ function Form({ list }: { list: ProfileList }) {
                           {summary(p)}
                         </Text>
                         <Text size="xs" c="dimmed">
-                          Pod security: {p.podSecurity}
+                          Pod security: {p.podSecurity} · {p.storageClasses.length ? `storage classes: ${p.storageClasses.map((c) => c.name).join(', ')}` : 'no volumes'}
                         </Text>
                         {why.map((w) => (
                           <Text key={w} size="sm" c="var(--fh-semantic-warning-fg)">
@@ -127,7 +127,7 @@ function Form({ list }: { list: ProfileList }) {
           )}
           <TextInput
             label="Time to live"
-            description={profile ? `Hours or days, such as 8h or 7d. At most ${profile.maxTtl}. The cluster is deleted when it ends.` : 'Choose a profile first.'}
+            description={profile ? `Hours or days, such as 8h or 7d. At most ${profile.maxTtl}. The cluster is deleted when it ends${profile.volumes === 'Delete' ? ', with its volumes and all data' : '; its volumes are kept'}.` : 'Choose a profile first.'}
             value={ttlValue}
             onChange={(e) => setTtl(e.currentTarget.value.trim())}
             error={ttlProblem}

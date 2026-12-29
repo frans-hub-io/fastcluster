@@ -383,7 +383,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Starts deletion. Needs clusters:delete.",
+        "description": "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete.",
         "operationId": "delete_cluster",
         "parameters": [
           {
@@ -1095,6 +1095,7 @@
           "own",
           "budget",
           "deleting",
+          "volumes",
           "conditions",
           "actions"
         ],
@@ -1188,6 +1189,9 @@
                 "type": "null"
               }
             ]
+          },
+          "volumes": {
+            "$ref": "#/components/schemas/VolumePolicy"
           }
         }
       },
@@ -1639,7 +1643,9 @@
           "maxTtl",
           "defaultTtl",
           "versions",
-          "podSecurity"
+          "podSecurity",
+          "storageClasses",
+          "volumes"
         ],
         "properties": {
           "budget": {
@@ -1660,11 +1666,20 @@
           "podSecurity": {
             "type": "string"
           },
+          "storageClasses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageClass"
+            }
+          },
           "versions": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "volumes": {
+            "$ref": "#/components/schemas/VolumePolicy"
           }
         }
       },
@@ -1693,6 +1708,21 @@
             "$ref": "#/components/schemas/Totals"
           }
         }
+      },
+      "StorageClass": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "Token": {
         "type": "object",
@@ -1866,6 +1896,14 @@
             ]
           }
         }
+      },
+      "VolumePolicy": {
+        "type": "string",
+        "description": "What happens to the volumes and the database of a cluster when it is deleted or expires.",
+        "enum": [
+          "Delete",
+          "Retain"
+        ]
       }
     },
     "securitySchemes": {
