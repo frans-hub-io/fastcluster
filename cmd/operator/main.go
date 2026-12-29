@@ -41,6 +41,7 @@ func run() error {
 		pullPolicy  string
 		apiPorts    string
 		concurrency int
+		console     string
 	)
 	flag.StringVar(&images.APIServer, "apiserver-image", "", "kube-apiserver image")
 	flag.StringVar(&images.ControllerManager, "controller-manager-image", "", "kube-controller-manager image")
@@ -51,6 +52,7 @@ func run() error {
 	flag.StringVar(&apiPorts, "host-api-ports", "443,6443", "ports of the host API server that syncers may reach")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
+	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
 	options := zap.Options{}
 	options.BindFlags(flag.CommandLine)
@@ -100,15 +102,17 @@ func run() error {
 		return err
 	}
 	if err := (&controller.Reconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		Images:         images,
-		Namespace:      namespace,
-		ServiceAccount: serviceAccount,
-		HostAPIPorts:   hostAPIPorts,
-		VirtualClient:  controller.ConnectVirtual,
-		Now:            time.Now,
-		Concurrency:    concurrency,
+		Client:                mgr.GetClient(),
+		APIReader:             mgr.GetAPIReader(),
+		Images:                images,
+		Namespace:             namespace,
+		ServiceAccount:        serviceAccount,
+		HostAPIPorts:          hostAPIPorts,
+		VirtualClient:         controller.ConnectVirtual,
+		ConsoleServiceAccount: console,
+		Events:                mgr.GetEventRecorder("fastcluster"),
+		Now:                   time.Now,
+		Concurrency:           concurrency,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}

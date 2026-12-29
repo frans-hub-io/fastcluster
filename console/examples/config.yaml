@@ -5,8 +5,6 @@ server:
   allowedHosts: []
   trustedProxies:
     - 198.51.100.0/24
-kubernetes:
-  releaseNamespace: fastcluster-system
 access:
   file: /etc/fastcluster-console/access.yaml
 tokens:

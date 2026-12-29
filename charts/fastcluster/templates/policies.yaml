@@ -28,10 +28,10 @@ spec:
         !variables.isNamespace || request.operation == 'CREATE' || 'fastcluster.franshub.io/cluster-uid' in oldObject.metadata.?labels.orValue({})
       message: the namespace does not belong to a virtual cluster
     - expression: >-
-        variables.isNamespace || request.?namespace.orValue('') == '' || request.namespace == '{{ .Release.Namespace }}' || 'fastcluster.franshub.io/cluster-uid' in namespaceObject.metadata.?labels.orValue({})
+        variables.isNamespace || request.?namespace.orValue('') == '' || request.namespace == '{{ .Release.Namespace }}' || (request.namespace == 'default' && request.resource.resource == 'events') || 'fastcluster.franshub.io/cluster-uid' in namespaceObject.metadata.?labels.orValue({})
       message: the namespace does not belong to a virtual cluster
     - expression: >-
-        !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
+        !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster', 'fastcluster-console-kubeconfig'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
       message: the operator may bind only the roles of its chart to ServiceAccounts
 ---
 apiVersion: admissionregistration.k8s.io/v1

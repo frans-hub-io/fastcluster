@@ -140,11 +140,6 @@ pub async fn build(
         builder = builder.oidc(rt.clone());
     }
     let platform = Arc::new(builder.build()?);
-    let namespace = cfg
-        .kubernetes
-        .release_namespace
-        .clone()
-        .context("kubernetes.releaseNamespace")?;
     let per_minute = cfg.server.auth_failures_per_minute.max(1);
     let state = AppState {
         hosts: Arc::new(allowed_hosts(&cfg)),
@@ -156,7 +151,7 @@ pub async fn build(
         )),
         seen_groups: Arc::default(),
         create_lock: Arc::default(),
-        clusters: Clusters::start(client, namespace, stop.clone()),
+        clusters: Clusters::start(client, stop.clone()),
         cfg: Arc::new(cfg),
         platform,
         db,

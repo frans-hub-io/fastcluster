@@ -15,15 +15,12 @@ pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
 pub const ENV_PREFIX: &str = "FASTCLUSTER_CONSOLE_";
 pub const ENV_DATABASE_URL: &str = "FASTCLUSTER_CONSOLE_DATABASE_URL";
 pub const ENV_DATABASE_URL_FILE: &str = "FASTCLUSTER_CONSOLE_DATABASE_URL_FILE";
-pub const ENV_NAMESPACE: &str = "POD_NAMESPACE";
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/fastcluster-console/config.yaml";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub server: Server,
-    #[serde(default)]
-    pub kubernetes: Kubernetes,
     #[serde(default)]
     pub database: Database,
     pub access: Access,
@@ -81,12 +78,6 @@ fn failures() -> u32 {
 pub struct Tls {
     pub cert_file: PathBuf,
     pub key_file: PathBuf,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Kubernetes {
-    pub release_namespace: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -228,9 +219,6 @@ impl Config {
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
         let mut c: Config =
             serde_yaml_ng::from_str(&text).with_context(|| format!("parsing {path}"))?;
-        if let Some(ns) = env(ENV_NAMESPACE).filter(|v| !v.is_empty()) {
-            c.kubernetes.release_namespace.get_or_insert(ns);
-        }
         c.validate().with_context(|| path.clone())?;
         Ok(c)
     }
@@ -243,14 +231,6 @@ impl Config {
         }
         if u.path() != "/" || u.query().is_some() || !u.username().is_empty() {
             bail!("server.publicUrl: must be an origin without path, query or credentials");
-        }
-        if !self
-            .kubernetes
-            .release_namespace
-            .as_deref()
-            .is_some_and(dns_label)
-        {
-            bail!("kubernetes.releaseNamespace: set it or POD_NAMESPACE");
         }
         if self.server.request_timeout_seconds == 0 || self.server.max_concurrent_requests == 0 {
             bail!("server: the request timeout and concurrency limit must be positive");

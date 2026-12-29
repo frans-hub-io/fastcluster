@@ -67,6 +67,7 @@ const (
 	RoleSyncerWorkload = "fastcluster-syncer-workload"
 	RoleSyncerSystem   = "fastcluster-syncer-system"
 	RoleSyncerCluster  = "fastcluster-syncer-cluster"
+	RoleConsole        = "fastcluster-console-kubeconfig"
 )
 
 // WorkloadNamespace is the host namespace of the developer's Pods.

@@ -27,6 +27,11 @@ func OperatorBindings(vc *v1alpha1.VirtualCluster, operator rbacv1.Subject) []*r
 	}
 }
 
+// ConsoleBinding lets the console read the developer kubeconfig and no other Secret.
+func ConsoleBinding(vc *v1alpha1.VirtualCluster, console rbacv1.Subject) *rbacv1.RoleBinding {
+	return binding(vc, names.SystemNamespace(vc.Name), "console", names.RoleConsole, console)
+}
+
 // SyncerBindings give the syncer its rights in the two namespaces.
 func SyncerBindings(vc *v1alpha1.VirtualCluster) []*rbacv1.RoleBinding {
 	return []*rbacv1.RoleBinding{

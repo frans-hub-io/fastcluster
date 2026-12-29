@@ -25,6 +25,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -39,6 +41,8 @@ import (
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
 var api, asOperator client.WithWatch
+
+var hostConfig *rest.Config
 
 const (
 	operatorNamespace = testenv.OperatorNamespace
@@ -58,6 +62,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	hostConfig = config
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
@@ -82,11 +87,12 @@ type harness struct {
 	t       *testing.T
 	writes  atomic.Int64
 	virtual *fake.Clientset
+	events  *events.FakeRecorder
 	now     time.Time
 }
 
 func newHarness(t *testing.T) *harness {
-	h := &harness{t: t, virtual: fake.NewClientset(), now: time.Now()}
+	h := &harness{t: t, virtual: fake.NewClientset(), events: events.NewFakeRecorder(100), now: time.Now()}
 	count := func() { h.writes.Add(1) }
 	counted := interceptor.NewClient(asOperator, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
@@ -112,10 +118,11 @@ func newHarness(t *testing.T) *harness {
 	})
 	h.Reconciler = &Reconciler{
 		Client: counted, APIReader: asOperator, Namespace: operatorNamespace, ServiceAccount: operatorAccount,
-		HostAPIPorts:  []int{443, 6443},
-		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
-		VirtualClient: func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
-		Now:           func() time.Time { return h.now },
+		HostAPIPorts:          []int{443, 6443},
+		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
+		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
+		Now:                   func() time.Time { return h.now },
+		ConsoleServiceAccount: "fastcluster-console", Events: h.events,
 	}
 	return h
 }

@@ -48,7 +48,7 @@ rules:
     verbs: ["get", "list", "watch", "create", "update"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
-    resourceNames: ["fastcluster-tenant-operator", "fastcluster-syncer-workload", "fastcluster-syncer-system", "fastcluster-syncer-cluster"]
+    resourceNames: ["fastcluster-tenant-operator", "fastcluster-syncer-workload", "fastcluster-syncer-system", "fastcluster-syncer-cluster", "fastcluster-console-kubeconfig"]
     verbs: ["bind"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -167,3 +167,43 @@ rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fastcluster-console-kubeconfig
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["kubeconfig"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fastcluster.name" . }}-events
+  namespace: default
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fastcluster.name" . }}-events
+  namespace: default
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fastcluster.name" . }}-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastcluster.name" . }}
+    namespace: {{ .Release.Namespace }}

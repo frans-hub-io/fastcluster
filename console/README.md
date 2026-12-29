@@ -30,7 +30,6 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
 | `server.authFailuresPerMinute` | 30 | Per client address |
-| `kubernetes.releaseNamespace` | `POD_NAMESPACE` | Where cluster events are read |
 | `database.urlFile` | | PostgreSQL URL |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `admin`, with `global: true` |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
@@ -49,7 +48,7 @@ sign-in; create a new token after gaining rights.
 | Scope | Resource | Verbs |
 |---|---|---|
 | Cluster | `virtualclusters.fastcluster.franshub.io` | get, list, watch, create, patch, delete |
-| Release namespace | `events` | get, list |
+| `default`, where Kubernetes keeps events of cluster-scoped objects | `events` | get, list |
 | Each `vc-<name>-system` | `secrets`, `resourceNames: [kubeconfig]` | get |
 
 ## Test

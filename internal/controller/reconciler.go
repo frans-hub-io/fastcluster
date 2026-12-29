@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -70,8 +71,11 @@ type Reconciler struct {
 	HostAPIPorts []int
 	// VirtualClient connects to a virtual API server as administrator.
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
-	Now           func() time.Time
-	Concurrency   int
+	// ConsoleServiceAccount in Namespace may read the developer kubeconfigs. Empty means no console.
+	ConsoleServiceAccount string
+	Events                events.EventRecorder
+	Now                   func() time.Time
+	Concurrency           int
 }
 
 // CacheOptions limits the cache to objects that belong to virtual clusters.
@@ -139,6 +143,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if expiresAt != nil && !now.Before(expiresAt.Time) {
 		log.FromContext(ctx).Info("Deleting an expired virtual cluster", "expiresAt", expiresAt)
+		r.Events.Eventf(vc, nil, corev1.EventTypeNormal, "Expired", "Delete", "the time to live is over")
 		err := r.Delete(ctx, vc, client.Preconditions{UID: &vc.UID})
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -163,6 +168,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	} else if syncErr != nil {
 		setCondition(vc, v1alpha1.ConditionReady, false, "ReconcileFailed", syncErr.Error())
 	}
+	r.announce(before, vc)
 	vc.Status.ObservedGeneration = vc.Generation
 	if expiresAt != nil {
 		result.RequeueAfter = min(result.RequeueAfter, expiresAt.Sub(now))
@@ -189,6 +195,12 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	// Isolation comes before anything that can run.
 	for _, policy := range controlplane.NetworkPolicies(vc, r.Namespace, r.HostAPIPorts) {
 		if err := r.apply(ctx, policy); err != nil {
+			return 0, err
+		}
+	}
+	if r.ConsoleServiceAccount != "" {
+		subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Namespace, Name: r.ConsoleServiceAccount}
+		if err := r.apply(ctx, controlplane.ConsoleBinding(vc, subject)); err != nil {
 			return 0, err
 		}
 	}
@@ -622,6 +634,26 @@ func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubern
 		TLSClientConfig: rest.TLSClientConfig{CAData: root["serving-ca.crt"], CertData: cert.Cert, KeyData: cert.Key},
 		Timeout:         5 * time.Second,
 	}, maxVirtualAnswer)
+}
+
+// announce records an event when the cluster becomes ready, stops being ready or gets another reason for that.
+func (r *Reconciler) announce(before, vc *v1alpha1.VirtualCluster) {
+	was := meta.FindStatusCondition(before.Status.Conditions, v1alpha1.ConditionReady)
+	is := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionReady)
+	if is == nil || was != nil && was.Status == is.Status && was.Reason == is.Reason {
+		return
+	}
+	kind, note := corev1.EventTypeNormal, is.Message
+	switch {
+	case is.Status == metav1.ConditionTrue:
+		note = "the virtual cluster is ready"
+	case was != nil:
+		kind = corev1.EventTypeWarning
+	}
+	if len(note) > 1000 {
+		note = strings.ToValidUTF8(note[:1000], "")
+	}
+	r.Events.Eventf(vc, nil, kind, is.Reason, "Reconcile", "%s", note)
 }
 
 func (r *Reconciler) writeStatus(ctx context.Context, before, vc *v1alpha1.VirtualCluster) error {

@@ -18,6 +18,8 @@ use crate::error::{ErrorCode, error, unavailable};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const PAGE: u32 = 500;
+/// Kubernetes keeps the events of cluster-scoped objects here.
+const EVENTS_NAMESPACE: &str = "default";
 const MAX_EVENTS: u32 = 500;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,13 +91,12 @@ async fn call<T>(f: impl Future<Output = kube::Result<T>>) -> Result<T, KubeErro
 #[derive(Clone)]
 pub struct Clusters {
     client: kube::Client,
-    namespace: String,
     store: Store<VirtualCluster>,
     ready: Arc<AtomicBool>,
 }
 
 impl Clusters {
-    pub fn start(client: kube::Client, namespace: String, stop: CancellationToken) -> Self {
+    pub fn start(client: kube::Client, stop: CancellationToken) -> Self {
         let (store, writer) = reflector::store();
         let api: Api<VirtualCluster> = Api::all(client.clone());
         let stream = watcher(api, watcher::Config::default())
@@ -124,7 +125,6 @@ impl Clusters {
         });
         Self {
             client,
-            namespace,
             store,
             ready,
         }
@@ -215,7 +215,7 @@ impl Clusters {
     }
 
     pub async fn events(&self, uid: &str) -> Result<Vec<Event>, KubeError> {
-        let api: Api<Event> = Api::namespaced(self.client.clone(), &self.namespace);
+        let api: Api<Event> = Api::namespaced(self.client.clone(), EVENTS_NAMESPACE);
         let params = ListParams::default()
             .fields(&format!(
                 "involvedObject.kind=VirtualCluster,involvedObject.uid={uid}"

@@ -17,7 +17,7 @@ It runs as its own Deployment with its own ServiceAccount and is off by default 
 | Right | Reason |
 |---|---|
 | `virtualclusters`: get, list, watch, create, patch, delete | The product itself |
-| `events`: get, list in the release namespace | The history shown for a cluster |
+| `events`: get, list in the namespace `default`, where Kubernetes keeps events of cluster-scoped objects | The history shown for a cluster |
 | `secrets`: get, only the name `kubeconfig`, by a RoleBinding that the operator creates in each `vc-<name>-system` | The temporary kubeconfig |
 
 The console cannot read any other Secret, in particular no CA key, and has no rights in workload namespaces. It never

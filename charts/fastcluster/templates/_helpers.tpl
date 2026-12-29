@@ -13,3 +13,37 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
+
+{{- define "fastcluster.console.name" -}}
+{{- printf "%s-console" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "fastcluster.console.selectorLabels" -}}
+app.kubernetes.io/name: fastcluster-console
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "fastcluster.console.labels" -}}
+{{ include "fastcluster.console.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
+{{- define "fastcluster.console.config" -}}
+server:
+  publicUrl: {{ .Values.console.publicUrl | quote }}
+  trustedProxies: {{ toJson .Values.console.trustedProxies }}
+database:
+  urlFile: /etc/fastcluster-console/database/{{ .Values.console.database.key }}
+access:
+  file: /etc/fastcluster-console/config/access.yaml
+tokens:
+  maxDays: {{ .Values.console.tokens.maxDays }}
+audit:
+  retentionDays: {{ .Values.console.audit.retentionDays }}
+profiles:
+  {{- toYaml .Values.console.profiles | nindent 2 }}
+limits:
+  {{- toYaml .Values.console.limits | nindent 2 }}
+{{- end -}}

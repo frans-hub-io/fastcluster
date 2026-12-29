@@ -1,0 +1,229 @@
+{{- if .Values.console.enabled }}
+{{- $name := include "fastcluster.console.name" . }}
+{{- $config := include "fastcluster.console.config" . }}
+{{- $access := toYaml (dict "bindings" .Values.console.access) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["fastcluster.franshub.io"]
+    resources: ["virtualclusters"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: default
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: default
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+stringData:
+  config.yaml: |
+    {{- $config | nindent 4 }}
+  access.yaml: |
+    {{- $access | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fastcluster.console.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      appProtocol: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.console.replicas }}
+  selector:
+    matchLabels:
+      {{- include "fastcluster.console.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastcluster.console.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" $config $access | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          args: ["serve"]
+          env:
+            - name: FASTCLUSTER_CONSOLE_CONFIG
+              value: /etc/fastcluster-console/config/config.yaml
+            - name: FASTCLUSTER_CONSOLE_OIDC_ISSUER
+              value: {{ .Values.console.oidc.issuer | quote }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_CLIENT_ID
+              value: {{ .Values.console.oidc.clientId | quote }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_CLIENT_SECRET_FILE
+              value: /etc/fastcluster-console/oidc/{{ .Values.console.oidc.key }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_REDIRECT_URL
+              value: {{ printf "%s/auth/callback" (trimSuffix "/" .Values.console.publicUrl) | quote }}
+            {{- with .Values.console.oidc.scopes }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_SCOPES
+              value: {{ join " " . | quote }}
+            {{- end }}
+            {{- with .Values.console.oidc.usernameClaim }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_USERNAME_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.console.oidc.groupsClaim }}
+            - name: FASTCLUSTER_CONSOLE_OIDC_GROUPS_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.console.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: ops
+              containerPort: 9090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+          resources:
+            {{- toYaml .Values.console.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/fastcluster-console/config
+              readOnly: true
+            - name: database
+              mountPath: /etc/fastcluster-console/database
+              readOnly: true
+            - name: oidc
+              mountPath: /etc/fastcluster-console/oidc
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ $name }}-config
+            defaultMode: 0440
+        - name: database
+          secret:
+            secretName: {{ .Values.console.database.existingSecret }}
+            defaultMode: 0440
+        - name: oidc
+          secret:
+            secretName: {{ .Values.console.oidc.existingSecret }}
+            defaultMode: 0440
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- with .Values.console.httpRoute.parentRefs }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  hostnames:
+    - {{ (urlParse $.Values.console.publicUrl).hostname | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: 80
+{{- end }}
+{{- end }}

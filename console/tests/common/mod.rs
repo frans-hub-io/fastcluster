@@ -30,7 +30,6 @@ use tower::ServiceExt;
 
 pub const HOST: &str = "console.example.com";
 pub const ORIGIN: &str = "https://console.example.com";
-pub const RELEASE_NS: &str = "fastcluster-system";
 pub const AUDIENCE: &str = "fastcluster-api";
 pub const CLIENT_SECRET: &str = "oidc-client-secret-value-0001";
 pub const STATIC_ADMIN: &str = "static-admin-token-value-0001";
@@ -147,11 +146,6 @@ async fn install(admin: kube::Client) {
     .unwrap();
     ensure::<CustomResourceDefinition>(Api::all(admin.clone()), serde_json::to_value(crd).unwrap())
         .await;
-    ensure::<Namespace>(
-        Api::all(admin.clone()),
-        json!({"metadata": {"name": RELEASE_NS}}),
-    )
-    .await;
     ensure::<ClusterRole>(
         Api::all(admin.clone()),
         json!({"metadata": {"name": "console"}, "rules": [{
@@ -170,13 +164,13 @@ async fn install(admin: kube::Client) {
     )
     .await;
     ensure::<Role>(
-        Api::namespaced(admin.clone(), RELEASE_NS),
+        Api::namespaced(admin.clone(), "default"),
         json!({"metadata": {"name": "console"}, "rules": [
             {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]}]}),
     )
     .await;
     ensure::<RoleBinding>(
-        Api::namespaced(admin.clone(), RELEASE_NS),
+        Api::namespaced(admin.clone(), "default"),
         json!({"metadata": {"name": "console"}, "subjects": subject,
             "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "console"}}),
     )
@@ -237,8 +231,6 @@ impl Env {
 server:
   publicUrl: {ORIGIN}
   authFailuresPerMinute: 30
-kubernetes:
-  releaseNamespace: {RELEASE_NS}
 access:
   file: {dir}/access.yaml
   staticTokensFile: {dir}/tokens
@@ -489,14 +481,13 @@ impl App {
     }
 
     pub async fn event(&self, uid: &str, name: &str, message: &str) {
-        let api: Api<Event> = Api::namespaced(self.admin.clone(), RELEASE_NS);
+        let api: Api<Event> = Api::namespaced(self.admin.clone(), "default");
         let event = Event {
             metadata: from(json!({"name": unique("event")})),
             involved_object: ObjectReference {
                 kind: Some("VirtualCluster".into()),
                 name: Some(name.into()),
                 uid: Some(uid.into()),
-                namespace: Some(RELEASE_NS.into()),
                 ..Default::default()
             },
             reason: Some("Testing".into()),

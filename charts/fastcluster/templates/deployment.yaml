@@ -39,6 +39,9 @@ spec:
             - --syncer-image-pull-policy={{ .Values.image.pullPolicy }}
             - --host-api-ports={{ join "," .Values.hostAPIPorts }}
             - --concurrency={{ .Values.concurrency }}
+            {{- if .Values.console.enabled }}
+            - --console-service-account={{ include "fastcluster.console.name" . }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
