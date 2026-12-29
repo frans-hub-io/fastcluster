@@ -69,7 +69,7 @@ The control plane PVC holds the virtual database and follows the same policy.
 Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `Expiring`, `NamespaceRetained`,
 `Ready`. Phase is derived from them and is only for display.
 
-A UI or MCP server needs nothing beyond this CRD: spec, status, conditions and Events.
+The console (web UI, MCP server, sign-in, audit) builds on this CRD alone; see [console.md](console.md).
 
 ## 4. Names, labels and ownership
 
@@ -378,7 +378,7 @@ administrator; the guard makes restoring one safe.
 
 ## 14. Not in v1
 
-Requested exclusions: UI, MCP, several hosts, HA control plane, private nodes, sleep mode, billing.
+Requested exclusions: several hosts, HA control plane, private nodes, sleep mode, billing.
 
 Found during design, and visible to developers:
 
