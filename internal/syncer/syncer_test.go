@@ -111,7 +111,10 @@ func asSyncer(config *rest.Config) *rest.Config {
 	return config
 }
 
-const webhookAddress = "127.0.0.1:19443"
+const (
+	webhookAddress   = "127.0.0.1:19443"
+	streamingAddress = "127.0.0.1:19250"
+)
 
 // writeFiles writes what the operator would mount into the virtual API server and the syncer.
 func writeFiles(dir string) error {
@@ -135,6 +138,15 @@ func writeFiles(dir string) error {
 		return err
 	}
 	maps.Copy(files, syncer)
+	developer, err := controlplane.DeveloperSecret(vc, root, nil, now)
+	if err != nil {
+		return err
+	}
+	files["serving-ca.crt"] = root["serving-ca.crt"]
+	files["clients/developer.crt"], files["clients/developer.key"] = developer["client.crt"], developer["client.key"]
+	for _, name := range []string{"webhook-client", "streaming-client", "front-proxy-client"} {
+		files["clients/"+name+".crt"], files["clients/"+name+".key"] = server[name+".crt"], server[name+".key"]
+	}
 	for name, data := range files {
 		path := filepath.Join(dir, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, data, 0o600)); err != nil {
@@ -259,7 +271,7 @@ func (w *world) start() {
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	w.must(err)
-	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress}, func(h, v Side) (Side, Side) {
+	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress}, func(h, v Side) (Side, Side) {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)

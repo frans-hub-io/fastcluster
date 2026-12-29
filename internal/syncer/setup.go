@@ -87,8 +87,16 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		Handler: (&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}).Handler(),
 	}
 
+	streams, err := NewStreaming(c, hostSide, virtualSide, host.GetConfig())
+	if err != nil {
+		return nil, err
+	}
+	streaming := &Server{
+		Address: servers.StreamingAddress, Dir: servers.Dir, ClientCA: "streaming-client-ca.crt", ClientName: controlplane.StreamingClient,
+		Handler: streams.Handler(),
+	}
 	sweeper := &Sweeper{pods}
-	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook), mgr.Add(sweeper)); err != nil {
+	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook), mgr.Add(streaming), mgr.Add(sweeper)); err != nil {
 		return nil, err
 	}
 
@@ -154,7 +162,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	sameName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, node *corev1.Node) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(node)}}
 	})
-	err := ctrl.NewControllerManagedBy(mgr).Named("node").
+	err = ctrl.NewControllerManagedBy(mgr).Named("node").
 		For(&corev1.Node{}, builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Node{}, sameName)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).

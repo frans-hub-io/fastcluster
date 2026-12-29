@@ -5,13 +5,20 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	reviewv1 "k8s.io/api/admission/v1"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -237,4 +244,96 @@ func TestStaticPolicies(t *testing.T) {
 		t.Errorf("the finalizer of a deleting Pod was removed: %v", err)
 	}
 	w.kubeletStop("web")
+}
+
+// webhook installs a webhook of the developer for a resource.
+func (w *world) webhook(name, url string, ca []byte, resource string) {
+	w.Helper()
+	hook := &admissionv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Webhooks: []admissionv1.MutatingWebhook{{
+			Name: name + ".example.com", AdmissionReviewVersions: []string{"v1"}, SideEffects: new(admissionv1.SideEffectClassNone),
+			FailurePolicy: new(admissionv1.Ignore), TimeoutSeconds: new(int32(5)),
+			ClientConfig:      admissionv1.WebhookClientConfig{URL: &url, CABundle: ca},
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: w.namespace}},
+			Rules: []admissionv1.RuleWithOperations{{
+				Operations: []admissionv1.OperationType{admissionv1.Create},
+				Rule:       admissionv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{resource}},
+			}},
+		}},
+	}
+	w.must(w.virtual.Create(w.Context(), hook))
+	w.Cleanup(func() { _ = w.virtual.Delete(context.Background(), hook) })
+	time.Sleep(time.Second) // The API server reads new configurations from a cache.
+}
+
+func TestWebhooksOfTheDeveloper(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	ca, err := os.ReadFile(filepath.Join(serverDir, "serving-ca.crt"))
+	w.must(err)
+	count := func() int {
+		list := &corev1.ServiceList{}
+		w.must(w.host.List(t.Context(), list, client.InNamespace(w.workload())))
+		return len(list.Items)
+	}
+	before := count()
+	w.webhook("ours", "https://"+webhookAddress+"/services", ca, "configmaps")
+	err = w.virtual.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "x"}})
+	if err == nil || !strings.Contains(err.Error(), "unexpected request") {
+		t.Errorf("a request for another resource: %v", err)
+	}
+	if got := count(); got != before {
+		t.Errorf("a webhook of the developer created %d host Services", got-before)
+	}
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		review := &reviewv1.AdmissionReview{}
+		_ = json.NewDecoder(r.Body).Decode(review)
+		review.Response = &reviewv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: new(reviewv1.PatchTypeJSONPatch),
+			Patch: []byte(`[{"op":"replace","path":"/spec/clusterIP","value":"10.0.0.222"},{"op":"replace","path":"/spec/clusterIPs","value":["10.0.0.222"]}]`)}
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(review)
+	}))
+	defer server.Close()
+	w.webhook("address", server.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), "services")
+	w.must(w.virtual.Create(t.Context(), w.service("moved", nil)))
+	if got := w.virtualService("moved").Spec.ClusterIP; got != "10.0.0.222" {
+		t.Fatalf("the webhook of the test had no effect: %s", got)
+	}
+	w.eventually("the conflict is reported", func() bool { return w.hasEvent(reasonAddress, "changed the address") })
+	if h := w.hostService("moved"); h == nil || h.Annotations[AnnotationPending] == "" {
+		t.Error("the host Service was confirmed or removed")
+	}
+	w.must(w.virtual.Delete(t.Context(), w.virtualService("moved")))
+	w.eventually("the Service can be deleted", func() bool { return w.virtualService("moved") == nil })
+}
+
+func TestServicesInDefault(t *testing.T) {
+	w := newWorld(t)
+	kubernetes := &corev1.Service{}
+	key := client.ObjectKey{Namespace: "default", Name: "kubernetes"}
+	w.must(w.virtual.Get(t.Context(), key, kubernetes))
+	w.must(w.virtual.Delete(t.Context(), kubernetes))
+	// The API server does this at its start, when the syncer does not run yet.
+	fresh := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: kubernetes.Labels}, Spec: corev1.ServiceSpec{
+		ClusterIP: kubernetes.Spec.ClusterIP, Ports: kubernetes.Spec.Ports,
+	}}
+	w.must(client.IgnoreAlreadyExists(w.virtual.Create(t.Context(), fresh)))
+
+	w.serve()
+	generated := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", GenerateName: "kubernetes-"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
+	w.must(w.virtual.Create(t.Context(), generated))
+	host := &corev1.Service{}
+	w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName("default", generated.Name)}, host))
+	if host.Spec.ClusterIP != generated.Spec.ClusterIP {
+		t.Error("addresses differ")
+	}
+	w.must(w.virtual.Delete(t.Context(), generated))
+	w.eventually("it is gone", func() bool {
+		return apierrors.IsNotFound(w.virtual.Get(context.Background(), client.ObjectKeyFromObject(generated), &corev1.Service{}))
+	})
+	if w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName("default", "kubernetes")}, host) == nil {
+		t.Error("default/kubernetes has a host Service")
+	}
 }
