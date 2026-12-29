@@ -13,13 +13,12 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
-	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 const (
@@ -109,9 +108,13 @@ func (g *Guard) read(ctx context.Context) (*record, error) {
 }
 
 func (g *Guard) hostEmpty(ctx context.Context) (bool, error) {
-	pods := &corev1.PodList{}
-	err := g.Host.Live.List(ctx, pods, client.InNamespace(g.Cluster.workload()), client.MatchingLabels{names.LabelClusterUID: g.Cluster.UID}, client.Limit(1))
-	return len(pods.Items) == 0, err
+	for _, list := range []client.ObjectList{&corev1.PodList{}, &corev1.ServiceList{}} {
+		err := g.Host.Live.List(ctx, list, client.InNamespace(g.Cluster.workload()), client.MatchingLabels{names.LabelClusterUID: g.Cluster.UID}, client.Limit(1))
+		if err != nil || meta.LenList(list) > 0 {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Verify is the check before every host delete.
@@ -267,21 +270,20 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// mayDelete is the gate before a host Pod is deleted: the known database, and a live virtual Pod with the same UID that
-// is being deleted.
-func (g *Guard) mayDelete(ctx context.Context, host, virtual *corev1.Pod) error {
+// mayDelete is the gate before a host object is deleted: the known database, and a live virtual object with the recorded
+// UID for which wanted holds. current receives the live object.
+func (g *Guard) mayDelete(ctx context.Context, host, virtual, current client.Object, wanted func() bool) error {
 	if err := g.Verify(ctx); err != nil {
 		return err
 	}
-	current := &corev1.Pod{}
-	found, err := live(ctx, g.Virtual.Live, virtual.Namespace, virtual.Name, current)
+	found, err := live(ctx, g.Virtual.Live, virtual.GetNamespace(), virtual.GetName(), current)
 	switch {
 	case err != nil:
 		return err
-	case !found || current.UID != virtual.UID || current.DeletionTimestamp.IsZero():
-		return apierrors.NewConflict(corev1.Resource("pods"), virtual.Name, errors.New("the virtual Pod is not being deleted"))
-	case !g.Cluster.matches(host, current) || host.Annotations[translate.AnnotationUID] == "":
-		return errors.New("the host Pod does not belong to the virtual Pod")
+	case !found || current.GetUID() != virtual.GetUID() || !wanted():
+		return fmt.Errorf("%s/%s changed in the virtual cluster", virtual.GetNamespace(), virtual.GetName())
+	case current.GetUID() == "" || !g.Cluster.matches(host, current):
+		return errors.New("the host object does not belong to the virtual object")
 	}
 	return nil
 }

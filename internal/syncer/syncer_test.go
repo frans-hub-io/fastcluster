@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/pki"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -49,6 +51,7 @@ var (
 	virtualAPI    client.Client
 	haveServers   bool
 	clusters      atomic.Int64
+	serverDir     string
 )
 
 func TestMain(m *testing.M) {
@@ -60,7 +63,16 @@ func TestMain(m *testing.M) {
 	}
 	haveServers = true
 	hostEnv, virtualEnv := &envtest.Environment{}, &envtest.Environment{}
-	var err error
+	dir, err := os.MkdirTemp("", "syncer")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	serverDir = dir
+	if err := writeFiles(dir); err != nil {
+		panic(err)
+	}
+	virtualEnv.ControlPlane.GetAPIServer().Configure().Set("admission-control-config-file", filepath.Join(dir, "admission.yaml"))
 	if hostConfig, err = hostEnv.Start(); err != nil {
 		panic(err)
 	}
@@ -80,6 +92,45 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	_ = errors.Join(hostEnv.Stop(), virtualEnv.Stop())
 	os.Exit(code)
+}
+
+// asSyncer returns the user that the operator binds to cluster-admin for the syncer.
+func asSyncer(config *rest.Config) *rest.Config {
+	config = rest.CopyConfig(config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: controlplane.SyncerUser, Groups: []string{"system:masters"}}
+	return config
+}
+
+const webhookAddress = "127.0.0.1:19443"
+
+// writeFiles writes what the operator would mount into the virtual API server and the syncer.
+func writeFiles(dir string) error {
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	now := time.Now()
+	root, err := controlplane.NewPKI(now)
+	if err != nil {
+		return err
+	}
+	server, err := controlplane.APIServerSecret(vc, []string{"10.0.0.0/24"}, "127.0.0.1", root, nil, now)
+	if err != nil {
+		return err
+	}
+	files := controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]})
+	files["webhooks/webhooks.yaml"], files["policies/policies.yaml"] = files["webhooks.yaml"], files["policies.yaml"]
+	delete(files, "webhooks.yaml")
+	delete(files, "policies.yaml")
+	syncer, err := controlplane.SyncerSecret(vc, "127.0.0.1", root, nil, now)
+	if err != nil {
+		return err
+	}
+	maps.Copy(files, syncer)
+	for name, data := range files {
+		path := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, data, 0o600)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func mustClient(config *rest.Config) client.Client {
@@ -147,12 +198,20 @@ func newWorld(t *testing.T) *world {
 	w.must(virtualAPI.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "default"}}))
 	t.Cleanup(func() {
 		w.stop()
-		// Other worlds must not find these Pods.
+		// Other worlds must not find these objects.
+		syncer := mustClient(asSyncer(virtualConfig))
 		pods := &corev1.PodList{}
+		services := &corev1.ServiceList{}
+		_ = virtualAPI.List(context.Background(), services, client.InNamespace(w.namespace))
+		for _, s := range services.Items {
+			s.Finalizers = nil
+			_ = syncer.Update(context.Background(), &s)
+			_ = virtualAPI.Delete(context.Background(), &s)
+		}
 		_ = virtualAPI.List(context.Background(), pods, client.InNamespace(w.namespace))
 		for _, p := range pods.Items {
 			p.Finalizers = nil
-			_ = virtualAPI.Update(context.Background(), &p)
+			_ = syncer.Update(context.Background(), &p)
 			_ = virtualAPI.Delete(context.Background(), &p, client.GracePeriodSeconds(0))
 		}
 	})
@@ -175,12 +234,12 @@ func (w *world) start() {
 		o.Cache = HostCache(w.Cluster)
 	})
 	w.must(err)
-	mgr, err := ctrl.NewManager(virtualConfig, ctrl.Options{
+	mgr, err := ctrl.NewManager(asSyncer(virtualConfig), ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	w.must(err)
-	_, err = Setup(mgr, host, w.Cluster, func(h, v Side) (Side, Side) {
+	_, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress}, func(h, v Side) (Side, Side) {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)

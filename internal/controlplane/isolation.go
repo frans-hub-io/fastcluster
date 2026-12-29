@@ -73,6 +73,8 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 		}
 	}
 	apiServer := component(names.ComponentAPIServer)
+	syncer := component(names.ComponentSyncer)
+	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort)
 	hostDNS := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(metav1.NamespaceSystem, &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}})},
 		Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53),
@@ -108,10 +110,13 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 				},
 				Ports: ports(corev1.ProtocolTCP, apiPort),
 			}},
-			[]networkingv1.NetworkPolicyEgressRule{hostDNS, {To: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}}}),
+			[]networkingv1.NetworkPolicyEgressRule{hostDNS, {To: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}}, {
+				To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &syncer)}, Ports: syncerPorts,
+			}}),
 		policy(system, names.ComponentControllerManager, component(names.ComponentControllerManager), nil,
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI}),
-		policy(system, names.ComponentSyncer, component(names.ComponentSyncer), nil,
+		policy(system, names.ComponentSyncer, syncer,
+			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(system, &apiServer)}, Ports: syncerPorts}},
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI, toHostAPI}),
 		policy(workload, "workload", metav1.LabelSelector{},
 			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{

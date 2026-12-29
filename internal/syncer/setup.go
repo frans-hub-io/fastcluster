@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -36,12 +37,27 @@ func HostCache(c Cluster) cache.Options {
 			Namespaces: map[string]cache.Config{c.workload(): {}},
 			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
 		},
+		&corev1.Service{}: {
+			Namespaces: map[string]cache.Config{c.workload(): {}},
+			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
+		},
 		&corev1.Node{}: {},
 	}}
 }
 
+// Servers says where the servers for the virtual API server listen and where their files are.
+type Servers struct{ WebhookAddress, StreamingAddress, Dir string }
+
+func virtualKey(host client.Object) []reconcile.Request {
+	key := types.NamespacedName{Namespace: host.GetAnnotations()[translate.AnnotationNamespace], Name: host.GetAnnotations()[translate.AnnotationName]}
+	if key.Name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
+}
+
 // Setup registers everything on the manager of the virtual cluster. wrap lets tests watch and break requests.
-func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, wrap func(host, virtual Side) (Side, Side)) (*Guard, error) {
+func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, wrap func(host, virtual Side) (Side, Side)) (*Guard, error) {
 	hostSide := Side{Client: host.GetClient(), Live: host.GetAPIReader()}
 	virtualSide := Side{Client: mgr.GetClient(), Live: mgr.GetAPIReader()}
 	if wrap != nil {
@@ -54,7 +70,16 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, wrap func(host, vi
 	}
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 
-	if err := errors.Join(mgr.Add(host), mgr.Add(guard)); err != nil {
+	services := &ServiceReconciler{
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
+		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+	}
+	webhook := &Server{
+		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
+		Handler: (&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}).Handler(),
+	}
+
+	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook)); err != nil {
 		return nil, err
 	}
 
@@ -63,11 +88,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, wrap func(host, vi
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Pod{}, handler.TypedEnqueueRequestsFromMapFunc(
 			func(_ context.Context, pod *corev1.Pod) []reconcile.Request {
-				key := types.NamespacedName{Namespace: pod.Annotations[translate.AnnotationNamespace], Name: pod.Annotations[translate.AnnotationName]}
-				if key.Name == "" {
-					return nil
-				}
-				return []reconcile.Request{{NamespacedName: key}}
+				return virtualKey(pod)
 			})))
 	for _, kind := range []string{"Secret", "ConfigMap"} {
 		index := "references" + kind
@@ -89,6 +110,16 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, wrap func(host, vi
 		}))
 	}
 	if err := b.Complete(pods); err != nil {
+		return nil, err
+	}
+
+	if err := ctrl.NewControllerManagedBy(mgr).Named("service").
+		For(&corev1.Service{}).
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Service{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, s *corev1.Service) []reconcile.Request {
+				return virtualKey(s)
+			}))).
+		Complete(services); err != nil {
 		return nil, err
 	}
 

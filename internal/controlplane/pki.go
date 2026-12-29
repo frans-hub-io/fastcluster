@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,7 +38,7 @@ const (
 )
 
 // cas are the certificate authorities, by the key prefix in the PKI Secret.
-var cas = []string{"serving-ca", "client-ca", "front-proxy-ca"}
+var cas = []string{"serving-ca", "client-ca", "front-proxy-ca", "webhook-client-ca", "streaming-client-ca"}
 
 // NewPKI returns the data of the Secret with CA keys and the ServiceAccount signing key.
 func NewPKI(now time.Time) (map[string][]byte, error) {
@@ -80,7 +81,7 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 }
 
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, syncerAddress string, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	dns, ips, err := servingNames(vc, serviceCIDRs)
 	if err != nil {
 		return nil, err
@@ -95,7 +96,23 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, root, c
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{
+	// These two authorities sign one certificate each. The client CA would not do: it also signs the developer's.
+	webhook, err := leaf(ca(root, "webhook-client-ca"), pki.KeyPair{Cert: current["webhook-client.crt"], Key: current["webhook-client.key"]},
+		pki.Request{CommonName: WebhookClient, Validity: componentCertValidity}, now)
+	if err != nil {
+		return nil, err
+	}
+	streaming, err := leaf(ca(root, "streaming-client-ca"), pki.KeyPair{Cert: current["streaming-client.crt"], Key: current["streaming-client.key"]},
+		pki.Request{CommonName: StreamingClient, Validity: componentCertValidity}, now)
+	if err != nil {
+		return nil, err
+	}
+	data := map[string][]byte{
+		"webhook-client.crt":     webhook.Cert,
+		"webhook-client.key":     webhook.Key,
+		"streaming-client.crt":   streaming.Cert,
+		"streaming-client.key":   streaming.Key,
+		"serving-ca.crt":         root["serving-ca.crt"],
 		"tls.crt":                serving.Cert,
 		"tls.key":                serving.Key,
 		"client-ca.crt":          root["client-ca.crt"],
@@ -105,7 +122,9 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, root, c
 		"sa.key":                 root["sa.key"],
 		"sa.pub":                 root["sa.pub"],
 		"authentication.yaml":    []byte(authenticationConfig),
-	}, nil
+	}
+	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(syncerAddress, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
+	return data, nil
 }
 
 // Anonymous access is limited to the probe endpoints.
@@ -118,8 +137,8 @@ anonymous:
   - path: /readyz
 `
 
-// SyncerSecret returns the credentials of the syncer in the virtual cluster.
-func SyncerSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+// SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its two servers.
+func SyncerSecret(vc *v1alpha1.VirtualCluster, address string, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -129,7 +148,16 @@ func SyncerSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, 
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{"client.crt": pair.Cert, "client.key": pair.Key, "kubeconfig": kubeconfig}, nil
+	serving, err := leaf(ca(root, "serving-ca"), pki.KeyPair{Cert: current["tls.crt"], Key: current["tls.key"]},
+		pki.Request{CommonName: names.ComponentSyncer, IPs: []net.IP{net.ParseIP(address)}, Validity: componentCertValidity, Server: true}, now)
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{
+		"client.crt": pair.Cert, "client.key": pair.Key, "kubeconfig": kubeconfig,
+		"tls.crt": serving.Cert, "tls.key": serving.Key,
+		"webhook-client-ca.crt": root["webhook-client-ca.crt"], "streaming-client-ca.crt": root["streaming-client-ca.crt"],
+	}, nil
 }
 
 // ControllerManagerSecret returns the files of the controller manager.
@@ -190,7 +218,7 @@ func Endpoint(vc *v1alpha1.VirtualCluster) string {
 func NextRenewal(secrets ...map[string][]byte) time.Time {
 	var next time.Time
 	for _, data := range secrets {
-		for _, key := range []string{"tls.crt", "client.crt", "front-proxy-client.crt"} {
+		for _, key := range []string{"tls.crt", "client.crt", "front-proxy-client.crt", "webhook-client.crt", "streaming-client.crt"} {
 			cert, err := pki.ParseCert(data[key])
 			if err != nil {
 				continue

@@ -22,7 +22,7 @@ import (
 
 const (
 	// Finalizer keeps a virtual object until its host object is gone.
-	Finalizer = names.Prefix + "host"
+	Finalizer = names.HostFinalizer
 
 	// AnnotationIgnored lists the virtual fields that have no effect.
 	AnnotationIgnored = names.Prefix + "ignored-fields"
@@ -38,6 +38,8 @@ type Cluster struct {
 	Name, UID              string
 	APIAddress, DNSAddress string
 	Domain                 string
+	// NodeAddress is where the virtual API server reaches the servers of the syncer.
+	NodeAddress string
 }
 
 func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }

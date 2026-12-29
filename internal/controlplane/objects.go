@@ -179,6 +179,11 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 			"--service-account-signing-key-file=" + pkiDir + "/sa.key",
 			"--service-cluster-ip-range=" + strings.Join(serviceCIDRs, ","),
 			"--disable-admission-plugins=DefaultTolerationSeconds,TaintNodesByCondition",
+			"--admission-control-config-file=" + staticDir + "/admission.yaml",
+			"--kubelet-client-certificate=" + pkiDir + "/streaming-client.crt",
+			"--kubelet-client-key=" + pkiDir + "/streaming-client.key",
+			"--kubelet-certificate-authority=" + pkiDir + "/serving-ca.crt",
+			"--kubelet-preferred-address-types=InternalIP",
 			"--profiling=false",
 		},
 		Ports:          []corev1.ContainerPort{{Name: "https", ContainerPort: apiPort, Protocol: corev1.ProtocolTCP}},
@@ -188,6 +193,7 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 		LivenessProbe:  probe("/livez", 10, 6),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "pki", MountPath: pkiDir, ReadOnly: true},
+			{Name: "static", MountPath: staticDir, ReadOnly: true},
 			socket,
 			{Name: "tmp", MountPath: "/tmp"},
 		},
@@ -230,6 +236,7 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 					Volumes: []corev1.Volume{
 						{Name: "state", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: names.StatePVC}}},
 						secretVolume("pki", secretAPIServer),
+						admissionVolume(),
 						emptyDir("kine"),
 						emptyDir("tmp"),
 					},

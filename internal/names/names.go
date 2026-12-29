@@ -29,6 +29,9 @@ const (
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 
+	// HostFinalizer keeps a virtual object until its host object is gone.
+	HostFinalizer = Prefix + "host"
+
 	// ComponentAPIServer is the virtual API server with its database.
 	ComponentAPIServer = "apiserver"
 	// ComponentControllerManager is the virtual controller manager.

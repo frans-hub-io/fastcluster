@@ -95,7 +95,7 @@ func DNSService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 }
 
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, apiAddress, dnsAddress, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1alpha1.VirtualCluster, images Images, apiAddress, dnsAddress, address, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	probe := func(path string) *corev1.Probe {
@@ -131,6 +131,8 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, apiAddress, dnsAddress, 
 							"--api-address=" + apiAddress,
 							"--dns-address=" + dnsAddress,
 							"--cluster-domain=" + ClusterDomain,
+							"--node-address=" + address,
+							"--server-dir=" + pkiDir,
 						},
 						Resources:       resources("50m", "96Mi", "1", "512Mi"),
 						LivenessProbe:   probe("/healthz"),

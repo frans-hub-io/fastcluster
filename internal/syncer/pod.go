@@ -148,7 +148,13 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	pod, problems := translate.TranslatePod(virtual, r.Cluster.options())
+	links, err := r.serviceLinks(ctx, virtual.Namespace)
+	if err != nil {
+		return r.hostRefusal(ctx, virtual, err)
+	}
+	options := r.Cluster.options()
+	options.ServiceLinks = links
+	pod, problems := translate.TranslatePod(virtual, options)
 	if len(problems) > 0 {
 		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problems.ToAggregate().Error())
 	}
@@ -250,7 +256,8 @@ func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (
 			}
 			return ctrl.Result{RequeueAfter: time.Until(host.DeletionTimestamp.Time) + 61*time.Second}, nil
 		}
-		if err := r.Guard.mayDelete(ctx, host, virtual); err != nil {
+		current := &corev1.Pod{}
+		if err := r.Guard.mayDelete(ctx, host, virtual, current, func() bool { return !current.DeletionTimestamp.IsZero() }); err != nil {
 			return ctrl.Result{}, err
 		}
 		err := r.Host.Delete(ctx, host, client.GracePeriodSeconds(grace), client.Preconditions{UID: &host.UID})

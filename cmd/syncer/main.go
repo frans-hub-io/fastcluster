@@ -7,6 +7,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/syncer"
 	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
@@ -36,6 +38,7 @@ func main() {
 func run() error {
 	var (
 		c                                   syncer.Cluster
+		servers                             syncer.Servers
 		kubeconfig, metricsAddr, healthAddr string
 	)
 	flag.StringVar(&c.Name, "cluster", "", "name of the VirtualCluster")
@@ -43,6 +46,10 @@ func run() error {
 	flag.StringVar(&c.APIAddress, "api-address", "", "ClusterIP of the virtual API server")
 	flag.StringVar(&c.DNSAddress, "dns-address", "", "ClusterIP of the virtual DNS server")
 	flag.StringVar(&c.Domain, "cluster-domain", "cluster.local", "DNS domain of the virtual cluster")
+	flag.StringVar(&c.NodeAddress, "node-address", "", "ClusterIP of the syncer Service")
+	flag.StringVar(&servers.Dir, "server-dir", "", "directory with the certificates of the webhook and streaming servers")
+	flag.StringVar(&servers.WebhookAddress, "webhook-bind-address", fmt.Sprintf(":%d", controlplane.WebhookPort), "webhook address")
+	flag.StringVar(&servers.StreamingAddress, "streaming-bind-address", fmt.Sprintf(":%d", controlplane.StreamingPort), "streaming address")
 	flag.StringVar(&kubeconfig, "virtual-kubeconfig", "", "kubeconfig of the virtual cluster")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
@@ -50,8 +57,8 @@ func run() error {
 	options.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options)))
-	if c.Name == "" || c.UID == "" || c.APIAddress == "" || c.DNSAddress == "" || kubeconfig == "" {
-		return errors.New("--cluster, --cluster-uid, --api-address, --dns-address and --virtual-kubeconfig are required")
+	if c.Name == "" || c.UID == "" || c.APIAddress == "" || c.DNSAddress == "" || c.NodeAddress == "" || servers.Dir == "" || kubeconfig == "" {
+		return errors.New("--cluster, --cluster-uid, --api-address, --dns-address, --node-address, --server-dir and --virtual-kubeconfig are required")
 	}
 	ctx := ctrl.SetupSignalHandler()
 
@@ -117,7 +124,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err := syncer.Setup(mgr, host, c, nil); err != nil {
+	if _, err := syncer.Setup(mgr, host, c, servers, nil); err != nil {
 		return err
 	}
 	go func() {

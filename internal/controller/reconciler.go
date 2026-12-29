@@ -200,7 +200,15 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err != nil {
 		return 0, err
 	}
-	certs, err := r.syncSecrets(ctx, vc, cidrs, now)
+	// Certificates and admission files contain the address of the syncer.
+	if err := r.apply(ctx, controlplane.SyncerService(vc)); err != nil {
+		return 0, err
+	}
+	syncerAddress, err := r.address(ctx, vc, names.ComponentSyncer)
+	if err != nil {
+		return 0, err
+	}
+	certs, err := r.syncSecrets(ctx, vc, cidrs, syncerAddress, now)
 	if err != nil {
 		return 0, err
 	}
@@ -216,7 +224,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 			return 0, err
 		}
 	}
-	if err := r.applySyncer(ctx, vc, certs.syncerHash); err != nil {
+	if err := r.applySyncer(ctx, vc, syncerAddress, certs.syncerHash); err != nil {
 		return 0, err
 	}
 
@@ -309,7 +317,7 @@ type certificates struct {
 	renewAt                                          time.Time
 }
 
-func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, now time.Time) (*certificates, error) {
+func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, syncerAddress string, now time.Time) (*certificates, error) {
 	root, err := r.liveSecret(ctx, vc, names.PKISecret)
 	if err != nil {
 		return nil, err
@@ -340,7 +348,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 	}
 	apiServerName, managerName := controlplane.SecretNames()
 	apiServer, err := issue(apiServerName, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.APIServerSecret(vc, cidrs, root, current, now)
+		return controlplane.APIServerSecret(vc, cidrs, syncerAddress, root, current, now)
 	})
 	if err != nil {
 		return nil, err
@@ -358,7 +366,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 		return nil, err
 	}
 	syncer, err := issue(names.ComponentSyncer, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.SyncerSecret(vc, root, current, now)
+		return controlplane.SyncerSecret(vc, syncerAddress, root, current, now)
 	})
 	if err != nil {
 		return nil, err
@@ -433,14 +441,21 @@ func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualClust
 	return nil
 }
 
-func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, pkiHash string) error {
+// address returns the ClusterIP of a Service of the control plane.
+func (r *Reconciler) address(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (string, error) {
+	service := &corev1.Service{}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, service)
+	return service.Spec.ClusterIP, err
+}
+
+func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, syncerAddress, pkiHash string) error {
 	addresses := map[string]string{}
 	for _, name := range []string{names.APIService, names.DNSService} {
-		service := &corev1.Service{}
-		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, service); err != nil {
+		address, err := r.address(ctx, vc, name)
+		if err != nil {
 			return err
 		}
-		addresses[name] = service.Spec.ClusterIP
+		addresses[name] = address
 	}
 	objects := []client.Object{
 		controlplane.SyncerServiceAccount(vc), controlplane.SyncerLease(vc), controlplane.SyncerState(vc), controlplane.SyncerClusterBinding(vc),
@@ -448,7 +463,7 @@ func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluste
 	for _, b := range controlplane.SyncerBindings(vc) {
 		objects = append(objects, b)
 	}
-	objects = append(objects, controlplane.Syncer(vc, r.Images, addresses[names.APIService], addresses[names.DNSService], pkiHash))
+	objects = append(objects, controlplane.Syncer(vc, r.Images, addresses[names.APIService], addresses[names.DNSService], syncerAddress, pkiHash))
 	for _, obj := range objects {
 		if err := r.apply(ctx, obj); err != nil {
 			return err
