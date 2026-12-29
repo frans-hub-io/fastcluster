@@ -21,8 +21,9 @@ use crate::crd::{
     StorageClass, VirtualCluster, VirtualClusterSpec,
 };
 use crate::error::{ErrorCode, error, not_found, unavailable};
-use crate::model::{self, VolumePolicy, bounded};
-use crate::quantity::{format_bytes, format_count, milli, parse_milli};
+use crate::limits::{self, Amount, belongs, total};
+use crate::model::{self, LimitKind, VolumePolicy, bounded};
+use crate::usage;
 
 const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
@@ -58,15 +59,15 @@ pub async fn refused<T>(
     result
 }
 
-fn name_of(vc: &VirtualCluster) -> &str {
+pub fn name_of(vc: &VirtualCluster) -> &str {
     vc.metadata.name.as_deref().unwrap_or_default()
 }
 
-fn uid_of(vc: &VirtualCluster) -> &str {
+pub fn uid_of(vc: &VirtualCluster) -> &str {
     vc.metadata.uid.as_deref().unwrap_or_default()
 }
 
-fn created_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
+pub fn created_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
     vc.metadata
         .creation_timestamp
         .as_ref()
@@ -97,10 +98,18 @@ fn expiry(created: Option<DateTime<Utc>>, ttl: Option<&str>) -> Option<DateTime<
     created?.checked_add_signed(Duration::try_seconds(ttl_seconds(ttl?)?)?)
 }
 
+pub fn expires_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
+    vc.status
+        .as_ref()
+        .and_then(|s| s.expires_at.as_deref())
+        .and_then(parse_time)
+        .or_else(|| expiry(created_at(vc), vc.spec.ttl.as_deref()))
+}
+
 pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluster {
     let status = vc.status.clone().unwrap_or_default();
     let own = caller.owns(&vc.spec.owner);
-    let allowed = |a| caller.decide(a, Some(&vc.spec.owner)).is_ok();
+    let allowed = |a| caller.decide(a, Some(&vc.spec)).is_ok();
     let q = |q: &Quantity| bounded(&q.0, 64);
     let b = &vc.spec.budget;
     let used = status.used.map(|u| {
@@ -117,6 +126,7 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
     model::Cluster {
         name: name_of(vc).to_string(),
         owner: bounded(&vc.spec.owner, 253),
+        team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         own,
         profile: profile_of(s, vc).map(|p| p.name.clone()),
         kubernetes_version: vc.spec.kubernetes_version.clone(),
@@ -138,11 +148,7 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         endpoint: status.endpoint.map(|e| bounded(&e, 512)),
         created_at: created_at(vc),
         ttl: vc.spec.ttl.clone(),
-        expires_at: status
-            .expires_at
-            .as_deref()
-            .and_then(parse_time)
-            .or_else(|| expiry(created_at(vc), vc.spec.ttl.as_deref())),
+        expires_at: expires_at(vc),
         max_ttl: profile_of(s, vc).map(|p| p.max_ttl.clone()),
         volumes: volumes(vc),
         conditions: status
@@ -171,16 +177,14 @@ pub fn list(
     caller: &Caller,
     query: &model::ListQuery,
 ) -> Result<model::ClusterList, ApiError> {
-    caller.require(CLUSTERS_READ)?;
+    caller.require_anywhere(CLUSTERS_READ)?;
     let limit = query.limit.unwrap_or(DEFAULT_LIST);
     if !(1..=MAX_LIST).contains(&limit) {
         return Err(error(ErrorCode::BadRequest, "limit must be 1 to 500"));
     }
     let after = query.after.as_deref().unwrap_or_default();
     let mut all = s.clusters.cached_list()?;
-    all.retain(|vc| {
-        name_of(vc) > after && caller.decide(Action::Read, Some(&vc.spec.owner)).is_ok()
-    });
+    all.retain(|vc| name_of(vc) > after && caller.decide(Action::Read, Some(&vc.spec)).is_ok());
     all.sort_by(|a, b| name_of(a).cmp(name_of(b)));
     let more = all.len() > limit as usize;
     all.truncate(limit as usize);
@@ -199,16 +203,16 @@ async fn live(
     action: Action,
     name: &str,
 ) -> Result<VirtualCluster, ApiError> {
-    caller.require(action.permission())?;
+    caller.require_anywhere(action.permission())?;
     let vc = s.clusters.live_get(name).await?;
-    caller.decide(action, vc.as_ref().map(|v| v.spec.owner.as_str()))?;
+    caller.decide(action, vc.as_ref().map(|v| &v.spec))?;
     vc.ok_or_else(|| not_found("cluster"))
 }
 
 pub async fn get(s: &AppState, caller: &Caller, name: &str) -> Result<model::Cluster, ApiError> {
-    caller.require(CLUSTERS_READ)?;
+    caller.require_anywhere(CLUSTERS_READ)?;
     if let Some(vc) = s.clusters.cached_get(name)
-        && caller.decide(Action::Read, Some(&vc.spec.owner)).is_ok()
+        && caller.decide(Action::Read, Some(&vc.spec)).is_ok()
     {
         return Ok(view(s, caller, &vc));
     }
@@ -250,62 +254,21 @@ pub async fn events(
     Ok(model::EventList { items })
 }
 
-#[derive(Default)]
-struct Sum {
-    clusters: u32,
-    cpu: i128,
-    memory: i128,
-    storage: i128,
-}
-
-fn sum<'a>(owner: &str, clusters: impl Iterator<Item = &'a VirtualCluster>) -> Option<Sum> {
-    let mut s = Sum::default();
-    for vc in clusters.filter(|c| c.spec.owner == owner) {
-        let b = &vc.spec.budget;
-        s.clusters = s.clusters.saturating_add(1);
-        s.cpu = s.cpu.saturating_add(milli(&b.cpu)?.max(0));
-        s.memory = s.memory.saturating_add(milli(&b.memory)?.max(0));
-        s.storage = s.storage.saturating_add(milli(&b.storage)?.max(0));
-    }
-    Some(s)
-}
-
-fn maxima(s: &AppState) -> Sum {
-    let t = &s.cfg.limits.total_per_owner;
-    Sum {
-        clusters: s.cfg.limits.clusters_per_owner,
-        cpu: parse_milli(&t.cpu).unwrap_or(0),
-        memory: parse_milli(&t.memory).unwrap_or(0),
-        storage: parse_milli(&t.storage).unwrap_or(0),
-    }
-}
-
-fn totals(s: &Sum) -> model::Totals {
-    model::Totals {
-        clusters: s.clusters,
-        cpu: format_count(s.cpu),
-        memory: format_bytes(s.memory),
-        storage: format_bytes(s.storage),
-    }
-}
-
 pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, ApiError> {
-    caller.require(CLUSTERS_READ)?;
-    let max = maxima(s);
-    let (used, remaining) = match &caller.person {
+    caller.require_anywhere(CLUSTERS_READ)?;
+    let person = caller.person.as_deref();
+    let limit = limits::effective(&s.cfg, LimitKind::Owner, person.unwrap_or_default()).amount;
+    let (granted, remaining) = match person {
         Some(person) => {
             let all = s.clusters.cached_list()?;
-            let used = sum(person, all.iter().map(|a| a.as_ref()))
-                .ok_or_else(|| unavailable("the usage of this owner"))?;
-            let left = Sum {
-                clusters: max.clusters.saturating_sub(used.clusters),
-                cpu: (max.cpu - used.cpu).max(0),
-                memory: (max.memory - used.memory).max(0),
-                storage: (max.storage - used.storage).max(0),
-            };
-            (used, left)
+            let mine = all
+                .iter()
+                .map(AsRef::as_ref)
+                .filter(|vc| belongs(vc, LimitKind::Owner, person));
+            let granted = total(mine, Amount::granted);
+            (granted, granted.left_of(limit))
         }
-        None => (Sum::default(), Sum::default()),
+        None => Default::default(),
     };
     Ok(model::ProfileList {
         items: s
@@ -324,50 +287,10 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 volumes: p.volumes,
             })
             .collect(),
-        limits: totals(&max),
-        used: totals(&used),
-        remaining: totals(&remaining),
+        limits: limit.totals(),
+        used: granted.totals(),
+        remaining: remaining.totals(),
     })
-}
-
-fn check_limits(s: &AppState, used: &Sum, profile: &Profile) -> Result<(), ApiError> {
-    let max = maxima(s);
-    let b = &profile.budget;
-    let exceeded = |limit: &str, max: String, used: String| {
-        Err(error(
-            ErrorCode::LimitExceeded,
-            format!("the limit on {limit} per owner would be exceeded"),
-        )
-        .with_details(json!({"limit": limit, "max": max, "used": used})))
-    };
-    if used.clusters >= max.clusters {
-        return exceeded(
-            "clusters",
-            max.clusters.to_string(),
-            used.clusters.to_string(),
-        );
-    }
-    let over = |used: i128, add: &str, max: i128| {
-        parse_milli(add).is_none_or(|a| used.saturating_add(a) > max)
-    };
-    if over(used.cpu, &b.cpu, max.cpu) {
-        return exceeded("cpu", format_count(max.cpu), format_count(used.cpu));
-    }
-    if over(used.memory, &b.memory, max.memory) {
-        return exceeded(
-            "memory",
-            format_bytes(max.memory),
-            format_bytes(used.memory),
-        );
-    }
-    if over(used.storage, &b.storage, max.storage) {
-        return exceeded(
-            "storage",
-            format_bytes(max.storage),
-            format_bytes(used.storage),
-        );
-    }
-    Ok(())
 }
 
 pub async fn create(
@@ -388,8 +311,16 @@ async fn create_inner(
     caller: &Caller,
     request: Result<model::CreateCluster, ApiError>,
 ) -> Result<model::Cluster, ApiError> {
-    caller.require(CLUSTERS_CREATE)?;
+    caller.require_anywhere(CLUSTERS_CREATE)?;
     let req = request?;
+    match req.team.as_deref() {
+        None => caller.require(CLUSTERS_CREATE)?,
+        Some(team) if usage::may_create(s, caller, team) => {}
+        Some(team) if caller.teams.contains_key(team) => {
+            return Err(crate::error::forbidden_permission(CLUSTERS_CREATE));
+        }
+        Some(_) => return Err(not_found("team")),
+    }
     let owner = match req.owner.as_deref() {
         Some(other) if !caller.owns(other) => {
             if !(caller.signed_in() && caller.has(CLUSTERS_ADMIN)) {
@@ -462,6 +393,7 @@ async fn create_inner(
         },
         spec: VirtualClusterSpec {
             owner: owner.clone(),
+            team: req.team.clone(),
             kubernetes_version: Some(version),
             budget: Budget {
                 cpu: q(&b.cpu),
@@ -497,14 +429,26 @@ async fn create_inner(
             error(ErrorCode::Busy, "cluster creation is busy; try again")
         })?;
         let all = s.clusters.live_list().await?;
-        let used = sum(&owner, all.iter()).ok_or_else(|| unavailable("the usage of this owner"))?;
-        check_limits(s, &used, profile)?;
+        let add = Amount::granted(&vc);
+        let subjects = [
+            Some((LimitKind::Owner, owner.as_str())),
+            req.team.as_deref().map(|t| (LimitKind::Team, t)),
+        ];
+        for (kind, name) in subjects.into_iter().flatten() {
+            let granted = total(
+                all.iter().filter(|c| belongs(c, kind, name)),
+                Amount::granted,
+            );
+            let limit = limits::effective(&s.cfg, kind, name).amount;
+            limits::exceeded(kind, name, granted, add, limit)?;
+        }
         let created = s.clusters.create(&vc).await;
         let _ = lock.commit().await;
         created?
     };
     let mut detail = json!({
         "owner": owner,
+        "team": req.team,
         "profile": profile.name,
         "ttl": ttl,
         "uid": uid_of(&created),
@@ -590,6 +534,7 @@ async fn extend_inner(
                         Some(name),
                         json!({
                             "owner": updated.spec.owner,
+                            "team": updated.spec.team,
                             "ttl": ttl,
                             "previousTtl": vc.spec.ttl,
                             "uid": uid_of(&vc),
@@ -643,6 +588,7 @@ async fn delete_inner(
                         Some(name),
                         json!({
                             "owner": vc.spec.owner,
+                            "team": vc.spec.team,
                             "volumes": volumes(&vc),
                             "uid": uid_of(&vc),
                         }),

@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -13,7 +11,7 @@ use crate::access::{self, Caller, owner_name_supported};
 use crate::app::AppState;
 use crate::error::{ErrorCode, error};
 use crate::model::*;
-use crate::{service, tokens};
+use crate::{service, tokens, usage};
 
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
@@ -86,7 +84,14 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
                 .iter()
                 .map(|p| p.as_str().to_string())
                 .collect(),
-            scopes: BTreeMap::new(),
+            scopes: caller
+                .teams
+                .iter()
+                .map(|(team, perms)| {
+                    let names = perms.iter().map(|p| p.as_str().to_string()).collect();
+                    (team.clone(), names)
+                })
+                .collect(),
             all_scopes: Vec::new(),
         },
     })
@@ -115,14 +120,15 @@ pub async fn list_clusters(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters", tag = "clusters",
-    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. Needs clusters:create.",
+    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create.",
     request_body = CreateCluster,
     responses(
         (status = 201, body = Cluster),
         (status = 400, description = "bad_request, unknown_profile, invalid_ttl, owner_name_not_supported", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, description = "forbidden, owner_not_allowed, no_owner", body = ErrorBody),
-        (status = 409, description = "name_taken, limit_exceeded (details.limit, details.max, details.used)", body = ErrorBody),
+        (status = 404, description = "not_found: the team", body = ErrorBody),
+        (status = 409, description = "name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)", body = ErrorBody),
         (status = 413, body = ErrorBody),
         (status = 415, body = ErrorBody),
         (status = 503, description = "busy, unavailable, timeout", body = ErrorBody),
@@ -260,6 +266,27 @@ pub async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/usage", tag = "usage",
+    description = "Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+    params(UsageQuery),
+    responses((status = 200, body = UsageReport), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn usage_report(
+    State(s): State<AppState>,
+    caller: Caller,
+    q: Result<Query<UsageQuery>, QueryRejection>,
+) -> ApiResult<ApiJson<UsageReport>> {
+    usage::report(&s, &caller, query(q)?.scope.as_deref())
+        .await
+        .map(ApiJson)
+}
+
+#[utoipa::path(get, path = "/api/v1/teams", tag = "usage",
+    description = "The teams of the caller with their quota. An administrator gets every team, also those that only a cluster names (known is false).",
+    responses((status = 200, body = TeamList), (status = 401, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn list_teams(State(s): State<AppState>, caller: Caller) -> ApiResult<ApiJson<TeamList>> {
+    usage::teams(&s, &caller).map(ApiJson)
+}
+
 #[utoipa::path(get, path = "/api/v1/audit", tag = "audit",
     description = "Audit events, newest first. action is exact or a prefix ending in *; limit is 1 to 200, default 50; before is nextBefore of the previous page. Needs audit:read.",
     params(AuditQuery),
@@ -301,6 +328,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/usage", get(usage_report))
+        .route("/api/v1/teams", get(list_teams))
         .route("/api/v1/audit", get(audit_log))
         .route("/api/openapi.json", get(openapi_json))
 }

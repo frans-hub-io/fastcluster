@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -165,6 +165,21 @@ fn pod_security() -> String {
 pub struct Limits {
     pub clusters_per_owner: u32,
     pub total_per_owner: TotalLimits,
+    #[serde(default)]
+    pub clusters_per_team: u32,
+    #[serde(default)]
+    pub total_per_team: TotalLimits,
+    #[serde(default)]
+    pub teams: BTreeMap<String, TeamLimit>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamLimit {
+    pub clusters: u32,
+    pub cpu: String,
+    pub memory: String,
+    pub storage: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -173,6 +188,17 @@ pub struct TotalLimits {
     pub cpu: String,
     pub memory: String,
     pub storage: String,
+}
+
+impl Default for TotalLimits {
+    fn default() -> Self {
+        let none = || "0".to_string();
+        Self {
+            cpu: none(),
+            memory: none(),
+            storage: none(),
+        }
+    }
 }
 
 pub fn ttl_seconds(ttl: &str) -> Option<i64> {
@@ -210,6 +236,13 @@ fn positive(raw: &str, what: &str) -> anyhow::Result<()> {
     match parse_milli(raw) {
         Some(v) if v > 0 => Ok(()),
         _ => bail!("{what}: `{raw}` is not a positive quantity"),
+    }
+}
+
+fn not_negative(raw: &str, what: &str) -> anyhow::Result<()> {
+    match parse_milli(raw) {
+        Some(v) if v >= 0 => Ok(()),
+        _ => bail!("{what}: `{raw}` is not a quantity"),
     }
 }
 
@@ -316,6 +349,34 @@ impl Config {
         positive(&t.cpu, "limits.totalPerOwner.cpu")?;
         positive(&t.memory, "limits.totalPerOwner.memory")?;
         positive(&t.storage, "limits.totalPerOwner.storage")?;
+        let t = &self.limits.total_per_team;
+        not_negative(&t.cpu, "limits.totalPerTeam.cpu")?;
+        not_negative(&t.memory, "limits.totalPerTeam.memory")?;
+        not_negative(&t.storage, "limits.totalPerTeam.storage")?;
+        for (team, l) in &self.limits.teams {
+            let at = format!("limits.teams.{team}");
+            if !dns_label(team) {
+                bail!("{at}: a team name is a DNS label");
+            }
+            for v in [&l.cpu, &l.memory, &l.storage] {
+                not_negative(v, &at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Teams come from the access bindings, so they can be checked only together with them.
+    pub fn validate_teams(&self, teams: &BTreeSet<String>) -> anyhow::Result<()> {
+        for team in teams {
+            if !dns_label(team) {
+                bail!(
+                    "access: the team `{team}` is not a DNS label, so no cluster can belong to it"
+                );
+            }
+            if self.limits.clusters_per_team == 0 && !self.limits.teams.contains_key(team) {
+                bail!("limits: set clustersPerTeam and totalPerTeam, or teams.{team}");
+            }
+        }
         Ok(())
     }
 

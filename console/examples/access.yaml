@@ -8,3 +8,11 @@ bindings:
   - subject: group:support
     role: viewer
     global: true
+  - subject: group:payments
+    role: developer
+    scopes:
+      - payments
+  - subject: group:payments-leads
+    role: team-lead
+    scopes:
+      - payments

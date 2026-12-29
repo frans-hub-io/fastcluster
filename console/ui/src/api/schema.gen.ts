@@ -48,7 +48,7 @@ export interface paths {
         /** @description Clusters the caller may see, ordered by name. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read. */
         get: operations["list_clusters"];
         put?: never;
-        /** @description Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. Needs clusters:create. */
+        /** @description Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create. */
         post: operations["create_cluster"];
         delete?: never;
         options?: never;
@@ -160,6 +160,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The teams of the caller with their quota. An administrator gets every team, also those that only a cluster names (known is false). */
+        get: operations["list_teams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens": {
         parameters: {
             query?: never;
@@ -190,6 +207,23 @@ export interface paths {
         post?: never;
         /** @description Revokes a token: your own, or any with tokens:admin. Needs tokens:write. */
         delete: operations["revoke_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404. */
+        get: operations["usage_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -251,6 +285,7 @@ export interface components {
             phase?: string | null;
             podSecurity?: string | null;
             profile?: string | null;
+            team?: string | null;
             ttl?: string | null;
             used?: components["schemas"]["Usage"] | null;
             volumes: components["schemas"]["VolumePolicy"];
@@ -258,6 +293,21 @@ export interface components {
         ClusterList: {
             items: components["schemas"]["Cluster"][];
             next?: string | null;
+        };
+        /** @description idleSince is when a Pod was last seen in a cluster that has none now. */
+        ClusterUsage: {
+            /** Format: date-time */
+            expiresAt?: string | null;
+            granted: components["schemas"]["Resources"];
+            /** Format: date-time */
+            idleSince?: string | null;
+            name: string;
+            owner: string;
+            /** Format: double */
+            share: number;
+            state: string;
+            team?: string | null;
+            used: components["schemas"]["Resources"];
         };
         Condition: {
             lastTransitionTime?: string | null;
@@ -271,6 +321,7 @@ export interface components {
             name: string;
             owner?: string | null;
             profile: string;
+            team?: string | null;
             ttl?: string | null;
         };
         CreateToken: {
@@ -310,6 +361,13 @@ export interface components {
             mcp: boolean;
             oidc: boolean;
         };
+        /** @description Allocatable resources of the nodes that take ordinary Pods. */
+        HostCapacity: {
+            cpu: string;
+            memory: string;
+            /** Format: int32 */
+            nodes: number;
+        };
         Info: {
             features: components["schemas"]["Features"];
             kubernetesVersions: string[];
@@ -332,6 +390,12 @@ export interface components {
         KubeconfigRequest: {
             kind: components["schemas"]["KubeconfigKind"];
         };
+        /** @enum {string} */
+        LimitKind: "owner" | "team";
+        /** @description Where a limit comes from: the default of the configuration, or its entry for this team. */
+        LimitOrigin: {
+            kind: components["schemas"]["OriginKind"];
+        };
         Me: {
             authMethod: components["schemas"]["AuthKind"];
             kind: components["schemas"]["CallerKind"];
@@ -342,8 +406,8 @@ export interface components {
             roles: string[];
         };
         /**
-         * @description The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`
-         *     are always empty.
+         * @description The shape every FransHub console answers with. A scope is a team. A binding of every scope appears under each known
+         *     team, because it covers no other one, so `allScopes` is always empty.
          */
         MePermissions: {
             allScopes: string[];
@@ -352,6 +416,16 @@ export interface components {
                 [key: string]: string[];
             };
         };
+        /** @description What one person takes of the quota of a team; share is of the limit of the team. */
+        Member: {
+            granted: components["schemas"]["Totals"];
+            name: string;
+            /** Format: double */
+            share: number;
+            used: components["schemas"]["Resources"];
+        };
+        /** @enum {string} */
+        OriginKind: "default" | "configuration";
         PermissionChoice: {
             default: boolean;
             description: string;
@@ -374,9 +448,43 @@ export interface components {
             remaining: components["schemas"]["Totals"];
             used: components["schemas"]["Totals"];
         };
+        /** @description share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered. */
+        Quota: {
+            granted: components["schemas"]["Totals"];
+            limit: components["schemas"]["Totals"];
+            origin: components["schemas"]["LimitOrigin"];
+            remaining: components["schemas"]["Totals"];
+            /** Format: double */
+            share: number;
+            used: components["schemas"]["Resources"];
+        };
+        Resources: {
+            cpu: string;
+            memory: string;
+            storage: string;
+        };
         StorageClass: {
             default?: boolean;
             name: string;
+        };
+        /** @description known is false for a team that is written on a cluster but named by no access binding. */
+        SubjectUsage: {
+            kind: components["schemas"]["LimitKind"];
+            known: boolean;
+            name: string;
+            quota: components["schemas"]["Quota"];
+        };
+        /** @description create, usage and lead say what the caller may do in the team: create clusters, see the members, lead it. */
+        Team: {
+            create: boolean;
+            known: boolean;
+            lead: boolean;
+            name: string;
+            quota: components["schemas"]["Quota"];
+            usage: boolean;
+        };
+        TeamList: {
+            items: components["schemas"]["Team"][];
         };
         Token: {
             /** Format: date-time */
@@ -421,6 +529,16 @@ export interface components {
             memory?: string | null;
             pods?: string | null;
             storage?: string | null;
+        };
+        UsageReport: {
+            clusters: components["schemas"]["ClusterUsage"][];
+            granted: components["schemas"]["Totals"];
+            host?: components["schemas"]["HostCapacity"] | null;
+            members?: components["schemas"]["Member"][] | null;
+            quota?: components["schemas"]["Quota"] | null;
+            scope: string;
+            subjects?: components["schemas"]["SubjectUsage"][] | null;
+            used: components["schemas"]["Resources"];
         };
         /**
          * @description What happens to the volumes and the database of a cluster when it is deleted or expires.
@@ -622,7 +740,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description name_taken, limit_exceeded (details.limit, details.max, details.used) */
+            /** @description not_found: the team */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1055,6 +1182,41 @@ export interface operations {
             };
         };
     };
+    list_teams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_tokens: {
         parameters: {
             query?: never;
@@ -1182,6 +1344,67 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    usage_report: {
+        parameters: {
+            query?: {
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

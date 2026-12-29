@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,14 +22,14 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::access::{SeenGroups, catalog};
+use crate::access::{SeenGroups, catalog, known_teams};
 use crate::audit::Audit;
 use crate::cluster::Clusters;
 use crate::config::Config;
 use crate::db::Db;
 use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
-use crate::{api, mcp, tokens, ui};
+use crate::{api, mcp, tokens, ui, usage};
 
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
@@ -48,6 +49,7 @@ pub struct AppState {
     pub failure_audit: Arc<Buckets>,
     pub logins: Arc<Buckets>,
     pub seen_groups: Arc<SeenGroups>,
+    pub teams: Arc<BTreeSet<String>>,
     pub create_lock: Arc<tokio::sync::Mutex<()>>,
     pub stop: CancellationToken,
 }
@@ -60,6 +62,7 @@ pub struct Inputs {
 
 pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Inputs> {
     let policy = AccessPolicy::load(Arc::new(catalog()?), &cfg.access.file)?;
+    cfg.validate_teams(&known_teams(&policy))?;
     let static_tokens = match &cfg.access.static_tokens_file {
         Some(f) => StaticTokens::from_file(f, &policy)?,
         None => StaticTokens::none(),
@@ -114,6 +117,7 @@ pub async fn build(
     let store = Arc::new(PgPlatformStore::new(db.pool().clone()));
     let audit = Arc::new(Audit::new(store.clone()));
     let policy = inputs.policy;
+    let teams = Arc::new(known_teams(&policy));
     let oidc = match inputs.oidc {
         None => None,
         Some(c) => {
@@ -150,6 +154,7 @@ pub async fn build(
             LOGINS_PER_WINDOW,
         )),
         seen_groups: Arc::default(),
+        teams,
         create_lock: Arc::default(),
         clusters: Clusters::start(client, stop.clone()),
         cfg: Arc::new(cfg),
@@ -160,6 +165,7 @@ pub async fn build(
         stop,
     };
     tokio::spawn(maintain(state.clone()));
+    tokio::spawn(usage::watch(state.clone()));
     Ok(state)
 }
 

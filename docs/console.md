@@ -7,7 +7,8 @@ stops no virtual cluster.
 
 `fastcluster-console` is one binary in `console/`: a Rust service (axum) with an embedded React interface, as in the other
 FransHub products. It uses the shared `franshub-platform` crates for sign-in, tokens, roles, audit and telemetry, and
-`@franshub/ui-shell` for the interface. PostgreSQL stores sessions, token hashes and audit events. Virtual clusters are
+`@franshub/ui-shell` for the interface. PostgreSQL stores sessions, token hashes, audit events and
+when each cluster last had a Pod. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
 It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`).
@@ -18,6 +19,7 @@ It runs as its own Deployment with its own ServiceAccount and is off by default 
 |---|---|
 | `virtualclusters`: get, list, watch, create, patch, delete | The product itself |
 | `events`: get, list in the namespace `default`, where Kubernetes keeps events of cluster-scoped objects | The history shown for a cluster |
+| `nodes`: list | The allocatable total that administrators see on the usage page |
 | `secrets`: get, only the name `kubeconfig`, by a RoleBinding that the operator creates in each `vc-<name>-system` | The temporary kubeconfig |
 
 The console cannot read any other Secret, in particular no CA key, and has no rights in workload namespaces. It never
@@ -28,13 +30,16 @@ connects to a virtual API server.
 People sign in with OIDC (authorization code with PKCE). The same provider and user name claim are configured for the
 virtual API servers, so the name in the console, in `spec.owner` and inside the virtual cluster is one and the same.
 
-| Permission | viewer | developer | admin |
-|---|---|---|---|
-| `clusters:read` | own | own | all |
-| `clusters:create`, `clusters:update`, `clusters:delete` | | own | all |
-| `kubeconfig:read` | | own | own |
-| `tokens:read`, `tokens:write` | own | own | all |
-| `audit:read` | | | all |
+| Permission | viewer | developer | team-lead | admin |
+|---|---|---|---|---|
+| `clusters:read` | own | own | own, team | all |
+| `clusters:create` | | own | | all |
+| `clusters:update`, `clusters:delete` | | own | own, team | all |
+| `kubeconfig:read` | | own | | own |
+| `tokens:read`, `tokens:write` | own | own | | all |
+| `usage:read` (names behind the totals) | | | team | all |
+| `teams:lead` (`clusters:*` reach other members) | | | team | |
+| `audit:read` | | | | all |
 
 - "Own" means that `spec.owner` equals the signed-in name. The server sets `spec.owner`; a request cannot choose it, except
   one from an administrator, which is audited with both names.
@@ -44,11 +49,10 @@ virtual API servers, so the name in the console, in `spec.owner` and inside the 
 ### Self-service stays inside a budget
 
 Developers choose a **profile**, not free numbers. The administrator defines profiles in the configuration: name, budget,
-largest TTL, versions,
-storage classes, and what happens to volumes. A profile with storage names at least one class, because a cluster without
-classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the default of the
-resource, unless the profile says `volumes: Retain`. `limits.clustersPerOwner` and `limits.totalPerOwner` (CPU, memory, storage) bound one person over
-all their clusters. The check and the create run under one lock in PostgreSQL, so parallel requests cannot pass it together.
+largest TTL, versions, storage classes, and what happens to volumes. A profile with storage names at least one class, because
+a cluster without classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the
+default of the resource, unless the profile says `volumes: Retain`. `limits.clustersPerOwner` and `limits.totalPerOwner`
+(CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL, so parallel requests cannot pass it together.
 
 ## 4. Kubeconfig
 
@@ -75,7 +79,8 @@ on others within the cache time. The page also shows a ready MCP client configur
 |---|---|---|
 | `list_profiles` | no | `clusters:read` |
 | `list_clusters`, `get_cluster` (status, budget use, conditions, events) | no | `clusters:read` |
-| `create_cluster` (name, profile, ttl) | yes | `clusters:create` |
+| `get_usage` (scope) | no | the rights of the scope, section 11 |
+| `create_cluster` (name, profile, ttl, team) | yes | `clusters:create` |
 | `extend_cluster` (name, ttl) | yes | `clusters:update` |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (temporary kind) | no | `kubeconfig:read` |
@@ -106,6 +111,7 @@ Dark by default with a remembered light theme, usable from 360 px width, checked
 | `GET, PATCH, DELETE /api/v1/clusters/{name}` | Read, extend, delete |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `POST /api/v1/clusters/{name}/kubeconfig` | `{"kind": "signin"}` or `{"kind": "temporary"}`. POST, because it is audited and must not be cached |
+| `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |
@@ -127,9 +133,12 @@ Stage 7 can be built before stages 2 to 6, because it needs only the CRD. The ku
 
 Three levels, one page **Usage**, the same numbers everywhere (interface, REST, MCP, metrics).
 
+**Deferred**, described below but not built: other limits than those of the configuration (set by an administrator in the
+interface and stored in PostgreSQL), requests for more and their approval, history, CSV export.
+
 | Who | Sees |
 |---|---|
-| Everybody | Own quota: limit, granted to clusters, used by Pods, left; the same per cluster |
+| Everybody | Own quota: limit, granted to clusters, used by Pods, left; the same per cluster. Totals of their teams |
 | Somebody with `usage:read` in a team | The team quota and one row per member: clusters, granted, used, share of the team quota |
 | Administrator (`usage:read` globally) | All teams and owners, totals of the installation, and what the host has allocatable |
 
@@ -143,20 +152,26 @@ Three levels, one page **Usage**, the same numbers everywhere (interface, REST, 
 ### Teams
 
 - `spec.team` of a `VirtualCluster` is optional and immutable. The console sets it from the choice of the caller, who needs
-  `clusters:create` in that team.
-- A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. New role `team-lead`:
-  `clusters:read`, `clusters:update`, `clusters:delete` and `usage:read` in the team. It never includes the kubeconfig of others.
+  `clusters:create` in that team. Without a team a cluster counts against the owner only, and needs `clusters:create` globally.
+- A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. It exists as soon as a binding names
+  it; `scopes: ["*"]` means every such team. A global binding gives no rights in teams, except to an administrator.
+- Role `team-lead`: `clusters:read`, `clusters:update`, `clusters:delete`, `usage:read` and `teams:lead` in the team.
+  `teams:lead` is what extends the cluster permissions to other members; a `developer` of a team has only their own clusters.
+  The kubeconfig of others is never included.
 - A cluster of a team counts against the owner and against the team. Both checks run under the lock of section 3.
 - A member without `usage:read` sees the totals of the team, because they explain a refusal, but not the names behind them.
 - Reading `spec.team` never gives rights: a team that no binding names is visible to administrators only.
 
 ### Where limits come from
 
-Defaults for owners and teams are chart values. An administrator can set another limit for one person or team in the interface,
-with a reason and an optional end date; it is stored in PostgreSQL and audited with the old and the new value. A limit below
-the granted amount blocks new clusters and stops nothing that runs.
+Defaults for owners and teams are chart values: `limits.clustersPerOwner`, `limits.totalPerOwner`, `limits.clustersPerTeam`,
+`limits.totalPerTeam`, and `limits.teams.<name>` for one team. A limit below the granted amount blocks new clusters and stops
+nothing that runs. A refusal names the limit and whose it is.
 
-### Requests for more
+Deferred: an administrator can set another limit for one person or team in the interface,
+with a reason and an optional end date; it is stored in PostgreSQL and audited with the old and the new value.
+
+### Requests for more (deferred)
 
 A person asks for a higher limit with a reason and a duration. A request for a person goes to the leads of the team or to
 administrators; a request for a team goes to administrators only. Nobody approves their own request. The decision is audited.
@@ -165,19 +180,19 @@ administrators; a request for a team goes to administrators only. Nobody approve
 
 | Place | Content |
 |---|---|
-| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share; filter; warning from 80 %, error from 95 %; CSV export |
-| **Usage**, history | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
-| **Usage**, a person or team | Their clusters, the limit and its origin, requests, recent audit events |
+| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
+| **Usage**, history (deferred) | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
+| **Usage**, a person or team | Their clusters, the limit and its origin. Deferred: requests |
 | **Clusters** | Columns team and used share, filters by team, owner and state, sorting |
 | **New cluster** | What is left for the person and the team before and after, and which limit refuses |
-| **Overview** for administrators | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %, open requests |
+| **Overview** for administrators | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %. Deferred: open requests |
 
 Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
-adjustment requests and history are taken over. Prices, regions and account hierarchies deeper than team and person are not
+adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and person are not
 part of version 1.
 
 ### REST and MCP
 
-`GET /api/v1/usage?scope=me|team:<name>|all`, `GET /api/v1/usage/history`, `GET /api/v1/teams`, `PUT, DELETE /api/v1/limits/{kind}/{name}`,
-`GET, POST /api/v1/limit-requests`, `POST /api/v1/limit-requests/{id}/decision`. MCP gets `get_usage`, read only.
-A scope that the caller may not see answers `404`. Metrics: granted, used and limit per team, never per person.
+`GET /api/v1/usage?scope=me|owner:<name>|team:<name>|all` and `GET /api/v1/teams`. MCP gets `get_usage`, read only.
+Deferred: `GET /api/v1/usage/history`, `PUT, DELETE /api/v1/limits/{kind}/{name}`, `GET, POST /api/v1/limit-requests`,
+`POST /api/v1/limit-requests/{id}/decision`. A scope that the caller may not see answers `404`. Metrics: granted, used and limit per team, never per person.

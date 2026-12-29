@@ -43,3 +43,14 @@ limits:
     cpu: "12"
     memory: 24Gi
     storage: 80Gi
+  clustersPerTeam: 10
+  totalPerTeam:
+    cpu: "20"
+    memory: 40Gi
+    storage: 100Gi
+  teams:
+    payments:
+      clusters: 20
+      cpu: "40"
+      memory: 80Gi
+      storage: 200Gi

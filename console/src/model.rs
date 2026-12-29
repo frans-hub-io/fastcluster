@@ -87,6 +87,7 @@ pub struct Actions {
 pub struct Cluster {
     pub name: String,
     pub owner: String,
+    pub team: Option<String>,
     pub own: bool,
     pub profile: Option<String>,
     pub kubernetes_version: Option<String>,
@@ -126,6 +127,7 @@ pub struct CreateCluster {
     pub ttl: Option<String>,
     pub kubernetes_version: Option<String>,
     pub owner: Option<String>,
+    pub team: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -209,7 +211,7 @@ pub struct Profile {
     pub volumes: VolumePolicy,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Totals {
     pub clusters: u32,
     pub cpu: String,
@@ -281,8 +283,8 @@ pub enum CallerKind {
     ApiToken,
 }
 
-/// The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`
-/// are always empty.
+/// The shape every FransHub console answers with. A scope is a team. A binding of every scope appears under each known
+/// team, because it covers no other one, so `allScopes` is always empty.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MePermissions {
@@ -378,6 +380,130 @@ pub struct AuditRecord {
 pub struct AuditList {
     pub items: Vec<AuditRecord>,
     pub next_before: Option<i64>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitKind {
+    Owner,
+    Team,
+}
+
+impl LimitKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Team => "team",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Resources {
+    pub cpu: String,
+    pub memory: String,
+    pub storage: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum OriginKind {
+    Default,
+    Configuration,
+}
+
+/// Where a limit comes from: the default of the configuration, or its entry for this team.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct LimitOrigin {
+    pub kind: OriginKind,
+}
+
+/// share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Quota {
+    pub limit: Totals,
+    pub origin: LimitOrigin,
+    pub granted: Totals,
+    pub used: Resources,
+    pub remaining: Totals,
+    pub share: f64,
+}
+
+/// idleSince is when a Pod was last seen in a cluster that has none now.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterUsage {
+    pub name: String,
+    pub owner: String,
+    pub team: Option<String>,
+    pub state: String,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub idle_since: Option<DateTime<Utc>>,
+    pub granted: Resources,
+    pub used: Resources,
+    pub share: f64,
+}
+
+/// What one person takes of the quota of a team; share is of the limit of the team.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Member {
+    pub name: String,
+    pub granted: Totals,
+    pub used: Resources,
+    pub share: f64,
+}
+
+/// known is false for a team that is written on a cluster but named by no access binding.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct SubjectUsage {
+    pub kind: LimitKind,
+    pub name: String,
+    pub known: bool,
+    pub quota: Quota,
+}
+
+/// Allocatable resources of the nodes that take ordinary Pods.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct HostCapacity {
+    pub nodes: u32,
+    pub cpu: String,
+    pub memory: String,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct UsageReport {
+    pub scope: String,
+    pub quota: Option<Quota>,
+    pub granted: Totals,
+    pub used: Resources,
+    pub clusters: Vec<ClusterUsage>,
+    pub members: Option<Vec<Member>>,
+    pub subjects: Option<Vec<SubjectUsage>>,
+    pub host: Option<HostCapacity>,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct UsageQuery {
+    pub scope: Option<String>,
+}
+
+/// create, usage and lead say what the caller may do in the team: create clusters, see the members, lead it.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Team {
+    pub name: String,
+    pub known: bool,
+    pub create: bool,
+    pub usage: bool,
+    pub lead: bool,
+    pub quota: Quota,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct TeamList {
+    pub items: Vec<Team>,
 }
 
 pub fn bounded(text: &str, max: usize) -> String {

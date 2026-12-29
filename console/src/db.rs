@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -9,6 +10,11 @@ use crate::model::Sensitive;
 
 const SCHEMA_LOCK: i64 = 0x6661_7374_636c_7501;
 const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
+
+const SCHEMA: &[&str] = &[
+    "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
+    "create table if not exists console_cluster_activity (uid text primary key, pods_seen timestamptz not null)",
+];
 
 #[derive(Clone, Debug)]
 pub struct Grant {
@@ -49,11 +55,9 @@ impl Db {
             .bind(SCHEMA_LOCK)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
-        )
-        .execute(&mut *tx)
-        .await?;
+        for statement in SCHEMA {
+            sqlx::query(*statement).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(Self { pool })
     }
@@ -71,12 +75,16 @@ impl Db {
     }
 
     pub async fn creation_lock(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
+        self.locked(CREATE_LOCK).await
+    }
+
+    async fn locked(&self, key: i64) -> sqlx::Result<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("set local lock_timeout = '15s'")
             .execute(&mut *tx)
             .await?;
         sqlx::query("select pg_advisory_xact_lock($1)")
-            .bind(CREATE_LOCK)
+            .bind(key)
             .execute(&mut *tx)
             .await?;
         Ok(tx)
@@ -123,6 +131,34 @@ impl Db {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Remembers when each cluster last had a Pod. A cluster that never had one counts from its creation.
+    pub async fn note_activity(
+        &self,
+        uids: &[String],
+        created: &[DateTime<Utc>],
+        busy: &[bool],
+        now: DateTime<Utc>,
+    ) -> sqlx::Result<()> {
+        sqlx::query("insert into console_cluster_activity (uid, pods_seen) select uid, case when busy then $4 else created end from unnest($1::text[], $2::timestamptz[], $3::boolean[]) as c (uid, created, busy) on conflict (uid) do update set pods_seen = greatest(console_cluster_activity.pods_seen, excluded.pods_seen)")
+            .bind(uids)
+            .bind(created)
+            .bind(busy)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("delete from console_cluster_activity where uid <> all($1)")
+            .bind(uids)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn activity(&self) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
+        sqlx::query_as("select uid, pods_seen from console_cluster_activity")
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub async fn purge_grants(&self) -> sqlx::Result<u64> {

@@ -9,6 +9,7 @@ pub mod crd;
 pub mod db;
 pub mod error;
 pub mod guard;
+pub mod limits;
 pub mod mcp;
 pub mod model;
 pub mod openapi;
@@ -16,5 +17,6 @@ pub mod quantity;
 pub mod service;
 pub mod tokens;
 pub mod ui;
+pub mod usage;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

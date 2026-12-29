@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Mutex;
 
@@ -7,6 +7,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use franshub_access::{
     AccessPolicy, AuditEvent, AuditStore, Catalog, Grants, PermSet, Principal, PrincipalKind,
+    Scopes,
 };
 use franshub_auth::AuthMethod;
 use franshub_http::ApiError;
@@ -14,6 +15,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::app::AppState;
+use crate::crd::VirtualClusterSpec;
 use crate::error::{ErrorCode, error, forbidden_permission, not_found, unavailable};
 use crate::guard::ClientAddr;
 
@@ -27,6 +29,8 @@ pub const TOKENS_READ: &str = "tokens:read";
 pub const TOKENS_WRITE: &str = "tokens:write";
 pub const TOKENS_ADMIN: &str = "tokens:admin";
 pub const AUDIT_READ: &str = "audit:read";
+pub const USAGE_READ: &str = "usage:read";
+pub const TEAMS_LEAD: &str = "teams:lead";
 
 pub fn catalog() -> anyhow::Result<Catalog> {
     Ok(Catalog::builder()
@@ -37,6 +41,14 @@ pub fn catalog() -> anyhow::Result<Catalog> {
         .permission(
             KUBECONFIG_READ,
             "Download the kubeconfig of your own cluster",
+        )
+        .permission(
+            USAGE_READ,
+            "Read the usage of every member of a team, or of everybody when granted globally",
+        )
+        .permission(
+            TEAMS_LEAD,
+            "Lead a team: act on the clusters of its members with the permissions held in the team",
         )
         .global_permission(
             CLUSTERS_ADMIN,
@@ -57,6 +69,16 @@ pub fn catalog() -> anyhow::Result<Catalog> {
                 TOKENS_WRITE,
             ],
         )
+        .role(
+            "team-lead",
+            &[
+                CLUSTERS_READ,
+                CLUSTERS_UPDATE,
+                CLUSTERS_DELETE,
+                USAGE_READ,
+                TEAMS_LEAD,
+            ],
+        )
         .role("admin", &["*"])
         .role("api-token", &[CLUSTERS_READ])
         .build()?)
@@ -68,6 +90,32 @@ pub fn global_permissions(policy: &AccessPolicy, p: &Principal) -> PermSet {
         .permissions()
         .map(|i| i.permission.clone())
         .filter(|perm| p.allowed(perm, None))
+        .collect()
+}
+
+/// The teams that exist: the scopes that bindings name. A team that is only written on a cluster is not one of them.
+pub fn known_teams(policy: &AccessPolicy) -> BTreeSet<String> {
+    policy
+        .bindings()
+        .iter()
+        .filter_map(|b| match &b.scopes {
+            Scopes::List(list) => Some(list.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// What a caller may do in each known team. Global permissions are left out: a global `clusters:read` means the
+/// caller's own clusters, not those of every team.
+fn team_permissions(known: &BTreeSet<String>, grants: &Grants) -> BTreeMap<String, PermSet> {
+    known
+        .iter()
+        .filter_map(|team| {
+            let mut perms = grants.all_scopes().clone();
+            perms.extend(grants.scoped().get(team).into_iter().flatten().cloned());
+            (!perms.is_empty()).then(|| (team.clone(), perms))
+        })
         .collect()
 }
 
@@ -98,6 +146,7 @@ impl Channel {
 #[derive(Clone, Debug)]
 pub struct Caller {
     pub principal: Principal,
+    pub teams: BTreeMap<String, PermSet>,
     pub person: Option<String>,
     pub method: AuthMethod,
     pub token: Option<(Uuid, String)>,
@@ -142,6 +191,24 @@ impl Caller {
         }
     }
 
+    pub fn in_team(&self, permission: &str, team: &str) -> bool {
+        self.teams
+            .get(team)
+            .is_some_and(|perms| perms.iter().any(|p| p.as_str() == permission))
+    }
+
+    pub fn anywhere(&self, permission: &str) -> bool {
+        self.has(permission) || self.teams.keys().any(|t| self.in_team(permission, t))
+    }
+
+    pub fn require_anywhere(&self, permission: &str) -> Result<(), ApiError> {
+        if self.anywhere(permission) {
+            Ok(())
+        } else {
+            self.require(permission)
+        }
+    }
+
     pub fn owns(&self, owner: &str) -> bool {
         self.person.as_deref() == Some(owner)
     }
@@ -159,23 +226,34 @@ impl Caller {
         }
     }
 
-    pub fn decide(&self, action: Action, owner: Option<&str>) -> Result<(), ApiError> {
-        self.require(action.permission())?;
-        let missing = || not_found("cluster");
-        let owner = owner.ok_or_else(missing)?;
-        if self.owns(owner) {
-            return Ok(());
+    pub fn decide(
+        &self,
+        action: Action,
+        cluster: Option<&VirtualClusterSpec>,
+    ) -> Result<(), ApiError> {
+        let permission = action.permission();
+        self.require_anywhere(permission)?;
+        let spec = cluster.ok_or_else(|| not_found("cluster"))?;
+        let in_team = |p: &str| spec.team.as_deref().is_some_and(|t| self.in_team(p, t));
+        let own = self.owns(&spec.owner);
+        let admin = self.has(CLUSTERS_ADMIN);
+        let lead = in_team(TEAMS_LEAD) && in_team(CLUSTERS_READ);
+        if !own && !admin && !lead {
+            return Err(not_found("cluster"));
         }
-        if !self.has(CLUSTERS_ADMIN) {
-            return Err(missing());
-        }
-        if action == Action::Kubeconfig {
+        if !own && action == Action::Kubeconfig {
             return Err(error(
                 ErrorCode::Forbidden,
                 "only the owner of a cluster can download its kubeconfig",
             ));
         }
-        Ok(())
+        let globally = (own || admin) && self.has(permission);
+        let through_team = (own || lead) && in_team(permission);
+        if globally || through_team {
+            Ok(())
+        } else {
+            Err(forbidden_permission(permission))
+        }
     }
 }
 
@@ -255,6 +333,7 @@ async fn resolve(
 ) -> Result<Caller, ApiError> {
     let auth = s.platform.authenticate(headers, method).await?;
     let mut caller = Caller {
+        teams: team_permissions(&s.teams, &auth.principal.perms),
         principal: auth.principal,
         person: None,
         method: auth.method,
@@ -290,9 +369,17 @@ async fn resolve(
             let owner = policy
                 .user_principal(&grant.owner, &grant.groups)
                 .ok_or_else(ApiError::unauthorized)?;
-            let perms: PermSet = global_permissions(policy, &owner)
+            let narrow = |perms: PermSet| -> PermSet {
+                perms
+                    .into_iter()
+                    .filter(|p| grant.permissions.iter().any(|g| g == p.as_str()))
+                    .collect()
+            };
+            let perms = narrow(global_permissions(policy, &owner));
+            caller.teams = team_permissions(&s.teams, &owner.perms)
                 .into_iter()
-                .filter(|p| grant.permissions.iter().any(|g| g == p.as_str()))
+                .map(|(team, perms)| (team, narrow(perms)))
+                .filter(|(_, perms)| !perms.is_empty())
                 .collect();
             caller.principal = Principal {
                 kind: PrincipalKind::ApiToken,

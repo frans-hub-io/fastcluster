@@ -46,6 +46,21 @@ bindings:
   - subject: group:ops
     role: admin
     global: true
+  - subject: group:pay
+    role: developer
+    scopes: [PAY]
+  - subject: group:pay-lead
+    role: team-lead
+    scopes: [PAY]
+  - subject: group:ship
+    role: developer
+    scopes: [SHIP]
+  - subject: group:ship-lead
+    role: team-lead
+    scopes: [SHIP]
+  - subject: group:every-lead
+    role: team-lead
+    scopes: ["*"]
 "#;
 
 #[macro_export]
@@ -152,7 +167,7 @@ async fn install(admin: kube::Client) {
             "apiGroups": ["fastcluster.franshub.io"],
             "resources": ["virtualclusters"],
             "verbs": ["get", "list", "watch", "create", "patch", "delete"],
-        }]}),
+        }, {"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}]}),
     )
     .await;
     let subject =
@@ -218,9 +233,12 @@ impl Env {
     }
 
     pub async fn replica(&self, database: &str, idp: &Idp) -> App {
+        let suffix = database.rsplit_once('/').unwrap().1.replace('_', "-");
+        let (pay, ship) = (format!("pay-{suffix}"), format!("ship-{suffix}"));
+        let access = ACCESS.replace("PAY", &pay).replace("SHIP", &ship);
         let dir = std::env::temp_dir().join(unique("console-cfg"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("access.yaml"), ACCESS).unwrap();
+        std::fs::write(dir.join("access.yaml"), access).unwrap();
         std::fs::write(
             dir.join("tokens"),
             format!("ops-bot:admin:{STATIC_ADMIN}\nci-bot:developer:{STATIC_DEV}\n"),
@@ -251,6 +269,10 @@ profiles:
 limits:
   clustersPerOwner: 3
   totalPerOwner: {{cpu: "4", memory: 8Gi, storage: 10Gi}}
+  clustersPerTeam: 4
+  totalPerTeam: {{cpu: "10", memory: 10Gi, storage: 10Gi}}
+  teams:
+    {ship}: {{clusters: 9, cpu: "2", memory: 10Gi, storage: 10Gi}}
 "#,
             dir = dir.display()
         );
@@ -289,6 +311,8 @@ limits:
             idp: idp.clone(),
             admin: client(&self.admin_kubeconfig).await,
             database: database.to_string(),
+            pay,
+            ship,
         }
     }
 }
@@ -300,6 +324,8 @@ pub struct App {
     pub idp: Idp,
     pub admin: kube::Client,
     pub database: String,
+    pub pay: String,
+    pub ship: String,
 }
 
 pub struct Resp {
@@ -365,6 +391,63 @@ impl App {
             json!({"name": name, "profile": "small"}),
         )
         .await
+    }
+
+    pub async fn create_in(&self, token: &str, name: &str, team: &str) -> Resp {
+        self.post(
+            "/api/v1/clusters",
+            token,
+            json!({"name": name, "profile": "small", "team": team}),
+        )
+        .await
+    }
+
+    /// Waits until the watch cache has the clusters, because reports are read from it.
+    pub async fn cached(&self, names: &[&str]) {
+        for _ in 0..200 {
+            if names
+                .iter()
+                .all(|n| self.state.clusters.cached_get(n).is_some())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{names:?} did not reach the cache");
+    }
+
+    /// Creates a cluster the way kubectl does, past the console.
+    pub async fn kubectl_create(&self, name: &str, owner: &str, team: &str) {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let vc = from(json!({
+            "apiVersion": "fastcluster.franshub.io/v1alpha1",
+            "kind": "VirtualCluster",
+            "metadata": {"name": name},
+            "spec": {"owner": owner, "team": team,
+                "budget": {"cpu": "1", "memory": "1Gi", "storage": "1Gi", "pods": 5}},
+        }));
+        api.create(&PostParams::default(), &vc).await.unwrap();
+        self.cached(&[name]).await;
+    }
+
+    pub async fn status(&self, name: &str, used: Value) {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let patch = json!({"status": {"phase": "Ready", "used": &used}});
+        api.patch_status(name, &Default::default(), &kube::api::Patch::Merge(patch))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            let seen = self
+                .state
+                .clusters
+                .cached_get(name)
+                .and_then(|v| serde_json::to_value(v.status.as_ref()?.used.as_ref()?).ok());
+            if seen.as_ref() == Some(&used) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the status of {name} did not reach the cache");
     }
 
     pub async fn kubeconfig(&self, token: &str, name: &str) -> Resp {

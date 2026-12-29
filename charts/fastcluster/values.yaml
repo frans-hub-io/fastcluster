@@ -64,6 +64,12 @@ console:
       cpu: "6"
       memory: 12Gi
       storage: 30Gi
+    clustersPerTeam: 10
+    totalPerTeam:
+      cpu: "20"
+      memory: 40Gi
+      storage: 100Gi
+    teams: {}
   otlpEndpoint: ""
   httpRoute:
     parentRefs: []

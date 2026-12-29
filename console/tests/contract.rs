@@ -20,6 +20,7 @@ fn every_mcp_tool_of_the_specification_exists() {
             "list_profiles",
             "list_clusters",
             "get_cluster",
+            "get_usage",
             "create_cluster",
             "extend_cluster",
             "delete_cluster",

@@ -31,7 +31,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 15);
+    assert_eq!(seen, 17);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -567,7 +567,7 @@ async fn mcp_refuses_foreign_origins_hosts_and_cookies() {
         .request(Method::POST, "/mcp", &base, Some(call.clone()))
         .await;
     assert_eq!(ok.status, 200, "{}", ok.text);
-    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 8);
     let mut foreign = base.to_vec();
     foreign.push(("origin", "https://evil.example.com"));
     let r = app

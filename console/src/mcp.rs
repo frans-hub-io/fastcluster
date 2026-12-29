@@ -25,7 +25,7 @@ use crate::app::AppState;
 use crate::error::{ErrorCode, error};
 use crate::guard::ClientAddr;
 use crate::model::{self, bounded};
-use crate::service;
+use crate::{service, usage};
 
 pub const ROUTE: &str = "/mcp";
 const MAX_BODY: usize = 64 * 1024;
@@ -50,9 +50,16 @@ struct NameArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct UsageArgs {
+    scope: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CreateArgs {
     name: String,
     profile: String,
+    team: Option<String>,
     ttl: Option<String>,
 }
 
@@ -105,8 +112,15 @@ const TOOLS: &[ToolSpec] = &[
         destructive: false,
     },
     ToolSpec {
+        name: "get_usage",
+        description: "Limits, what is granted to clusters and what Pods use. scope is me (default), team:<name> or all; a scope you may not see is not found.",
+        schema: schema::<UsageArgs>,
+        read_only: true,
+        destructive: false,
+    },
+    ToolSpec {
         name: "create_cluster",
-        description: "Creates a virtual cluster from a profile. ttl is hours or days, such as 8h or 7d.",
+        description: "Creates a virtual cluster from a profile. team is optional; the cluster then also counts against that team. ttl is hours or days, such as 8h or 7d.",
         schema: schema::<CreateArgs>,
         read_only: false,
         destructive: false,
@@ -240,6 +254,10 @@ impl McpServer {
                     },
                 }))
             }
+            "get_usage" => {
+                let x: UsageArgs = args(a)?;
+                value(usage::report(&s, &caller, x.scope.as_deref()).await?)
+            }
             "create_cluster" => {
                 let x: CreateArgs = self.mutation_args(&caller, "cluster.create", a).await?;
                 let request = model::CreateCluster {
@@ -248,6 +266,7 @@ impl McpServer {
                     ttl: x.ttl,
                     kubernetes_version: None,
                     owner: None,
+                    team: x.team,
                 };
                 value(without_messages(service::create(s, caller, Ok(request)).await?).0)
             }

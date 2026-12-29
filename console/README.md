@@ -31,7 +31,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
 | `server.authFailuresPerMinute` | 30 | Per client address |
 | `database.urlFile` | | PostgreSQL URL |
-| `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `admin`, with `global: true` |
+| `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
 | `tokens.maxDays` | 90 | Longest token lifetime |
 | `audit.retentionDays` | 180 | |
@@ -40,6 +40,8 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
 | `profiles[].volumes` | `Delete` | `Delete` removes the volumes and the database with the cluster. `Retain` keeps them and the namespace, and the name stays taken until an administrator releases them |
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
+| `limits.clustersPerTeam`, `limits.totalPerTeam` | `0` | The same over all clusters of one team. Needed when a binding names a team that `limits.teams` does not |
+| `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the
 one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed by every later

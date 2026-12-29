@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastCluster console",
-    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:admin, kubeconfig:read, tokens:read, tokens:write, tokens:admin, audit:read. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
+    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:admin, kubeconfig:read, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -231,7 +231,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. Needs clusters:create.",
+        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create.",
         "operationId": "create_cluster",
         "requestBody": {
           "content": {
@@ -282,8 +282,18 @@
               }
             }
           },
+          "404": {
+            "description": "not_found: the team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "name_taken, limit_exceeded (details.limit, details.max, details.used)",
+            "description": "name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)",
             "content": {
               "application/json": {
                 "schema": {
@@ -799,6 +809,44 @@
         }
       }
     },
+    "/api/v1/teams": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "description": "The teams of the caller with their quota. An administrator gets every team, also those that only a cluster names (known is false).",
+        "operationId": "list_teams",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tokens": {
       "get": {
         "tags": [
@@ -943,6 +991,81 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/usage": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "description": "Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+        "operationId": "usage_report",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1174,6 +1297,12 @@
               "null"
             ]
           },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ttl": {
             "type": [
               "string",
@@ -1212,6 +1341,59 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ClusterUsage": {
+        "type": "object",
+        "description": "idleSince is when a Pod was last seen in a cluster that has none now.",
+        "required": [
+          "name",
+          "owner",
+          "state",
+          "granted",
+          "used",
+          "share"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "granted": {
+            "$ref": "#/components/schemas/Resources"
+          },
+          "idleSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "share": {
+            "type": "number",
+            "format": "double"
+          },
+          "state": {
+            "type": "string"
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used": {
+            "$ref": "#/components/schemas/Resources"
           }
         }
       },
@@ -1268,6 +1450,12 @@
           },
           "profile": {
             "type": "string"
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ttl": {
             "type": [
@@ -1456,6 +1644,28 @@
           }
         }
       },
+      "HostCapacity": {
+        "type": "object",
+        "description": "Allocatable resources of the nodes that take ordinary Pods.",
+        "required": [
+          "nodes",
+          "cpu",
+          "memory"
+        ],
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "Info": {
         "type": "object",
         "required": [
@@ -1540,6 +1750,25 @@
         },
         "additionalProperties": false
       },
+      "LimitKind": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "team"
+        ]
+      },
+      "LimitOrigin": {
+        "type": "object",
+        "description": "Where a limit comes from: the default of the configuration, or its entry for this team.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OriginKind"
+          }
+        }
+      },
       "Me": {
         "type": "object",
         "required": [
@@ -1582,7 +1811,7 @@
       },
       "MePermissions": {
         "type": "object",
-        "description": "The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`\nare always empty.",
+        "description": "The shape every FransHub console answers with. A scope is a team. A binding of every scope appears under each known\nteam, because it covers no other one, so `allScopes` is always empty.",
         "required": [
           "global",
           "scopes",
@@ -1614,6 +1843,38 @@
             }
           }
         }
+      },
+      "Member": {
+        "type": "object",
+        "description": "What one person takes of the quota of a team; share is of the limit of the team.",
+        "required": [
+          "name",
+          "granted",
+          "used",
+          "share"
+        ],
+        "properties": {
+          "granted": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "name": {
+            "type": "string"
+          },
+          "share": {
+            "type": "number",
+            "format": "double"
+          },
+          "used": {
+            "$ref": "#/components/schemas/Resources"
+          }
+        }
+      },
+      "OriginKind": {
+        "type": "string",
+        "enum": [
+          "default",
+          "configuration"
+        ]
       },
       "PermissionChoice": {
         "type": "object",
@@ -1709,6 +1970,58 @@
           }
         }
       },
+      "Quota": {
+        "type": "object",
+        "description": "share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.",
+        "required": [
+          "limit",
+          "origin",
+          "granted",
+          "used",
+          "remaining",
+          "share"
+        ],
+        "properties": {
+          "granted": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "limit": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/LimitOrigin"
+          },
+          "remaining": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "share": {
+            "type": "number",
+            "format": "double"
+          },
+          "used": {
+            "$ref": "#/components/schemas/Resources"
+          }
+        }
+      },
+      "Resources": {
+        "type": "object",
+        "required": [
+          "cpu",
+          "memory",
+          "storage"
+        ],
+        "properties": {
+          "cpu": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          }
+        }
+      },
       "StorageClass": {
         "type": "object",
         "required": [
@@ -1723,6 +2036,76 @@
           }
         },
         "additionalProperties": false
+      },
+      "SubjectUsage": {
+        "type": "object",
+        "description": "known is false for a team that is written on a cluster but named by no access binding.",
+        "required": [
+          "kind",
+          "name",
+          "known",
+          "quota"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LimitKind"
+          },
+          "known": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/Quota"
+          }
+        }
+      },
+      "Team": {
+        "type": "object",
+        "description": "create, usage and lead say what the caller may do in the team: create clusters, see the members, lead it.",
+        "required": [
+          "name",
+          "known",
+          "create",
+          "usage",
+          "lead",
+          "quota"
+        ],
+        "properties": {
+          "create": {
+            "type": "boolean"
+          },
+          "known": {
+            "type": "boolean"
+          },
+          "lead": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/Quota"
+          },
+          "usage": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TeamList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Team"
+            }
+          }
+        }
       },
       "Token": {
         "type": "object",
@@ -1894,6 +2277,70 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "required": [
+          "scope",
+          "granted",
+          "used",
+          "clusters"
+        ],
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterUsage"
+            }
+          },
+          "granted": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "host": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HostCapacity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "members": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            }
+          },
+          "quota": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Quota"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "subjects": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SubjectUsage"
+            }
+          },
+          "used": {
+            "$ref": "#/components/schemas/Resources"
           }
         }
       },

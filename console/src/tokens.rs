@@ -4,7 +4,7 @@ use franshub_http::ApiError;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::access::{Caller, KUBECONFIG_READ, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE};
+use crate::access::{Caller, KUBECONFIG_READ, TEAMS_LEAD, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE};
 use crate::app::AppState;
 use crate::db::Grant;
 use crate::error::{ErrorCode, error, not_found, unavailable};
@@ -24,13 +24,12 @@ pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
         .policy()
         .catalog()
         .permissions()
-        .filter(|p| caller.has(p.permission.as_str()))
+        .filter(|p| caller.anywhere(p.permission.as_str()))
         .map(|p| model::PermissionChoice {
             name: p.permission.as_str().to_string(),
             description: p.description.clone(),
             default: !p.global_only
-                && p.permission.as_str() != KUBECONFIG_READ
-                && p.permission.as_str() != TOKENS_WRITE,
+                && ![KUBECONFIG_READ, TOKENS_WRITE, TEAMS_LEAD].contains(&p.permission.as_str()),
         })
         .collect()
 }
@@ -84,7 +83,7 @@ async fn owned(s: &AppState, owner: Option<&str>) -> Result<Vec<(Grant, ApiToken
 }
 
 pub async fn list(s: &AppState, caller: &Caller) -> Result<model::TokenList, ApiError> {
-    caller.require(TOKENS_READ)?;
+    caller.require_anywhere(TOKENS_READ)?;
     let owner = if caller.has(TOKENS_ADMIN) {
         None
     } else {
@@ -119,7 +118,7 @@ async fn create_inner(
     caller: &Caller,
     request: Result<model::CreateToken, ApiError>,
 ) -> Result<model::CreatedToken, ApiError> {
-    caller.require(TOKENS_WRITE)?;
+    caller.require_anywhere(TOKENS_WRITE)?;
     let owner = caller.person.clone().filter(|_| caller.signed_in());
     let owner = owner.ok_or_else(|| {
         error(
@@ -166,7 +165,7 @@ async fn create_inner(
             "permissions must be a non-empty list of known permissions",
         ));
     }
-    if let Some(missing) = permissions.iter().find(|p| !caller.has(p)) {
+    if let Some(missing) = permissions.iter().find(|p| !caller.anywhere(p)) {
         return Err(crate::error::forbidden_permission(missing));
     }
     let max = s.cfg.tokens.max_days;
@@ -247,7 +246,7 @@ pub async fn revoke(s: AppState, caller: Caller, id: String) -> Result<(), ApiEr
 }
 
 async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), ApiError> {
-    caller.require(TOKENS_WRITE)?;
+    caller.require_anywhere(TOKENS_WRITE)?;
     let id = Uuid::parse_str(id).map_err(|_| not_found("token"))?;
     let grant =
         s.db.grant(id)

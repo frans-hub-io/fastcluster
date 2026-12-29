@@ -26,6 +26,8 @@ pub fn system_namespace(cluster: &str) -> String {
 pub struct VirtualClusterSpec {
     pub owner: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kubernetes_version: Option<String>,
     pub budget: Budget,
     #[serde(default, skip_serializing_if = "Option::is_none")]

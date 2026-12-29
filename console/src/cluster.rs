@@ -1,11 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use franshub_http::ApiError;
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::{Event, Secret};
+use k8s_openapi::api::core::v1::{Event, Node, Secret};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{WatchStreamExt, watcher};
@@ -21,6 +21,7 @@ const PAGE: u32 = 500;
 /// Kubernetes keeps the events of cluster-scoped objects here.
 const EVENTS_NAMESPACE: &str = "default";
 const MAX_EVENTS: u32 = 500;
+const CAPACITY_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum KubeError {
@@ -88,11 +89,49 @@ async fn call<T>(f: impl Future<Output = kube::Result<T>>) -> Result<T, KubeErro
     }
 }
 
+/// What the nodes that take ordinary Pods can allocate, in thousandths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capacity {
+    pub nodes: u32,
+    pub cpu: i128,
+    pub memory: i128,
+}
+
+fn capacity(nodes: &[Node]) -> Capacity {
+    let mut sum = Capacity::default();
+    for node in nodes {
+        let spec = node.spec.clone().unwrap_or_default();
+        let closed = spec.unschedulable == Some(true)
+            || spec
+                .taints
+                .unwrap_or_default()
+                .iter()
+                .any(|t| t.effect != "PreferNoSchedule");
+        if closed {
+            continue;
+        }
+        let allocatable = node.status.as_ref().and_then(|s| s.allocatable.as_ref());
+        let get = |k: &str| {
+            allocatable
+                .and_then(|a| a.get(k))
+                .and_then(crate::quantity::milli)
+                .unwrap_or(0)
+        };
+        sum.nodes += 1;
+        sum.cpu = sum.cpu.saturating_add(get("cpu"));
+        sum.memory = sum.memory.saturating_add(get("memory"));
+    }
+    sum
+}
+
+type CachedCapacity = Arc<tokio::sync::Mutex<Option<(Instant, Option<Capacity>)>>>;
+
 #[derive(Clone)]
 pub struct Clusters {
     client: kube::Client,
     store: Store<VirtualCluster>,
     ready: Arc<AtomicBool>,
+    capacity: CachedCapacity,
 }
 
 impl Clusters {
@@ -127,6 +166,7 @@ impl Clusters {
             client,
             store,
             ready,
+            capacity: Arc::default(),
         }
     }
 
@@ -168,6 +208,23 @@ impl Clusters {
                 None => return Ok(all),
             }
         }
+    }
+
+    /// Read at most once a minute; `None` when the nodes cannot be read.
+    pub async fn capacity(&self) -> Option<Capacity> {
+        let mut cached = self.capacity.lock().await;
+        if let Some((at, value)) = *cached
+            && at.elapsed() < CAPACITY_AGE
+        {
+            return value;
+        }
+        let api: Api<Node> = Api::all(self.client.clone());
+        let value = call(api.list(&ListParams::default()))
+            .await
+            .ok()
+            .map(|l| capacity(&l.items));
+        *cached = Some((Instant::now(), value));
+        value
     }
 
     pub async fn create(&self, vc: &VirtualCluster) -> Result<VirtualCluster, KubeError> {
@@ -222,5 +279,29 @@ impl Clusters {
             ))
             .limit(MAX_EVENTS);
         Ok(call(api.list(&params)).await?.items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capacity_counts_only_nodes_that_take_ordinary_pods() {
+        let node = |spec: serde_json::Value| -> Node {
+            serde_json::from_value(json!({
+                "metadata": {}, "spec": spec,
+                "status": {"allocatable": {"cpu": "3920m", "memory": "15Gi"}},
+            }))
+            .unwrap()
+        };
+        let sum = capacity(&[
+            node(json!({})),
+            node(json!({"taints": [{"key": "a", "effect": "PreferNoSchedule"}]})),
+            node(json!({"taints": [{"key": "a", "effect": "NoSchedule"}]})),
+            node(json!({"unschedulable": true})),
+        ]);
+        assert_eq!((sum.nodes, sum.cpu), (2, 7840));
+        assert_eq!(crate::quantity::format_bytes(sum.memory), "30Gi");
     }
 }
