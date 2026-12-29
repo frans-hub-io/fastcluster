@@ -51,7 +51,7 @@ export default function AboutPage() {
                     rows={[
                       ['Name', me.data.name],
                       ['Roles', me.data.roles.join(', ') || 'none'],
-                      ['Permissions', me.data.permissions.join(', ') || 'none'],
+                      ['Permissions', me.data.permissions.global.join(', ') || 'none'],
                     ]}
                   />
                 )}

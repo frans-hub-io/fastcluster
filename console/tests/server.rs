@@ -459,7 +459,9 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
         .request(Method::GET, "/api/v1/me", &with(false), None)
         .await;
     assert_eq!(me.body["owner"], hana, "{}", me.text);
-    assert_eq!(me.body["authMethod"], "browser");
+    assert_eq!(me.body["authMethod"], "session");
+    assert_eq!(me.body["kind"], "user");
+    assert!(me.body["permissions"]["global"].is_array());
     let name = unique("web");
     let body = json!({"name": name, "profile": "small"});
     let r = app

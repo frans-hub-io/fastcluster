@@ -1045,7 +1045,7 @@
       "AuthKind": {
         "type": "string",
         "enum": [
-          "browser",
+          "session",
           "bearer",
           "staticToken",
           "managedToken"
@@ -1078,6 +1078,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "CallerKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "token",
+          "apiToken"
+        ]
       },
       "Cluster": {
         "type": "object",
@@ -1531,6 +1539,7 @@
       "Me": {
         "type": "object",
         "required": [
+          "kind",
           "name",
           "authMethod",
           "ownerSupported",
@@ -1540,6 +1549,9 @@
         "properties": {
           "authMethod": {
             "$ref": "#/components/schemas/AuthKind"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CallerKind"
           },
           "name": {
             "type": "string"
@@ -1554,14 +1566,46 @@
             "type": "boolean"
           },
           "permissions": {
+            "$ref": "#/components/schemas/MePermissions"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MePermissions": {
+        "type": "object",
+        "description": "The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`\nare always empty.",
+        "required": [
+          "global",
+          "scopes",
+          "allScopes"
+        ],
+        "properties": {
+          "allScopes": {
             "type": "array",
             "items": {
               "type": "string"
             }
           },
-          "roles": {
+          "global": {
             "type": "array",
             "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
               "type": "string"
             }
           }

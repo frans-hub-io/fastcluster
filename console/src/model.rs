@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -237,7 +239,7 @@ pub struct Info {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthKind {
-    Browser,
+    Session,
     Bearer,
     StaticToken,
     ManagedToken,
@@ -245,13 +247,32 @@ pub enum AuthKind {
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub enum CallerKind {
+    User,
+    Token,
+    ApiToken,
+}
+
+/// The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`
+/// are always empty.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MePermissions {
+    pub global: Vec<String>,
+    pub scopes: BTreeMap<String, Vec<String>>,
+    pub all_scopes: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Me {
+    pub kind: CallerKind,
     pub name: String,
     pub auth_method: AuthKind,
     pub owner: Option<String>,
     pub owner_supported: bool,
     pub roles: Vec<String>,
-    pub permissions: Vec<String>,
+    pub permissions: MePermissions,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

@@ -59,7 +59,7 @@ function view(c: StoredCluster): Cluster {
   delete rest.readyAt;
   delete rest.goneAt;
   const own = c.owner === me().name;
-  const may = (p: string) => !c.deleting && me().permissions.includes(p) && (own || admin());
+  const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin());
   return { ...rest, own, actions: { extend: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('kubeconfig:read') && own } };
 }
 
@@ -188,7 +188,7 @@ export const handlers = [
   }),
 
   http.get(`${API}/audit`, ({ request }) => {
-    if (!me().permissions.includes('audit:read')) return fail(403, 'forbidden', 'requires permission audit:read');
+    if (!me().permissions.global.includes('audit:read')) return fail(403, 'forbidden', 'requires permission audit:read');
     const q = new URL(request.url).searchParams;
     const action = q.get('action');
     const before = Number(q.get('before') ?? Number.MAX_SAFE_INTEGER);

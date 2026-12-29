@@ -23,7 +23,7 @@ const DESCRIPTIONS: Record<string, string> = {
 export const NAMES: Record<MockRole, string> = { admin: 'alex@example.com', developer: 'dana@example.com', viewer: 'vic@example.com' };
 
 export function meFor(role: MockRole): Me {
-  return { name: NAMES[role], authMethod: 'browser', owner: NAMES[role], ownerSupported: true, roles: [role], permissions: PERMISSIONS[role] };
+  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: {}, allScopes: [] } };
 }
 
 export function infoFor(role: MockRole): Info {

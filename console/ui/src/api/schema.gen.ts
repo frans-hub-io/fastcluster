@@ -222,7 +222,7 @@ export interface components {
             roles: string;
         };
         /** @enum {string} */
-        AuthKind: "browser" | "bearer" | "staticToken" | "managedToken";
+        AuthKind: "session" | "bearer" | "staticToken" | "managedToken";
         Budget: {
             cpu: string;
             ephemeralStorage?: string;
@@ -231,6 +231,8 @@ export interface components {
             pods: number;
             storage: string;
         };
+        /** @enum {string} */
+        CallerKind: "user" | "token" | "apiToken";
         Cluster: {
             actions: components["schemas"]["Actions"];
             budget: components["schemas"]["Budget"];
@@ -331,11 +333,23 @@ export interface components {
         };
         Me: {
             authMethod: components["schemas"]["AuthKind"];
+            kind: components["schemas"]["CallerKind"];
             name: string;
             owner?: string | null;
             ownerSupported: boolean;
-            permissions: string[];
+            permissions: components["schemas"]["MePermissions"];
             roles: string[];
+        };
+        /**
+         * @description The shape every FransHub console answers with. FastCluster has no scoped permissions, so `scopes` and `allScopes`
+         *     are always empty.
+         */
+        MePermissions: {
+            allScopes: string[];
+            global: string[];
+            scopes: {
+                [key: string]: string[];
+            };
         };
         PermissionChoice: {
             default: boolean;

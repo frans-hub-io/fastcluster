@@ -20,7 +20,7 @@ const clusterPath = (name: string) => `${API}/clusters/${encodeURIComponent(name
 
 /** The console's own view of the caller; the query string keeps it out of the shell's translation. */
 export function useConsoleMe() {
-  return useQuery({ queryKey: qk.me, queryFn: () => request<Me>(`${API}/me?view=console`), staleTime: 60_000 });
+  return useQuery({ queryKey: qk.me, queryFn: () => request<Me>(`${API}/me`), staleTime: 60_000 });
 }
 
 export function useInfo() {

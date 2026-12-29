@@ -1,7 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, configure } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
-import { installMeAdapter } from '../lib/meAdapter';
 import { resetMockState } from '../mocks/handlers';
 import { server } from '../mocks/node';
 
@@ -42,7 +41,9 @@ beforeAll(() => {
   const patched = globalThis.fetch;
   const absolute: typeof fetch = (input, init) => patched(typeof input === 'string' && input.startsWith('/') ? new URL(input, window.location.origin) : input, init);
   globalThis.fetch = absolute;
-  restore = installMeAdapter();
+  restore = () => {
+    globalThis.fetch = patched;
+  };
 });
 afterEach(() => {
   cleanup();

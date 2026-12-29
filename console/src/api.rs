@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -64,9 +66,14 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
     responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
 pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
     ApiJson(Me {
+        kind: match caller.method {
+            AuthMethod::Session | AuthMethod::Bearer => CallerKind::User,
+            AuthMethod::StaticToken => CallerKind::Token,
+            AuthMethod::ManagedToken => CallerKind::ApiToken,
+        },
         name: caller.principal.name.clone(),
         auth_method: match caller.method {
-            AuthMethod::Session => AuthKind::Browser,
+            AuthMethod::Session => AuthKind::Session,
             AuthMethod::Bearer => AuthKind::Bearer,
             AuthMethod::StaticToken => AuthKind::StaticToken,
             AuthMethod::ManagedToken => AuthKind::ManagedToken,
@@ -74,10 +81,14 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
         owner_supported: caller.person.as_deref().is_some_and(owner_name_supported),
         owner: caller.person.clone(),
         roles: caller.principal.roles.clone(),
-        permissions: access::global_permissions(s.platform.policy(), &caller.principal)
-            .iter()
-            .map(|p| p.as_str().to_string())
-            .collect(),
+        permissions: MePermissions {
+            global: access::global_permissions(s.platform.policy(), &caller.principal)
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .collect(),
+            scopes: BTreeMap::new(),
+            all_scopes: Vec::new(),
+        },
     })
 }
 

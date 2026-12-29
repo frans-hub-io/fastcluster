@@ -8,7 +8,6 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { cspNonce } from './lib/cspNonce';
-import { installMeAdapter } from './lib/meAdapter';
 
 async function boot(): Promise<void> {
   applyInitialColorScheme();
@@ -18,7 +17,6 @@ async function boot(): Promise<void> {
     const { startMocks } = await import('./mocks/browser');
     await startMocks();
   }
-  installMeAdapter();
   const root = document.getElementById('root');
   if (!root) return;
   createRoot(root).render(

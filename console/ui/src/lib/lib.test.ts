@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { blockers } from './budget';
 import { formatRelative } from './format';
 import { mcpConfig } from './mcpConfig';
-import { toShellMe } from './meAdapter';
 import { clusterNameError, tokenDescriptionError, tokenNameError } from './names';
 import { FAST_MS, phaseOf, pollInterval, SLOW_MS } from './phase';
 import { parseMilli, percent } from './quantity';
@@ -77,11 +76,6 @@ describe('budget, phase, config, me', () => {
       mcpServers: { fastcluster: { type: 'http', url: 'https://console.example.com/mcp', headers: { Authorization: 'Bearer <your token>' } } },
     });
     expect(mcpConfig('https://console.example.com', 'fc_x', 'vscode')).toContain('"servers"');
-  });
-  it('translates the console caller for the shell', () => {
-    expect(toShellMe({ name: 'a', authMethod: 'browser', permissions: ['x'] })).toMatchObject({ kind: 'user', authMethod: 'session', permissions: { global: ['x'] } });
-    expect(toShellMe({ authMethod: 'managedToken', permissions: [] })).toMatchObject({ kind: 'apiToken' });
-    expect(toShellMe({ permissions: { global: [] } })).toEqual({ permissions: { global: [] } });
   });
   it('formats relative times', () => {
     expect(formatRelative('2026-01-01T03:00:00Z', Date.parse('2026-01-01T00:00:00Z'))).toMatch(/3 hr/);
