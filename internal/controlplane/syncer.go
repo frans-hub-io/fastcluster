@@ -15,10 +15,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
-const (
-	dnsPort          = 5353
-	syncerHealthPort = 8081
-)
+const syncerHealthPort = 8081
 
 // OperatorBindings give the operator its rights inside the two namespaces and nowhere else.
 func OperatorBindings(vc *v1alpha1.VirtualCluster, operator rbacv1.Subject) []*rbacv1.RoleBinding {
@@ -79,23 +76,8 @@ func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.StateConfigMap, "")}
 }
 
-// DNSService fixes the DNS address before the first Pod carries it.
-func DNSService(vc *v1alpha1.VirtualCluster) *corev1.Service {
-	port := func(name string, protocol corev1.Protocol) corev1.ServicePort {
-		return corev1.ServicePort{Name: name, Protocol: protocol, Port: 53, TargetPort: intstr.FromInt32(dnsPort)}
-	}
-	return &corev1.Service{
-		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.DNSService, names.ComponentDNS),
-		Spec: corev1.ServiceSpec{
-			Type:     corev1.ServiceTypeClusterIP,
-			Selector: Labels(vc, names.ComponentDNS),
-			Ports:    []corev1.ServicePort{port("dns", corev1.ProtocolUDP), port("dns-tcp", corev1.ProtocolTCP)},
-		},
-	}
-}
-
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, apiAddress, dnsAddress, address, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	probe := func(path string) *corev1.Probe {
@@ -128,10 +110,10 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, apiAddress, dnsAddress, 
 							"--cluster=" + vc.Name,
 							"--cluster-uid=" + string(vc.UID),
 							"--virtual-kubeconfig=" + pkiDir + "/kubeconfig",
-							"--api-address=" + apiAddress,
-							"--dns-address=" + dnsAddress,
+							"--api-address=" + addresses.API,
+							"--dns-address=" + addresses.DNS,
 							"--cluster-domain=" + ClusterDomain,
-							"--node-address=" + address,
+							"--node-address=" + addresses.Syncer,
 							"--server-dir=" + pkiDir,
 						},
 						Resources:       resources("50m", "96Mi", "1", "512Mi"),

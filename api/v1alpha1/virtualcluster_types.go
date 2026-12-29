@@ -37,6 +37,10 @@ type VirtualClusterSpec struct {
 	// +optional
 	Access Access `json:"access,omitempty"`
 
+	// DNS configures name resolution inside the virtual cluster.
+	// +optional
+	DNS DNS `json:"dns,omitempty"`
+
 	// TTL is the lifetime counted from creation, in hours or days, for example 90d. Unset means no expiry.
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
 	// +optional
@@ -100,6 +104,18 @@ type Access struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	Hostname string `json:"hostname,omitempty"`
+}
+
+// DNS configures name resolution.
+type DNS struct {
+	// Upstreams are the addresses of the resolvers for names outside the virtual cluster. Unset means the resolvers of
+	// the node.
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:MaxLength=45
+	// +kubebuilder:validation:XValidation:rule="self.all(a, isIP(a))",message="an upstream must be an IP address"
+	// +listType=set
+	// +optional
+	Upstreams []string `json:"upstreams,omitempty"`
 }
 
 // RetentionPolicy selects whether volumes are kept.

@@ -34,6 +34,7 @@ spec:
             - --apiserver-image={{ .Values.controlPlane.images.apiServer }}
             - --controller-manager-image={{ .Values.controlPlane.images.controllerManager }}
             - --kine-image={{ .Values.controlPlane.images.kine }}
+            - --dns-image={{ .Values.controlPlane.images.dns }}
             - --syncer-image={{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
             - --syncer-image-pull-policy={{ .Values.image.pullPolicy }}
             - --host-api-ports={{ join "," .Values.hostAPIPorts }}

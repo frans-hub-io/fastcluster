@@ -111,7 +111,8 @@ func writeFiles(dir string) error {
 	if err != nil {
 		return err
 	}
-	server, err := controlplane.APIServerSecret(vc, []string{"10.0.0.0/24"}, "127.0.0.1", root, nil, now)
+	addresses := controlplane.Addresses{API: "127.0.0.1", DNS: "127.0.0.1", Syncer: "127.0.0.1"}
+	server, err := controlplane.APIServerSecret(vc, []string{"10.0.0.0/24"}, addresses, root, nil, now)
 	if err != nil {
 		return err
 	}
@@ -119,7 +120,7 @@ func writeFiles(dir string) error {
 	files["webhooks/webhooks.yaml"], files["policies/policies.yaml"] = files["webhooks.yaml"], files["policies.yaml"]
 	delete(files, "webhooks.yaml")
 	delete(files, "policies.yaml")
-	syncer, err := controlplane.SyncerSecret(vc, "127.0.0.1", root, nil, now)
+	syncer, err := controlplane.SyncerSecret(vc, addresses, root, nil, now)
 	if err != nil {
 		return err
 	}

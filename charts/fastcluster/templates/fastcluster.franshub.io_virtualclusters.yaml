@@ -156,6 +156,23 @@ spec:
                     - Delete
                     type: string
                 type: object
+              dns:
+                description: DNS configures name resolution inside the virtual cluster.
+                properties:
+                  upstreams:
+                    description: |-
+                      Upstreams are the addresses of the resolvers for names outside the virtual cluster. Unset means the resolvers of
+                      the node.
+                    items:
+                      maxLength: 45
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: an upstream must be an IP address
+                      rule: self.all(a, isIP(a))
+                type: object
               isolation:
                 default:
                   podSecurity: baseline

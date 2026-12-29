@@ -33,6 +33,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/pki"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
 )
 
@@ -112,7 +113,7 @@ func newHarness(t *testing.T) *harness {
 	h.Reconciler = &Reconciler{
 		Client: counted, APIReader: asOperator, Namespace: operatorNamespace, ServiceAccount: operatorAccount,
 		HostAPIPorts:  []int{443, 6443},
-		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", SyncerPullPolicy: corev1.PullAlways},
+		Images:        controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient: func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:           func() time.Time { return h.now },
 	}
@@ -171,7 +172,7 @@ func (h *harness) controlPlaneUp(name string) {
 	h.get(sts, ns, names.ComponentAPIServer)
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
 	objects := []client.Object{sts}
-	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer} {
+	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, ns, component)
 		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
@@ -317,6 +318,61 @@ func TestOwnerBindingIsRestored(t *testing.T) {
 	h.mustReconcile("binding")
 	if got, _ = bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{}); got.Subjects[0].Name != "fastcluster:dev@example.com" {
 		t.Errorf("subjects %+v", got.Subjects)
+	}
+}
+
+func TestDNS(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("dns")
+	vc.Spec.DNS.Upstreams = []string{"not-an-address"}
+	if err := api.Create(t.Context(), vc.DeepCopy()); err == nil {
+		t.Error("an upstream that is not an address was accepted")
+	}
+	vc.Spec.DNS.Upstreams = []string{"192.0.2.53", "2001:db8::53"}
+	h.create(vc)
+	h.ready("dns")
+	ns := names.SystemNamespace("dns")
+	address := func(name string) string {
+		s := &corev1.Service{}
+		h.get(s, ns, name)
+		return s.Spec.ClusterIP
+	}
+	secret, server := &corev1.Secret{}, &corev1.Secret{}
+	h.get(secret, ns, names.ComponentDNS)
+	h.get(server, ns, "apiserver")
+	corefile := string(secret.Data["Corefile"])
+	for _, want := range []string{
+		address(names.APIService) + " kubernetes.default.svc.cluster.local\n",
+		address(names.DNSService) + " kube-dns.kube-system.svc.cluster.local\n",
+		"kubernetes cluster.local 10.0.0.0/8 ",
+		"forward . 192.0.2.53 2001:db8::53 {",
+	} {
+		if !strings.Contains(corefile, want) {
+			t.Errorf("%q is missing in\n%s", want, corefile)
+		}
+	}
+	if strings.Count(corefile, "fallthrough") != 1 {
+		t.Error("only the block hosts may pass a name on")
+	}
+	cert, err := pki.ParseCert(server.Data["tls.crt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every Pod gets this address as KUBERNETES_SERVICE_HOST.
+	if err := cert.VerifyHostname(address(names.APIService)); err != nil {
+		t.Error(err)
+	}
+	role, err := h.virtual.RbacV1().ClusterRoles().Get(t.Context(), dnsRole, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role.Rules = nil
+	if _, err := h.virtual.RbacV1().ClusterRoles().Update(t.Context(), role, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("dns")
+	if role, err = h.virtual.RbacV1().ClusterRoles().Get(t.Context(), dnsRole, metav1.GetOptions{}); err != nil || len(role.Rules) == 0 {
+		t.Errorf("the rights of the DNS server were not restored: %v", err)
 	}
 }
 

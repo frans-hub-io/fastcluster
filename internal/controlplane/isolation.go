@@ -74,6 +74,8 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 	}
 	apiServer := component(names.ComponentAPIServer)
 	syncer := component(names.ComponentSyncer)
+	dns := component(names.ComponentDNS)
+	dnsPorts := ports(corev1.ProtocolUDP, dnsPort, corev1.ProtocolTCP, dnsPort)
 	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort)
 	hostDNS := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(metav1.NamespaceSystem, &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}})},
@@ -118,6 +120,10 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 		policy(system, names.ComponentSyncer, syncer,
 			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(system, &apiServer)}, Ports: syncerPorts}},
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI, toHostAPI}),
+		// The resolvers of a node can have any address, so only the port is limited.
+		policy(system, names.ComponentDNS, dns,
+			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}, Ports: dnsPorts}},
+			[]networkingv1.NetworkPolicyEgressRule{toAPI, {Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53)}}),
 		policy(workload, "workload", metav1.LabelSelector{},
 			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
 				{PodSelector: &metav1.LabelSelector{}},
@@ -126,6 +132,7 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 			[]networkingv1.NetworkPolicyEgressRule{
 				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
 				toAPI,
+				{To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &dns)}, Ports: dnsPorts},
 				{To: []networkingv1.NetworkPolicyPeer{
 					{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{
 						"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",

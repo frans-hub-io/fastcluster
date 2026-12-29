@@ -25,11 +25,12 @@
         "images": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["apiServer", "controllerManager", "kine"],
+          "required": ["apiServer", "controllerManager", "kine", "dns"],
           "properties": {
             "apiServer": { "type": "string", "minLength": 1 },
             "controllerManager": { "type": "string", "minLength": 1 },
-            "kine": { "type": "string", "minLength": 1 }
+            "kine": { "type": "string", "minLength": 1 },
+            "dns": { "type": "string", "minLength": 1 }
           }
         }
       }

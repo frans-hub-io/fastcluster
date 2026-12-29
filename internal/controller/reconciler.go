@@ -51,6 +51,7 @@ const (
 
 	ownerBinding  = "fastcluster:owner"
 	syncerBinding = "fastcluster:syncer"
+	dnsRole       = "fastcluster:dns"
 )
 
 // Reconciler brings the host in line with VirtualCluster objects.
@@ -200,15 +201,11 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err != nil {
 		return 0, err
 	}
-	// Certificates and admission files contain the address of the syncer.
-	if err := r.apply(ctx, controlplane.SyncerService(vc)); err != nil {
-		return 0, err
-	}
-	syncerAddress, err := r.address(ctx, vc, names.ComponentSyncer)
+	addresses, err := r.applyServices(ctx, vc)
 	if err != nil {
 		return 0, err
 	}
-	certs, err := r.syncSecrets(ctx, vc, cidrs, syncerAddress, now)
+	certs, err := r.syncSecrets(ctx, vc, cidrs, addresses, now)
 	if err != nil {
 		return 0, err
 	}
@@ -218,13 +215,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	statefulSet := controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash)
 	deployment := controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash)
 	for _, obj := range []client.Object{
-		controlplane.StateVolume(vc), controlplane.APIService(vc), controlplane.DNSService(vc), statefulSet, deployment,
+		controlplane.StateVolume(vc), statefulSet, deployment, controlplane.DNS(vc, r.Images, certs.dnsHash),
 	} {
 		if err := r.apply(ctx, obj); err != nil {
 			return 0, err
 		}
 	}
-	if err := r.applySyncer(ctx, vc, syncerAddress, certs.syncerHash); err != nil {
+	if err := r.applySyncer(ctx, vc, addresses, certs.syncerHash); err != nil {
 		return 0, err
 	}
 
@@ -236,11 +233,16 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		if err := r.bootstrap(ctx, vc, certs.root); err != nil {
 			return 0, virtualapi.Error(err)
 		}
-		// The syncer can start only after bootstrap has given it its rights.
-		if ready, err = r.deploymentReady(ctx, vc, names.ComponentSyncer); err != nil {
-			return 0, err
+		// These two can start only after bootstrap has given them their rights.
+		for _, name := range []string{names.ComponentSyncer, names.ComponentDNS} {
+			if ready, err = r.deploymentReady(ctx, vc, name); err != nil {
+				return 0, err
+			}
+			if !ready {
+				reason = "waiting for the component " + name
+				break
+			}
 		}
-		reason = "waiting for the syncer"
 	}
 	if ready {
 		vc.Status.Phase = v1alpha1.PhaseReady
@@ -312,12 +314,12 @@ func (r *Reconciler) serviceCIDRs(ctx context.Context) ([]string, error) {
 }
 
 type certificates struct {
-	root                                             map[string][]byte
-	apiServerHash, controllerManagerHash, syncerHash string
-	renewAt                                          time.Time
+	root                                                      map[string][]byte
+	apiServerHash, controllerManagerHash, syncerHash, dnsHash string
+	renewAt                                                   time.Time
 }
 
-func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, syncerAddress string, now time.Time) (*certificates, error) {
+func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
 	root, err := r.liveSecret(ctx, vc, names.PKISecret)
 	if err != nil {
 		return nil, err
@@ -348,7 +350,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 	}
 	apiServerName, managerName := controlplane.SecretNames()
 	apiServer, err := issue(apiServerName, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.APIServerSecret(vc, cidrs, syncerAddress, root, current, now)
+		return controlplane.APIServerSecret(vc, cidrs, addresses, root, current, now)
 	})
 	if err != nil {
 		return nil, err
@@ -366,17 +368,24 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 		return nil, err
 	}
 	syncer, err := issue(names.ComponentSyncer, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.SyncerSecret(vc, syncerAddress, root, current, now)
+		return controlplane.SyncerSecret(vc, addresses, root, current, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	dns, err := issue(names.ComponentDNS, func(current map[string][]byte) (map[string][]byte, error) {
+		return controlplane.DNSSecret(vc, cidrs, addresses, root, current, now)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &certificates{
 		syncerHash:            controlplane.HashData(syncer),
+		dnsHash:               controlplane.HashData(dns),
 		root:                  root,
 		apiServerHash:         controlplane.HashData(apiServer),
 		controllerManagerHash: controlplane.HashData(manager),
-		renewAt:               controlplane.NextRenewal(apiServer.Data, manager.Data, developer.Data, syncer.Data),
+		renewAt:               controlplane.NextRenewal(apiServer.Data, manager.Data, developer.Data, syncer.Data, dns.Data),
 	}, nil
 }
 
@@ -441,29 +450,38 @@ func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualClust
 	return nil
 }
 
-// address returns the ClusterIP of a Service of the control plane.
-func (r *Reconciler) address(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (string, error) {
-	service := &corev1.Service{}
-	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, service)
-	return service.Spec.ClusterIP, err
+// applyServices creates the Services of the control plane and returns their addresses, which almost everything else
+// contains.
+func (r *Reconciler) applyServices(ctx context.Context, vc *v1alpha1.VirtualCluster) (controlplane.Addresses, error) {
+	var addresses controlplane.Addresses
+	for _, item := range []struct {
+		service *corev1.Service
+		address *string
+	}{
+		{controlplane.APIService(vc), &addresses.API},
+		{controlplane.DNSService(vc), &addresses.DNS},
+		{controlplane.SyncerService(vc), &addresses.Syncer},
+	} {
+		if err := r.apply(ctx, item.service); err != nil {
+			return addresses, err
+		}
+		live := &corev1.Service{}
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(item.service), live); err != nil {
+			return addresses, err
+		}
+		*item.address = live.Spec.ClusterIP
+	}
+	return addresses, nil
 }
 
-func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, syncerAddress, pkiHash string) error {
-	addresses := map[string]string{}
-	for _, name := range []string{names.APIService, names.DNSService} {
-		address, err := r.address(ctx, vc, name)
-		if err != nil {
-			return err
-		}
-		addresses[name] = address
-	}
+func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, addresses controlplane.Addresses, pkiHash string) error {
 	objects := []client.Object{
 		controlplane.SyncerServiceAccount(vc), controlplane.SyncerLease(vc), controlplane.SyncerState(vc), controlplane.SyncerClusterBinding(vc),
 	}
 	for _, b := range controlplane.SyncerBindings(vc) {
 		objects = append(objects, b)
 	}
-	objects = append(objects, controlplane.Syncer(vc, r.Images, addresses[names.APIService], addresses[names.DNSService], syncerAddress, pkiHash))
+	objects = append(objects, controlplane.Syncer(vc, r.Images, addresses, pkiHash))
 	for _, obj := range objects {
 		if err := r.apply(ctx, obj); err != nil {
 			return err
@@ -472,7 +490,7 @@ func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluste
 	return nil
 }
 
-// bootstrap makes the owner and the syncer cluster-admin inside the virtual cluster.
+// bootstrap makes the owner and the syncer cluster-admin inside the virtual cluster and lets the DNS server read.
 func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -480,18 +498,40 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster,
 	if err != nil {
 		return err
 	}
-	for name, user := range map[string]string{ownerBinding: controlplane.OwnerUser(vc), syncerBinding: controlplane.SyncerUser} {
-		if err := bindAdmin(ctx, virtual, name, user); err != nil {
+	if err := applyRole(ctx, virtual, dnsRole, controlplane.DNSRules); err != nil {
+		return err
+	}
+	for _, b := range []struct{ name, role, user string }{
+		{ownerBinding, "cluster-admin", controlplane.OwnerUser(vc)},
+		{syncerBinding, "cluster-admin", controlplane.SyncerUser},
+		{dnsRole, dnsRole, controlplane.DNSUser},
+	} {
+		if err := bindRole(ctx, virtual, b.name, b.role, b.user); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func bindAdmin(ctx context.Context, virtual kubernetes.Interface, name, user string) error {
+func applyRole(ctx context.Context, virtual kubernetes.Interface, name string, rules []rbacv1.PolicyRule) error {
+	roles := virtual.RbacV1().ClusterRoles()
+	live, err := roles.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = roles.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: rules}, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil || equality.Semantic.DeepEqual(live.Rules, rules) {
+		return err
+	}
+	live.Rules = rules
+	_, err = roles.Update(ctx, live, metav1.UpdateOptions{})
+	return err
+}
+
+func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, user string) error {
 	desired := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
 	}
 	bindings := virtual.RbacV1().ClusterRoleBindings()

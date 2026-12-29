@@ -80,9 +80,12 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 	return authority.Issue(req, now)
 }
 
+// Addresses are the ClusterIPs that certificates, configuration files and flags refer to.
+type Addresses struct{ API, DNS, Syncer string }
+
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, syncerAddress string, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
-	dns, ips, err := servingNames(vc, serviceCIDRs)
+func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+	dns, ips, err := servingNames(vc, serviceCIDRs, addresses.API)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +126,7 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, syncerA
 		"sa.pub":                 root["sa.pub"],
 		"authentication.yaml":    []byte(authenticationConfig),
 	}
-	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(syncerAddress, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
+	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
 	return data, nil
 }
 
@@ -138,7 +141,7 @@ anonymous:
 `
 
 // SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its two servers.
-func SyncerSecret(vc *v1alpha1.VirtualCluster, address string, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -149,7 +152,7 @@ func SyncerSecret(vc *v1alpha1.VirtualCluster, address string, root, current map
 		return nil, err
 	}
 	serving, err := leaf(ca(root, "serving-ca"), pki.KeyPair{Cert: current["tls.crt"], Key: current["tls.key"]},
-		pki.Request{CommonName: names.ComponentSyncer, IPs: []net.IP{net.ParseIP(address)}, Validity: componentCertValidity, Server: true}, now)
+		pki.Request{CommonName: names.ComponentSyncer, IPs: []net.IP{net.ParseIP(addresses.Syncer)}, Validity: componentCertValidity, Server: true}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +234,7 @@ func NextRenewal(secrets ...map[string][]byte) time.Time {
 	return next
 }
 
-func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string) ([]string, []net.IP, error) {
+func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
 	ns := names.SystemNamespace(vc.Name)
 	dns := []string{
 		names.APIService,
@@ -247,7 +250,8 @@ func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string) ([]string,
 	if vc.Spec.Access.Hostname != "" {
 		dns = append(dns, vc.Spec.Access.Hostname)
 	}
-	ips := []net.IP{net.ParseIP("127.0.0.1")}
+	// Pods connect to the address of the Service.
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP(apiAddress)}
 	for _, cidr := range serviceCIDRs {
 		_, network, err := net.ParseCIDR(cidr)
 		if err != nil {

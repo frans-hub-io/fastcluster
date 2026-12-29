@@ -46,6 +46,7 @@ func run() error {
 	flag.StringVar(&images.ControllerManager, "controller-manager-image", "", "kube-controller-manager image")
 	flag.StringVar(&images.Kine, "kine-image", "", "kine image")
 	flag.StringVar(&images.Syncer, "syncer-image", "", "FastCluster image with the syncer")
+	flag.StringVar(&images.DNS, "dns-image", "", "CoreDNS image")
 	flag.StringVar(&pullPolicy, "syncer-image-pull-policy", "IfNotPresent", "pull policy of the syncer image")
 	flag.StringVar(&apiPorts, "host-api-ports", "443,6443", "ports of the host API server that syncers may reach")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
@@ -56,8 +57,8 @@ func run() error {
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options)))
 
-	if images.APIServer == "" || images.ControllerManager == "" || images.Kine == "" || images.Syncer == "" {
-		return errors.New("--apiserver-image, --controller-manager-image, --kine-image and --syncer-image are required")
+	if images.APIServer == "" || images.ControllerManager == "" || images.Kine == "" || images.Syncer == "" || images.DNS == "" {
+		return errors.New("--apiserver-image, --controller-manager-image, --kine-image, --syncer-image and --dns-image are required")
 	}
 	images.SyncerPullPolicy = corev1.PullPolicy(pullPolicy)
 	var hostAPIPorts []int

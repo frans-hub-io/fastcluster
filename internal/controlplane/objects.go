@@ -31,6 +31,7 @@ type Images struct {
 	ControllerManager string
 	Kine              string
 	Syncer            string
+	DNS               string
 	SyncerPullPolicy  corev1.PullPolicy
 }
 
