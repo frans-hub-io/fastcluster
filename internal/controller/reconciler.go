@@ -38,12 +38,15 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
 )
 
 const (
 	resyncPeriod  = 10 * time.Minute
 	retryPeriod   = 5 * time.Second
 	expiryWarning = 7 * 24 * time.Hour
+
+	maxVirtualAnswer = 4 << 20
 
 	ownerBinding = "fastcluster:owner"
 )
@@ -209,7 +212,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	}
 	if ready {
 		if err := r.bootstrap(ctx, vc, certs.root); err != nil {
-			return 0, fmt.Errorf("virtual API: %w", err)
+			return 0, virtualapi.Error(err)
 		}
 		vc.Status.Phase = v1alpha1.PhaseReady
 		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
@@ -422,11 +425,11 @@ func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubern
 	if err != nil {
 		return nil, err
 	}
-	return kubernetes.NewForConfig(&rest.Config{
+	return virtualapi.NewClient(&rest.Config{
 		Host:            "https://" + names.APIHost(vc.Name),
 		TLSClientConfig: rest.TLSClientConfig{CAData: root["serving-ca.crt"], CertData: cert.Cert, KeyData: cert.Key},
-		Timeout:         10 * time.Second,
-	})
+		Timeout:         5 * time.Second,
+	}, maxVirtualAnswer)
 }
 
 func (r *Reconciler) writeStatus(ctx context.Context, before, vc *v1alpha1.VirtualCluster) error {
