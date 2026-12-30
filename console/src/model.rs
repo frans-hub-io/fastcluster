@@ -436,6 +436,8 @@ pub struct TokenList {
 #[into_params(parameter_in = Query)]
 pub struct OwnerQuery {
     pub owner: String,
+    /// `User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it.
+    pub kind: Option<OwnerKind>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

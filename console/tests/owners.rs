@@ -848,6 +848,57 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
     assert_eq!(b.give(&admin, &name, team()).await.status, 200);
 }
 
+#[tokio::test]
+async fn a_robot_and_a_person_with_the_same_name_keep_their_own_tokens() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let other = app.idp.jwt(&unique("lou"), &["ship", "ship-lead"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    app.robot(&lead, &app.pay, "ci").await;
+    let name = format!("robot:{}/ci", app.pay);
+    let person = app.idp.jwt(&name, &["dev"]);
+    let can = &["clusters:read"];
+    let all = format!("/api/v1/tokens?owner={name}");
+    let (as_user, as_robot) = (format!("{all}&kind=User"), format!("{all}&kind=Robot"));
+    // Who asks, for what, the answer, and whether the tokens of the robot and of the person still work.
+    for (who, path, status, robot_works, person_works) in [
+        (&person, &all, 200, true, false),
+        (&person, &as_user, 200, true, false),
+        (&person, &as_robot, 403, true, true),
+        (&other, &all, 403, true, true),
+        (&other, &as_robot, 403, true, true),
+        (&lead, &all, 200, false, true),
+        (&lead, &as_user, 403, true, true),
+        (&admin, &all, 200, false, true),
+        (&admin, &as_robot, 200, false, true),
+        (&admin, &as_user, 200, true, false),
+    ] {
+        let of_robot = app.robot_token(&lead, &app.pay, "ci", can).await;
+        let (of_person, _) = app.api_token(&person, can).await;
+        let r = app.call(Method::DELETE, path, who, None).await;
+        assert_eq!(r.status, status, "{path}: {}", r.text);
+        for (token, works) in [(&of_robot, robot_works), (&of_person, person_works)] {
+            let status = if works { 200 } else { 401 };
+            assert_eq!(
+                app.get("/api/v1/clusters", token).await.status,
+                status,
+                "{path}"
+            );
+        }
+    }
+    let kinds: Vec<_> = app
+        .audit_events("token.revoke")
+        .await
+        .iter()
+        .map(|e| e["detail"]["ownerKind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["User", "User", "Robot", "Robot", "Robot", "User"]);
+    let missing = format!("/api/v1/tokens?owner=robot:{}/none&kind=Robot", app.pay);
+    let r = app.call(Method::DELETE, &missing, &admin, None).await;
+    assert_eq!(r.status, 404, "{}", r.text);
+}
+
 /// Whoever creates a token of a robot can use it, so it gives nothing that its creator does not have in the team.
 #[tokio::test]
 async fn a_robot_gets_only_permissions_that_the_creator_of_the_token_has() {

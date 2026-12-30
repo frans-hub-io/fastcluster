@@ -1059,6 +1059,77 @@ async fn an_account_is_recorded_even_when_its_first_sign_in_does_not_finish() {
     assert_eq!(app.audit_events("auth.login").await.len(), 1);
 }
 
+/// Lists are long and keep what has ended for months. What works is always there: to see, to count and to revoke.
+#[tokio::test]
+async fn every_active_token_counts_however_many_have_ended() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let pam = unique("pam");
+    let bearer = app.idp.jwt(&pam, &["dev", "pay", "pay-lead"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    app.robot(&bearer, &app.pay, "ci").await;
+    let can = &["clusters:read"];
+    let of_robot = app.robot_token(&bearer, &app.pay, "ci", can).await;
+    let (own, _) = app.api_token(&bearer, can).await;
+    // Newer ones of the same owners, all revoked.
+    for statement in [
+        "insert into platform_api_tokens (id, name, sha256, role, scopes, global, created_by, created_at, expires_at, revoked_at, revoked) \
+         select n.id, n.id::text, md5(n.id::text) || md5(n.id::text), t.role, t.scopes, t.global, t.created_by, now() + interval '1 hour', t.expires_at, now(), true \
+         from platform_api_tokens t, lateral (select t.id as of, ('ffffffff' || substr(gen_random_uuid()::text, 9))::uuid as id from generate_series(1, 10100)) n",
+        "insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id, person_id) \
+         select t.id, 'ended', g.owner, g.groups, g.permissions, g.robot_id, g.person_id \
+         from (select id, row_number() over (order by id) % 2 as half from platform_api_tokens where revoked) t \
+         join (select g.*, row_number() over (order by token_id) % 2 as half from console_token_grants g) g using (half)",
+    ] {
+        app.sql(statement).await;
+    }
+    let active = |list: &Value| {
+        let list = list.as_array().unwrap();
+        list.iter().filter(|t| t["status"] == "active").count()
+    };
+    for who in [&bearer, &admin] {
+        let r = app.get("/api/v1/tokens", who).await;
+        assert_eq!(active(&r.body["items"]), 1);
+        assert!(r.body["items"].as_array().unwrap().len() >= 10_000);
+        let r = app.get("/api/v1/robots", who).await;
+        assert_eq!(active(&r.body["items"][0]["tokens"]), 1);
+    }
+    let people = app.get("/api/v1/people", &admin).await;
+    let row = people.body["items"].as_array().unwrap();
+    let row = row.iter().find(|p| p["name"] == pam).unwrap();
+    assert_eq!(row["tokens"], 1);
+
+    let revoke = async |owner: &str| {
+        let path = format!("/api/v1/tokens?owner={owner}");
+        let r = app.call(Method::DELETE, &path, &admin, None).await;
+        r.body["revoked"].clone()
+    };
+    assert_eq!(revoke(&pam).await, 1);
+    assert_eq!(app.get("/api/v1/clusters", &own).await.status, 401);
+    assert_eq!(app.get("/api/v1/clusters", &of_robot).await.status, 200);
+    assert_eq!(revoke(&format!("robot:{}/ci", app.pay)).await, 1);
+    assert_eq!(app.get("/api/v1/clusters", &of_robot).await.status, 401);
+
+    let robots = format!("/api/v1/robots/{}/ci/tokens", app.pay);
+    let mut made = Vec::new();
+    for path in ["/api/v1/tokens", robots.as_str()] {
+        let body = json!({"name": "one of many", "permissions": can});
+        for _ in 0..50 {
+            let r = app.post(path, &bearer, body.clone()).await;
+            assert_eq!(r.status, 201, "{}", r.text);
+            made.push(r.body["token"].as_str().unwrap().to_string());
+        }
+        let r = app.post(path, &bearer, body).await;
+        assert_eq!((r.status, code(&r)), (409, "token_limit"), "{}", r.text);
+    }
+    let r = end_access(&app, &admin, &pam).await;
+    assert_eq!(r.body["tokens"], 50, "{}", r.text);
+    app.idp.sign_in(&app, &pam, &["dev"]).await;
+    for t in [&made[0], &made[49]] {
+        assert_eq!(app.get("/api/v1/clusters", t).await.status, 401);
+    }
+}
+
 /// The creation has checked everything and waits to write. An end that comes now waits for it and revokes its token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_end_waits_for_a_token_that_is_being_written() {

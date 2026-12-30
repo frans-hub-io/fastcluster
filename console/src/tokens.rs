@@ -9,7 +9,8 @@ use crate::access::{
     TOKENS_WRITE, token_may_carry,
 };
 use crate::app::AppState;
-use crate::db::{Grant, Robot};
+use crate::crd::OwnerKind;
+use crate::db::{Grant, Robot, RobotName};
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::model::{self, Sensitive};
 use crate::robots;
@@ -96,29 +97,14 @@ pub fn info(grant: &Grant, t: &ApiToken) -> model::Token {
     }
 }
 
-pub async fn owned(s: &AppState, owner: Option<&str>) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
-    let grants = s.db.grants(owner).await.map_err(store_error)?;
-    with_tokens(s, grants).await
-}
-
-pub async fn of_robots(s: &AppState, ids: &[Uuid]) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
-    let grants = s.db.robot_grants(ids).await.map_err(store_error)?;
-    with_tokens(s, grants).await
-}
-
-async fn with_tokens(s: &AppState, grants: Vec<Grant>) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
-    let mut tokens: std::collections::HashMap<Uuid, ApiToken> = service(s)?
-        .store()
-        .list()
-        .await
-        .map_err(store_error)?
-        .into_iter()
-        .map(|t| (t.id, t))
-        .collect();
-    Ok(grants
-        .into_iter()
-        .filter_map(|g| tokens.remove(&g.token_id).map(|t| (g, t)))
-        .collect())
+/// Every active token of a person, without those of robots.
+pub async fn active_of(s: &AppState, person: &str) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
+    let mut held =
+        s.db.active_tokens(Some(person))
+            .await
+            .map_err(store_error)?;
+    held.retain(|(g, _)| g.robot_id.is_none());
+    Ok(held)
 }
 
 pub async fn list(s: &AppState, caller: &Caller) -> Result<model::TokenList, ApiError> {
@@ -132,8 +118,11 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::TokenList, Api
         }
     };
     Ok(model::TokenList {
-        items: owned(s, owner)
-            .await?
+        items: s
+            .db
+            .tokens(owner)
+            .await
+            .map_err(store_error)?
             .iter()
             .map(|(g, t)| info(g, t))
             .collect(),
@@ -282,15 +271,14 @@ pub async fn issue(
         return Err(bad(&format!("expiresInDays must be 1 to {max}")));
     }
     let now = stored_precision(Utc::now());
-    let held = match holder {
-        Holder::Person(owner) => owned(s, Some(owner)).await?,
-        Holder::Robot(robot) => of_robots(s, &[robot.id]).await?,
+    let active = match holder {
+        Holder::Person(owner) => active_of(s, owner).await?,
+        Holder::Robot(robot) => {
+            let held = s.db.active_robot_tokens(robot.id).await;
+            held.map_err(store_error)?
+        }
     };
-    let active = held
-        .iter()
-        .filter(|(_, t)| t.status(now) == TokenStatus::Active)
-        .count();
-    if active >= MAX_ACTIVE_PER_OWNER {
+    if active.len() >= MAX_ACTIVE_PER_OWNER {
         return Err(error(
             ErrorCode::TokenLimit,
             "too many active tokens; revoke one first",
@@ -441,10 +429,10 @@ async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), Api
 pub async fn revoke_all(
     s: AppState,
     caller: Caller,
-    owner: Result<String, ApiError>,
+    owner: Result<model::OwnerQuery, ApiError>,
 ) -> Result<model::RevokedTokens, ApiError> {
     detached(async move {
-        let target = owner.as_ref().ok().cloned();
+        let target = owner.as_ref().ok().map(|q| q.owner.clone());
         let result = revoke_all_inner(&s, &caller, owner).await;
         refused(&s, &caller, "token.revoke", target.as_deref(), result).await
     })
@@ -454,22 +442,43 @@ pub async fn revoke_all(
 async fn revoke_all_inner(
     s: &AppState,
     caller: &Caller,
-    owner: Result<String, ApiError>,
+    owner: Result<model::OwnerQuery, ApiError>,
 ) -> Result<model::RevokedTokens, ApiError> {
-    caller.require_anywhere(TOKENS_WRITE)?;
-    let owner = owner?;
-    if !caller.owns(&owner) {
-        caller.require(TOKENS_ADMIN)?;
+    if !robots::manages_any(caller) {
+        caller.require_anywhere(TOKENS_WRITE)?;
     }
-    s.db.stop_new_tokens(&owner).await.map_err(store_error)?;
-    let mut tokens = owned(s, Some(&owner)).await?;
-    let robots = s.db.robots().await.map_err(store_error)?;
-    if let Some(robot) = robots.iter().find(|r| r.name.to_string() == owner) {
-        tokens.extend(of_robots(s, &[robot.id]).await?);
-    }
+    let model::OwnerQuery { owner, kind } = owner?;
+    let robot = match (kind, RobotName::parse(&owner)) {
+        (Some(OwnerKind::Team), _) => {
+            return Err(error(ErrorCode::BadRequest, "a team has no tokens"));
+        }
+        (Some(OwnerKind::User), _) | (_, None) => None,
+        (_, Some(name)) => s.db.robot(&name).await.map_err(store_error)?,
+    };
+    // A person can have a user name that reads like a robot. Without a right over the robot the name is that person.
+    let robot = robot.filter(|r| robots::manages(caller, &r.name.team) || caller.has(TOKENS_ADMIN));
+    let (kind, tokens) = match robot {
+        Some(robot) => {
+            let stopped = s.db.stop_new_robot_tokens(robot.id).await;
+            stopped.map_err(store_error)?;
+            let held = s.db.active_robot_tokens(robot.id).await;
+            (OwnerKind::Robot, held.map_err(store_error)?)
+        }
+        None if kind == Some(OwnerKind::Robot) => {
+            caller.require(TOKENS_ADMIN)?;
+            return Err(not_found("robot"));
+        }
+        None => {
+            if !(caller.owns(&owner) && caller.anywhere(TOKENS_WRITE)) {
+                caller.require(TOKENS_ADMIN)?;
+            }
+            s.db.stop_new_tokens(&owner).await.map_err(store_error)?;
+            (OwnerKind::User, active_of(s, &owner).await?)
+        }
+    };
     let (ids, result) = revoke_active(s, &tokens).await;
     if !ids.is_empty() {
-        let detail = json!({"owner": owner, "all": true, "ids": ids});
+        let detail = json!({"owner": owner, "ownerKind": kind, "all": true, "ids": ids});
         let _ = s.audit.record(caller, "token.revoke", None, detail).await;
     }
     result?;

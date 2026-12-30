@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::Utc;
-use franshub_auth::TokenStatus;
 use franshub_http::ApiError;
 use serde_json::json;
 
@@ -23,9 +21,8 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::PersonList, Ap
     for name in s.db.people().await.map_err(store_error)? {
         people.entry(name).or_default().account = true;
     }
-    let now = Utc::now();
-    for (grant, token) in tokens::owned(s, None).await? {
-        if token.status(now) == TokenStatus::Active {
+    for (grant, _) in s.db.active_tokens(None).await.map_err(store_error)? {
+        if grant.robot.is_none() {
             people.entry(grant.owner).or_default().tokens += 1;
         }
     }
@@ -62,7 +59,7 @@ async fn end_access_inner(
     caller.require(TOKENS_ADMIN)?;
     // The sessions go first, because a session can create a token.
     let sessions = s.db.end_sessions(person).await.map_err(store_error)?;
-    let (ids, result) = match tokens::owned(s, Some(person)).await {
+    let (ids, result) = match tokens::active_of(s, person).await {
         Ok(held) => tokens::revoke_active(s, &held).await,
         Err(e) => (Vec::new(), Err(e)),
     };

@@ -679,6 +679,9 @@ display and for the annotation on a retained namespace.
 - Whoever creates a token of a robot can use it. So it carries only permissions that its creator has in the team of the
   robot at that moment; an administrator gives any of the five. A lead who is also a member with `clusters:connect` can
   give that one, a lead who is not cannot. A token cannot be extended or changed, only replaced under the same rule.
+- A person and a robot are told apart by their kind, never by the text of the name. A user name can read like
+  `robot:<team>/<name>`; it gives no right over that robot. All tokens of a robot are revoked by whoever manages it and
+  by `tokens:admin`.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
   a cluster of somebody else through the console.
 - Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while

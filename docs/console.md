@@ -160,7 +160,9 @@ replica. The page also shows a ready MCP client configuration.
   removed from it for good when the identity provider confirms the owner the next time, within an hour.
 - **Sign-in.** A token of a person stops working when the identity provider no longer confirms the person
   (`sign_in_again`). After the next sign-in in the browser it works again. A token of a robot has no such check.
-- **Revoking for somebody else.** `tokens:admin` revokes one token or all active tokens of a person.
+- **Revoking for somebody else.** `tokens:admin` revokes one token or all active tokens of a person or a robot. Whoever
+  manages a robot does the same for that robot.
+- **Long lists.** The lists show every active token, and those that have ended among the newest 10 000.
 
 A failed authentication counts against the client address, and above `server.authFailuresPerMinute` the answer is `429`. A
 valid credential from the same address keeps working.
@@ -219,7 +221,7 @@ Playwright and axe.
 | `POST /api/v1/clusters/{name}/credential` | A credential for ten minutes. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
-| `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>` |
+| `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>`. `kind=User` or `kind=Robot` says which one when a person has such a name |
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
 | `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens |

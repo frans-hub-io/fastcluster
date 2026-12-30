@@ -312,7 +312,7 @@ pub async fn revoke_token(
 }
 
 #[utoipa::path(delete, path = "/api/v1/tokens", tag = "tokens",
-    description = "Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write.",
+    description = "Revokes every active token of one person or robot: your own with tokens:write, those of a robot that you manage, or any with tokens:admin.",
     params(OwnerQuery),
     responses((status = 200, body = RevokedTokens), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn revoke_tokens(
@@ -320,8 +320,7 @@ pub async fn revoke_tokens(
     caller: Caller,
     q: Result<Query<OwnerQuery>, QueryRejection>,
 ) -> ApiResult<ApiJson<RevokedTokens>> {
-    let owner = query(q).map(|q| q.owner);
-    tokens::revoke_all(s, caller, owner).await.map(ApiJson)
+    tokens::revoke_all(s, caller, query(q)).await.map(ApiJson)
 }
 
 #[utoipa::path(get, path = "/api/v1/robots", tag = "robots",

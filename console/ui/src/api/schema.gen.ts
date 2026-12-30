@@ -342,7 +342,7 @@ export interface paths {
         put?: never;
         /** @description Creates a token that acts for you with a subset of your permissions. It cannot carry clusters:admin, tokens:admin, audit:read, usage:read or teams:lead. Only for a signed-in person. The value is returned once. Needs tokens:write. */
         post: operations["create_token"];
-        /** @description Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write. */
+        /** @description Revokes every active token of one person or robot: your own with tokens:write, those of a robot that you manage, or any with tokens:admin. */
         delete: operations["revoke_tokens"];
         options?: never;
         head?: never;
@@ -2058,6 +2058,8 @@ export interface operations {
         parameters: {
             query: {
                 owner: string;
+                /** @description `User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it. */
+                kind?: components["schemas"]["OwnerKind"];
             };
             header?: never;
             path?: never;

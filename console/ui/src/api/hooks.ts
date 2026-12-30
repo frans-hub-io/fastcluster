@@ -209,7 +209,7 @@ export function useRevokeToken() {
 export function useRevokeAllTokens() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner }), { method: 'DELETE' }),
+    mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner, kind: 'User' }), { method: 'DELETE' }),
     onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
   });
 }

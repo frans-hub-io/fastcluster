@@ -310,17 +310,21 @@ impl Db {
         Ok(ended)
     }
 
-    /// From now on no request that is under way creates a token for this owner, a person or a robot.
-    pub async fn stop_new_tokens(&self, owner: &str) -> sqlx::Result<()> {
-        for statement in [
-            "update console_people set epoch = epoch + 1 where name = $1",
-            "update console_robots set epoch = epoch + 1 where 'robot:' || team || '/' || name = $1",
-        ] {
-            sqlx::query(statement)
-                .bind(owner)
-                .execute(self.pool())
-                .await?;
-        }
+    /// From now on no request that is under way creates a token for this person.
+    pub async fn stop_new_tokens(&self, person: &str) -> sqlx::Result<()> {
+        sqlx::query("update console_people set epoch = epoch + 1 where name = $1")
+            .bind(person)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// The same for a robot.
+    pub async fn stop_new_robot_tokens(&self, robot: Uuid) -> sqlx::Result<()> {
+        sqlx::query("update console_robots set epoch = epoch + 1 where id = $1")
+            .bind(robot)
+            .execute(self.pool())
+            .await?;
         Ok(())
     }
 

@@ -459,7 +459,7 @@ describe('tokens of other people', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('All 2 active tokens of sam@example.com');
     await user.click(screen.getByRole('button', { name: 'Revoke all' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke all of this person' })).not.toBeInTheDocument());
-    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/tokens?owner=sam%40example.com')).toBe(true);
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/tokens?owner=sam%40example.com&kind=User')).toBe(true);
     expect(state.tokens.filter((t) => t.status === 'active').map((t) => t.owner)).toEqual(['alex@example.com']);
   });
 

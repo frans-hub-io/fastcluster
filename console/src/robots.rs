@@ -60,7 +60,7 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::RobotList, Api
     let mut robots = s.db.robots().await.map_err(store_error)?;
     robots.retain(|r| manages(caller, &r.name.team));
     let ids: Vec<Uuid> = robots.iter().map(|r| r.id).collect();
-    let tokens = tokens::of_robots(s, &ids).await?;
+    let tokens = s.db.robot_tokens(&ids).await.map_err(store_error)?;
     let clusters = s.clusters.cached_list()?;
     Ok(model::RobotList {
         items: robots
@@ -186,7 +186,8 @@ pub async fn delete(s: AppState, caller: Caller, name: RobotName) -> Result<(), 
 
 async fn delete_inner(s: &AppState, caller: &Caller, name: &RobotName) -> Result<(), ApiError> {
     let robot = found(s, caller, name).await?;
-    let held = tokens::of_robots(s, &[robot.id]).await?;
+    let held = s.db.active_robot_tokens(robot.id).await;
+    let held = held.map_err(store_error)?;
     if !s.db.delete_robot(robot.id).await.map_err(store_error)? {
         return Err(not_found("robot"));
     }

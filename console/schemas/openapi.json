@@ -1562,7 +1562,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write.",
+        "description": "Revokes every active token of one person or robot: your own with tokens:write, those of a robot that you manage, or any with tokens:admin.",
         "operationId": "revoke_tokens",
         "parameters": [
           {
@@ -1571,6 +1571,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OwnerKind"
             }
           }
         ],
