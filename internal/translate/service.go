@@ -17,6 +17,10 @@ import (
 // labelNoPods is a label that no host Pod has: virtual labels are renamed.
 const labelNoPods = names.Prefix + "no-pods"
 
+// SelectsNoPod reports whether a host Service has the selector of a virtual one without selector. Only then the host names
+// no endpoints of its own.
+func SelectsNoPod(host *corev1.Service) bool { return host.Spec.Selector[labelNoPods] != "" }
+
 // NeedsHostService reports whether a virtual Service has an address, which only a host Service can serve.
 func NeedsHostService(virtual *corev1.Service) bool {
 	return virtual.Spec.Type != corev1.ServiceTypeExternalName && virtual.Spec.ClusterIP != corev1.ClusterIPNone && !isAPIService(virtual)

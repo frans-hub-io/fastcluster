@@ -48,6 +48,12 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if !r.Guard.Writable() {
 		return ctrl.Result{RequeueAfter: pausedRetry}, nil
 	}
+	if idle, err := r.idle(ctx, req); err != nil {
+		return ctrl.Result{}, err
+	} else if idle {
+		r.notices.forget(req.NamespacedName)
+		return ctrl.Result{}, nil
+	}
 	virtual, host := &discoveryv1.EndpointSlice{}, &discoveryv1.EndpointSlice{}
 	exists, found, err := pair(ctx, r.Cluster, r.Virtual, r.Host, req, virtual, host)
 	if err != nil {
@@ -103,12 +109,39 @@ func (r *EndpointSliceReconciler) refused(ctx context.Context, virtual *discover
 	return refusedObject(ctx, r.Events, virtual, err)
 }
 
+// idle answers from the caches. The controllers of the virtual cluster write a slice for each Service with a selector, and
+// those are never copied. A cache that is behind causes another event.
+func (r *EndpointSliceReconciler) idle(ctx context.Context, req ctrl.Request) (bool, error) {
+	host := client.ObjectKey{Namespace: r.Cluster.workload(), Name: translate.HostName(req.Namespace, req.Name)}
+	if err := r.Host.Get(ctx, host, &discoveryv1.EndpointSlice{}); !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	virtual, service := &discoveryv1.EndpointSlice{}, &corev1.Service{}
+	if err := r.Virtual.Get(ctx, req.NamespacedName, virtual); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	key := client.ObjectKey{Namespace: req.Namespace, Name: virtual.Labels[discoveryv1.LabelServiceName]}
+	if key.Name == "" {
+		return true, nil
+	}
+	if err := r.Virtual.Get(ctx, key, service); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return len(service.Spec.Selector) > 0, nil
+}
+
+// withoutSelector asks both sides. While the host Service still selects Pods, the host keeps its own slices for it, and a
+// copy would add to them.
 func (r *EndpointSliceReconciler) withoutSelector(ctx context.Context, namespace, name string) (bool, error) {
-	service := &corev1.Service{}
+	service, host := &corev1.Service{}, &corev1.Service{}
 	if err := r.Virtual.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, service); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return translate.NeedsHostService(service) && len(service.Spec.Selector) == 0 && service.DeletionTimestamp.IsZero(), nil
+	if !translate.NeedsHostService(service) || len(service.Spec.Selector) > 0 || !service.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.HostName(namespace, name), host)
+	return found && r.Cluster.matches(host, service) && translate.SelectsNoPod(host), err
 }
 
 // podOf finds the running Pod of this cluster that has an address now. Another cluster can get the address next.

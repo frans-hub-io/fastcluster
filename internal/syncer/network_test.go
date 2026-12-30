@@ -290,6 +290,39 @@ func TestAddressesAreRemovedWithoutTheVirtualAPI(t *testing.T) {
 	}
 }
 
+// TestSlicesFollowTheHostService keeps the host Service behind the virtual one.
+func TestSlicesFollowTheHostService(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	w.pod("db", nil)
+	w.run("db")
+	w.must(w.virtual.Create(t.Context(), w.service("s", nil)))
+	w.confirmed("s")
+	w.must(w.virtual.Create(t.Context(), w.slice("s")))
+	selector := func(value map[string]string) {
+		s := w.virtualService("s")
+		before := s.DeepCopy()
+		s.Spec.Selector = value
+		w.must(w.virtual.Patch(t.Context(), s, client.MergeFrom(before)))
+	}
+	hold := func(verb string, obj client.Object, host bool) error {
+		if _, ok := obj.(*corev1.Service); ok && host {
+			return forbidden(obj)
+		}
+		return nil
+	}
+	w.refuse(hold)
+	selector(nil)
+	time.Sleep(time.Second)
+	if !translate.SelectsNoPod(w.hostService("s")) && w.onHost("s-1", &discoveryv1.EndpointSlice{}) {
+		t.Error("the copy is next to the endpoints of the host")
+	}
+	w.refuse(func(string, client.Object, bool) error { return nil })
+	w.eventually("the copy comes after the host Service", func() bool { return len(w.addresses("s-1")) == 1 })
+	selector(map[string]string{"app": "web"})
+	w.eventually("the copy goes when the selector is back", func() bool { return !w.onHost("s-1", &discoveryv1.EndpointSlice{}) })
+}
+
 func TestHostEvents(t *testing.T) {
 	w := newWorld(t)
 	w.start()

@@ -274,7 +274,7 @@ critical path for every request).
 |---|---|
 | Selector | Translated labels plus the virtual namespace label; the host computes endpoints |
 | Headless | Not created on the host; DNS only |
-| No selector | The host Service gets a selector that matches no Pod, so that the host removes the endpoints of an earlier selector. Virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
+| No selector | The host Service gets a selector that matches no Pod, so that the host removes the endpoints of an earlier selector. Once the host has that selector, virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
 | `NodePort`, `LoadBalancer` | Host Service stays `ClusterIP`; an Event explains it. Host quota sets both counts to 0 |
 | `externalIPs`, `externalName` on the host | Never copied |
 | `default/kubernetes` | Its virtual ClusterIP is the first address of the CIDR, which on the host is the host API. DNS returns the virtual API Service IP instead, and NetworkPolicy closes the host address |

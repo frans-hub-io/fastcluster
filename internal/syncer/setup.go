@@ -230,6 +230,13 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			return requests(ctx, mgr.GetClient(), &discoveryv1.EndpointSliceList{}, client.InNamespace(service.GetNamespace()),
 				client.MatchingLabels{discoveryv1.LabelServiceName: service.GetName()})
 		})).
+		// The host Service gets and loses its selector later than the virtual one.
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Service{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(ctx context.Context, service *corev1.Service) []reconcile.Request {
+				origin := service.GetAnnotations()
+				return requests(ctx, mgr.GetClient(), &discoveryv1.EndpointSliceList{}, client.InNamespace(origin[translate.AnnotationNamespace]),
+					client.MatchingLabels{discoveryv1.LabelServiceName: origin[translate.AnnotationName]})
+			}))).
 		// The address of a Pod that is gone may belong to another cluster a moment later.
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Pod{}, handler.TypedEnqueueRequestsFromMapFunc(
 			func(ctx context.Context, pod *corev1.Pod) []reconcile.Request {
