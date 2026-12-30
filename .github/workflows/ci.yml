@@ -128,7 +128,7 @@ jobs:
         run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --profile cli --target "$TARGET" -p fastcluster
       - name: Check
         run: |
-          program=$(ls target/"$TARGET"/cli/fastcluster target/"$TARGET"/cli/fastcluster.exe 2> /dev/null)
+          program=target/$TARGET/cli/fastcluster${{ runner.os == 'Windows' && '.exe' || '' }}
           size=$(wc -c < "$program")
           echo "$program has $size bytes"
           [ "$size" -lt 6000000 ]
