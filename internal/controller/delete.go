@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -17,8 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
+
+// stopGrace is how many seconds the Pods of a deleted cluster get to stop, whatever they ask for themselves.
+const stopGrace = 30
 
 // delete removes the host side of a cluster and then its finalizer.
 func (r *Reconciler) delete(ctx context.Context, before, vc *v1alpha1.VirtualCluster) (ctrl.Result, error) {
@@ -77,8 +82,45 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 			return r.retainNamespace(ctx, vc, ns)
 		}
 	}
+	if name == names.WorkloadNamespace(vc.Name) {
+		if stopped, err := r.stopWorkload(ctx, vc, name); err != nil || !stopped {
+			return false, err
+		}
+	}
 	err := r.Delete(ctx, ns, client.Preconditions{UID: &ns.UID})
 	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+}
+
+// stopWorkload shortens the time that developer Pods get to stop. The deletion of the namespace leaves each Pod the time that
+// it asks for, which can be days, and takes the rights of the operator away. So the syncer loses its right to create Pods
+// first, and the namespace goes with the next look, when no Pod can be new any more.
+func (r *Reconciler) stopWorkload(ctx context.Context, vc *v1alpha1.VirtualCluster, namespace string) (bool, error) {
+	if err := r.bindOperator(ctx, vc, namespace); err != nil {
+		return false, err
+	}
+	revoked, err := r.revokeSyncer(ctx, vc, namespace)
+	if err != nil {
+		return false, err
+	}
+	return !revoked, r.stopPods(ctx, namespace)
+}
+
+// revokeSyncer takes the rights of the syncer in this namespace away and reports whether it still had them.
+func (r *Reconciler) revokeSyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, namespace string) (bool, error) {
+	bindings := controlplane.SyncerBindings(vc)
+	i := slices.IndexFunc(bindings, func(b *rbacv1.RoleBinding) bool { return b.Namespace == namespace })
+	if i < 0 {
+		return false, nil
+	}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(bindings[i]), &rbacv1.RoleBinding{}); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return true, r.DeleteAllOf(ctx, &rbacv1.RoleBinding{}, client.InNamespace(namespace), client.MatchingFields{metav1.ObjectNameField: bindings[i].Name})
+}
+
+// stopPods deletes every Pod of a namespace. The API server only ever shortens the time of a Pod that is stopping already.
+func (r *Reconciler) stopPods(ctx context.Context, namespace string) error {
+	return r.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace), client.GracePeriodSeconds(stopGrace))
 }
 
 // retainNamespace removes everything except the volumes and the isolation around them.
@@ -89,10 +131,16 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	in := client.InNamespace(ns.Name)
 	background := client.PropagationPolicy(metav1.DeletePropagationBackground)
-	for _, obj := range []client.Object{&appsv1.StatefulSet{}, &appsv1.Deployment{}, &corev1.Pod{}} {
+	if _, err := r.revokeSyncer(ctx, vc, ns.Name); err != nil {
+		return false, err
+	}
+	for _, obj := range []client.Object{&appsv1.StatefulSet{}, &appsv1.Deployment{}} {
 		if err := r.DeleteAllOf(ctx, obj, in, background); err != nil {
 			return false, err
 		}
+	}
+	if err := r.stopPods(ctx, ns.Name); err != nil {
+		return false, err
 	}
 	pods := &metav1.PartialObjectMetadataList{}
 	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))

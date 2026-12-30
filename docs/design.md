@@ -385,7 +385,9 @@ All are Secrets in the system namespace. Leaf certificates rotate at two thirds 
 ## 11. Host isolation
 
 **Quota.** `ResourceQuota` in `vc-<name>`: `requests` and `limits` for CPU, memory and ephemeral storage,
-`requests.storage`, `pods`, counts for PVC, Secrets, ConfigMaps and Services, zero NodePort and LoadBalancer.
+`requests.storage`, `pods`, zero NodePort and LoadBalancer, and counts: 100 PVCs, 1000 Secrets, 1000 ConfigMaps, 200
+Services, 200 NetworkPolicies, 400 EndpointSlices and 50 HTTPRoutes. `pods` counts only Pods that have not ended, so
+`count/pods` limits all Pod objects to the budget and 500 more.
 `LimitRange` supplies default requests and limits, because a compute quota refuses Pods without them. The control plane
 has its own fixed limits, outside the budget. The administrator sees both in the capacity calculation.
 
@@ -541,6 +543,12 @@ exception: the syncer deletes them when a live read shows that the virtual objec
 An address in a host EndpointSlice goes even earlier: as soon as no running Pod of the cluster has it. That check reads
 only the host, so it also works while the syncer is paused or the virtual API server does not answer.
 
+**Deletion of a cluster.** The operator first takes the rights of the syncer in `vc-<name>` away and deletes the Pods with 30
+seconds to stop, whatever they ask for themselves. The namespace goes with the next look, a few seconds later, when no Pod can
+be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. With
+`persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not from the
+administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
+
 **Metrics.** Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
 with the host and the age of the oldest, refused Pods by field, the remaining life of the ServiceAccount token that ends
 first, and the duration of the Service webhook. No label has a name from the virtual cluster as its value.
@@ -577,7 +585,10 @@ Found during design, and visible to developers:
 | Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work | 3 |
 | Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail | 1, 3 |
 | Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
-| Crash safety | The process ends after the n-th write, for every n, during create and delete | 2 |
+| Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator | 2, 5 |
+| Failures | The operator, the syncer, the virtual or the host API server is away while objects change on both sides: no running Pod is replaced or deleted, and afterwards both sides agree | 5 |
+| Deletion is quick | A Pod that asks for a day to stop gets 30 seconds; the syncer creates no Pod after the first step | 5 |
+| Finished Pods are limited | Pods that have ended count in the quota of the cluster | 5 |
 | Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host | 4 |
 | Operators cope | A changed resource request replaces the Pods; a cordon moves the primary | 4 |
 | Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files | 4 |
@@ -593,7 +604,7 @@ Found during design, and visible to developers:
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
 | Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector | P7 |
-| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB | P7 |
+| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB; with four clusters full of the largest admitted ones the heap stays below half of the limit in the chart | P7, P8 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
 
 ## 16. Open questions

@@ -1,0 +1,158 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
+)
+
+// slowPod is a translated Pod on a node that asks for a day to stop.
+func (h *harness) slowPod(c client.Client, cluster, name string) error {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: names.WorkloadNamespace(cluster), Name: name},
+		Spec: corev1.PodSpec{
+			ServiceAccountName: names.WorkloadServiceAccount, AutomountServiceAccountToken: new(false), TerminationGracePeriodSeconds: new(int64(86400)),
+			Containers: []corev1.Container{{Name: "c", Image: "x", Resources: corev1.ResourceRequirements{Limits: translate.DefaultLimits}}},
+		},
+	}
+	if err := c.Create(h.t.Context(), pod); err != nil {
+		return err
+	}
+	// The API server removes a Pod without a node at once.
+	return api.SubResource("binding").Create(h.t.Context(), pod, &corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "n"}})
+}
+
+func (h *harness) mustSlowPod(cluster, name string) {
+	h.t.Helper()
+	if err := h.slowPod(api, cluster, name); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// stops checks that a Pod is stopping and has at most the time of stopGrace.
+func (h *harness) stops(cluster, name string) {
+	h.t.Helper()
+	pod := &corev1.Pod{}
+	h.get(pod, names.WorkloadNamespace(cluster), name)
+	if pod.DeletionTimestamp.IsZero() {
+		h.t.Errorf("%s does not stop", name)
+	} else if grace := *pod.DeletionGracePeriodSeconds; grace > stopGrace || time.Until(pod.DeletionTimestamp.Time) > stopGrace*time.Second {
+		h.t.Errorf("%s has %d seconds to stop", name, grace)
+	}
+}
+
+func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
+	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+		t.Run(string(policy), func(t *testing.T) {
+			h := newHarness(t)
+			name := "slow-" + strings.ToLower(string(policy))
+			vc := cluster(name)
+			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
+			h.create(vc)
+			h.ready(name)
+			workload := names.WorkloadNamespace(name)
+			syncer := h.syncer(name)
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
+			}}
+			if err := api.Create(t.Context(), claim); err != nil {
+				t.Fatal(err)
+			}
+			h.mustSlowPod(name, "running")
+			h.mustSlowPod(name, "stopping")
+			if err := api.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "stopping"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.slowPod(syncer, name, "of-the-syncer"); err != nil {
+				t.Fatalf("control: the syncer creates Pods: %v", err)
+			}
+
+			if err := api.Delete(t.Context(), vc); err != nil {
+				t.Fatal(err)
+			}
+			h.mustReconcile(name)
+			for _, pod := range []string{"running", "stopping", "of-the-syncer"} {
+				h.stops(name, pod)
+			}
+			var err error
+			for range 50 { // The API server learns of a removed binding a moment later.
+				if err = h.slowPod(syncer, name, "too-late"); err != nil {
+					break
+				}
+				_ = api.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "too-late"}}, client.GracePeriodSeconds(0))
+				time.Sleep(100 * time.Millisecond)
+			}
+			refused(t, "a new Pod of the syncer", "forbidden", err)
+
+			ns := &corev1.Namespace{}
+			h.get(ns, "", workload)
+			if !ns.DeletionTimestamp.IsZero() {
+				t.Error("the namespace goes before the syncer has lost its rights for certain")
+			}
+			h.mustSlowPod(name, "in-between")
+			h.mustReconcile(name)
+			h.stops(name, "in-between")
+			h.get(ns, "", workload)
+			if deleted := !ns.DeletionTimestamp.IsZero(); deleted != (policy == v1alpha1.Delete) {
+				t.Errorf("the namespace is deleted: %v", deleted)
+			}
+			h.get(&corev1.PersistentVolumeClaim{}, workload, "data")
+		})
+	}
+}
+
+// TestPausedClusterIsDeleted has a cluster whose database is not the known one. The pause protects its Pods and volumes from
+// that database, and not from the end that the administrator has set.
+func TestPausedClusterIsDeleted(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("paused-end")
+	vc.Spec.Lifetime.MaxAge = "24h"
+	h.create(vc)
+	h.ready("paused-end")
+	state := &corev1.ConfigMap{}
+	h.get(state, names.SystemNamespace("paused-end"), names.StateConfigMap)
+	state.Data = map[string]string{names.StatePaused: "the virtual database is a different one"}
+	if err := api.Update(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.mustReconcile("paused-end"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionDeletionPaused) {
+		t.Fatalf("control: the cluster is paused: %+v", got.Status.Conditions)
+	}
+	h.now = h.now.Add(25 * time.Hour)
+	if got := h.mustReconcile("paused-end"); got.DeletionTimestamp.IsZero() {
+		t.Error("the cluster outlives its maximum age")
+	}
+}
+
+func TestQuotaCountsFinishedPods(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("finished"))
+	h.ready("finished")
+	quota := &corev1.ResourceQuota{}
+	h.get(quota, names.WorkloadNamespace("finished"), "budget")
+	quota.Status.Hard = quota.Spec.Hard
+	quota.Status.Used = quota.Spec.Hard.DeepCopy()
+	for name := range quota.Status.Used {
+		if name != "count/pods" {
+			quota.Status.Used[name] = resource.MustParse("0")
+		}
+	}
+	if err := api.Status().Update(t.Context(), quota); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "a Pod next to 600 others, most of them finished", "count/pods=600", h.slowPod(api, "finished", "one-more"))
+}
