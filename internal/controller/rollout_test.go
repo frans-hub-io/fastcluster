@@ -20,6 +20,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -43,6 +45,17 @@ func fleet(t *testing.T, limit int, clusters ...string) *harness {
 	}
 	h := newHarness(t)
 	h.MaxConcurrentUpdates = limit
+	// Clusters that are reconciled at the same time have an API server each, as on a real host.
+	var lock sync.Mutex
+	virtual := map[string]kubernetes.Interface{}
+	h.VirtualClient = func(vc *v1alpha1.VirtualCluster, _ map[string][]byte) (kubernetes.Interface, error) {
+		lock.Lock()
+		defer lock.Unlock()
+		if virtual[vc.Name] == nil {
+			virtual[vc.Name] = fake.NewClientset()
+		}
+		return virtual[vc.Name], nil
+	}
 	for _, name := range clusters {
 		h.create(cluster(name))
 		h.ready(name)
@@ -61,7 +74,7 @@ func numbered(prefix string, count int) []string {
 // restarted is the same operator without its memory. The virtual clusters stay as they are.
 func (h *harness) restarted() *harness {
 	next := newHarness(h.t)
-	next.virtual, next.dynamic = h.virtual, h.dynamic
+	next.virtual, next.dynamic, next.VirtualClient = h.virtual, h.dynamic, h.VirtualClient
 	next.now, next.Images, next.Settings, next.MaxConcurrentUpdates = h.now, h.Images, h.Settings, h.MaxConcurrentUpdates
 	return next
 }

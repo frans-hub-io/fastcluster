@@ -64,7 +64,7 @@ check "the same names work in another cluster" vb -n shop rollout status deploy/
 check "the host has the Pods" count_is 2 kubectl -n "vc-$A" get pods
 check "the host has no Deployment or ReplicaSet" count_is 0 kubectl -n "vc-$A" get deploy,rs
 check "the virtual cluster shows a node" bash -c "[[ -n '$(va get nodes -o name)' ]]"
-HOST_POD=$(kubectl -n "vc-$A" get pods -o name | head -1)
+HOST_POD=$(kubectl -n "vc-$A" get pods -o jsonpath='{.items[0].metadata.name}')
 check "the Pod has a token of the virtual cluster only" value_has "$(kubectl -n "vc-$A-system" get svc kube-apiserver -o jsonpath='{.spec.clusterIP}')" \
   kubectl -n "vc-$A" exec "$HOST_POD" -- sh -c 'test -s /var/run/secrets/kubernetes.io/serviceaccount/token && echo $KUBERNETES_SERVICE_HOST'
 

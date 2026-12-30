@@ -312,7 +312,7 @@ check "it may read clusters" as_console get virtualclusters.fastcluster.franshub
 check "but not the certificate of the cluster" refute as_console get secrets/kubeconfig -n "vc-$A-system"
 check "nor the signing key" refute as_console get secrets/fastcluster-credential-key -n fastcluster
 lease() { kubectl -n fastcluster get lease fastcluster-console -o json | jq -r "$1"; }
-fresh() { lease '(.spec.renewTime | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (now - $t) < 90' | grep -qx true; }
+fresh() { lease '(.spec.renewTime | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (now - $t) < 90' | grep -x true > /dev/null; }
 check "the console renews its Lease" eventually fresh
 ACQUIRED=$(lease .spec.acquireTime)
 workload() {
