@@ -4,6 +4,8 @@
 package translate
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"net/netip"
 	"reflect"
@@ -233,6 +235,65 @@ func TestNarrowIsTheIntersection(t *testing.T) {
 	}
 	if narrowed < 300 || kept < 300 {
 		t.Errorf("%d changed and %d unchanged cases prove little", narrowed, kept)
+	}
+}
+
+// opened lists every address block of the rules with its ports.
+func opened(rules []networkingv1.NetworkPolicyEgressRule) []string {
+	var out []string
+	for _, rule := range rules {
+		ports, _ := json.Marshal(rule.Ports)
+		for _, p := range rule.To {
+			if p.IPBlock != nil {
+				out = append(out, fmt.Sprintf("%s without %q on %s", p.IPBlock.CIDR, p.IPBlock.Except, ports))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestSharedRulesOpenTheSame compares the host policy with one that has a rule of its own for every address block, before
+// and after the allowance changes.
+func TestSharedRulesOpenTheSame(t *testing.T) {
+	r := rand.New(rand.NewPCG(27, 2))
+	shared, narrowed := 0, 0
+	for range 5000 {
+		opts := policyOptions()
+		opts.Egress = randomAllowance(r)
+		apart := &policyTranslator{opts: opts}
+		virtual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}}
+		var single []networkingv1.NetworkPolicyEgressRule
+		for range 1 + r.IntN(3) {
+			rule := networkingv1.NetworkPolicyEgressRule{Ports: randomPorts(r)}
+			for range 1 + r.IntN(6) {
+				block := randomBlock(r)
+				rule.To = append(rule.To, networkingv1.NetworkPolicyPeer{IPBlock: &block})
+				for _, own := range apart.block(block, rule.Ports) {
+					single = append(single, networkingv1.NetworkPolicyEgressRule{To: own.peers, Ports: own.ports})
+				}
+			}
+			virtual.Spec.Egress = append(virtual.Spec.Egress, rule)
+		}
+		host, _ := NetworkPolicy(virtual, virtualNamespaces, opts)
+		if want, got := opened(single), opened(host.Spec.Egress); !slices.Equal(want, got) {
+			t.Fatalf("allowance %+v\nvirtual %+v\nopen  %q\nwant %q", opts.Egress, virtual.Spec.Egress, got, want)
+		}
+		if len(host.Spec.Egress) < len(single) {
+			shared++
+		}
+		later := randomAllowance(r)
+		want, _ := Narrow(single, later)
+		got, changed := Narrow(host.Spec.Egress, later)
+		if !slices.Equal(opened(want), opened(got)) {
+			t.Fatalf("narrowed to %+v\nopen  %q\nwant %q", later, opened(got), opened(want))
+		}
+		if changed && len(got) > 0 {
+			narrowed++
+		}
+	}
+	if shared < 500 || narrowed < 500 {
+		t.Errorf("%d shared and %d narrowed cases prove little", shared, narrowed)
 	}
 }
 

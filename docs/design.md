@@ -415,7 +415,7 @@ of them allows at most what the open rules did:
 |---|---|
 | `podSelector`, `namespaceSelector` | Translated labels, the label of this cluster and the matching virtual namespaces. Followed when namespace labels change |
 | No peers | All Pods of this cluster, its API server and DNS server, and for egress what `spec.egress` allows |
-| `ipBlock` in egress | What the block and its ports share with `spec.egress`. A block that shares nothing is refused |
+| `ipBlock` in egress | What the block and its ports share with `spec.egress`. A block that shares nothing is refused. Blocks of a rule that are left with the same ports share one host rule |
 | `ipBlock` in ingress | Refused, because nothing outside the cluster reaches its Pods |
 | A block with the address of the virtual API server | The API server Pods |
 | `k8s-app: kube-dns` in `kube-system` | The DNS server Pods |

@@ -5,6 +5,7 @@ package translate
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -345,6 +346,20 @@ func TestLargePoliciesOpenNothing(t *testing.T) {
 		if closed := len(host.Spec.Ingress) == 0; closed != c.large || (len(problems) == 1 && problems[0].Field == "spec" && problems[0].Detail == tooLargeText) != c.large {
 			t.Errorf("%s: %d rules, %v", name, len(host.Spec.Ingress), problems)
 		}
+	}
+}
+
+func TestLongListsOfAddressesFit(t *testing.T) {
+	rule := networkingv1.NetworkPolicyEgressRule{}
+	for i := range 20 {
+		rule.Ports = append(rule.Ports, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(int32(8000 + i)))})
+	}
+	for i := range 100 {
+		rule.To = append(rule.To, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: fmt.Sprintf("203.0.%d.0/24", i)}})
+	}
+	got, refused := translatePolicy(t, networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{rule}})
+	if len(refused) > 0 || len(got.Egress) != 1 || !equality.Semantic.DeepEqual(got.Egress[0], rule) {
+		t.Errorf("refused %v, %d rules", refused, len(got.Egress))
 	}
 }
 

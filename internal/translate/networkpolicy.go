@@ -273,7 +273,7 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 	if len(peers) > 0 {
 		out = append(out, policyRule{peers, ports})
 	}
-	out = append(out, blocks...)
+	out = append(out, byPorts(blocks)...)
 	switch {
 	case ingress && api:
 		out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{t.opts.APIServer.Peer}, ports})
@@ -291,6 +291,20 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 		}
 		if dns && len(protocols) > 0 {
 			out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{t.opts.DNS.Peer}, portList(protocols, t.opts.DNS.Port)})
+		}
+	}
+	return out
+}
+
+// byPorts puts the peers of rules with the same ports into one rule, so that a long list of addresses repeats no ports.
+func byPorts(in []policyRule) []policyRule {
+	var out []policyRule
+	for _, rule := range in {
+		i := slices.IndexFunc(out, func(known policyRule) bool { return reflect.DeepEqual(known.ports, rule.ports) })
+		if i < 0 {
+			out = append(out, rule)
+		} else {
+			out[i].peers = append(out[i].peers, rule.peers...)
 		}
 	}
 	return out

@@ -284,8 +284,12 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 		{}, {To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}}},
 	}}}
 	host, _ := translate.NetworkPolicy(virtual, nil, w.options())
-	if n := len(host.Spec.Egress); n < 60 {
-		t.Fatalf("%d rules", n)
+	blocks := 0
+	for _, rule := range host.Spec.Egress {
+		blocks += len(rule.To)
+	}
+	if blocks < 60 {
+		t.Fatalf("%d address blocks", blocks)
 	}
 	if err := try(host.Spec, nil); err != nil {
 		t.Errorf("a translated policy: %v", err)
