@@ -1,7 +1,8 @@
 # FastCluster console
 
 REST API, sign-in, tokens, audit and MCP server over the `VirtualCluster` resource. The specification is
-[docs/console.md](../docs/console.md); the API contract is [schemas/openapi.json](schemas/openapi.json).
+[docs/console.md](../docs/console.md); the API contract is [schemas/openapi.json](schemas/openapi.json). `cli/` is the
+program `fastcluster`, which depends on nothing of the server.
 
 ## Run
 
@@ -73,11 +74,13 @@ The admission policy of the chart limits `patch` to the annotation `fastcluster.
 
 ```sh
 KUBEBUILDER_ASSETS=/path/to/envtest PG_BIN=/path/to/postgresql/bin hack/test.sh
+cargo test -p fastcluster
 cargo run -- openapi --out schemas/openapi.json
 ```
 
 `hack/test.sh` starts its own etcd, API server and PostgreSQL on random ports. One test runs `go test` of the engine, so that a
-real API server with the configuration of the operator checks the credentials. Without it, `cargo test` skips the
+real API server with the configuration of the operator checks the credentials. `tests/cli.rs` runs the built program against a
+console. Without the script, `cargo test` skips the
 integration tests.
 
 `test/e2e/console.sh` in the root of the repository walks the whole path over HTTP in kind, with a real identity provider:
@@ -85,5 +88,6 @@ integration tests.
 ```sh
 make image console-image
 CONSOLE_IMAGE=franshub/fastcluster-console:dev test/e2e/setup.sh
+cargo build --locked --profile cli -p fastcluster --manifest-path console/Cargo.toml
 test/e2e/console.sh
 ```

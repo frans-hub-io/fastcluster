@@ -797,7 +797,7 @@ impl Idp {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok()?.split(';').next())
-            .find(|c| c.starts_with("__Host-fastcluster_session=") && !c.ends_with('='))
+            .find(|c| c.contains("fastcluster_session=") && !c.ends_with('='))
             .expect("a session cookie")
             .to_string()
     }
