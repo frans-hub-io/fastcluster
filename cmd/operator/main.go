@@ -62,7 +62,7 @@ func run() error {
 	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
 	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
 	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; not used yet")
-	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time; not used yet")
+	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time")
 	apiGateway.register("api", "virtual API servers")
 	appGateway.register("app", "applications")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")

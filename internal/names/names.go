@@ -26,6 +26,10 @@ const (
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
 	AnnotationPKIHash = Prefix + "pki-hash"
+	// AnnotationRevision is on the API server and records the hash of the Pod templates of the whole control plane.
+	AnnotationRevision = Prefix + "revision"
+	// AnnotationInputs is next to it and tells a change of the cluster from a change of the operator.
+	AnnotationInputs = Prefix + "inputs"
 	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
 	// admission policy for NetworkPolicies reads it.
 	AnnotationEgress = Prefix + "egress"

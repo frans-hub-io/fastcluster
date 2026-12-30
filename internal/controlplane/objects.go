@@ -229,6 +229,8 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 			Replicas:    new(int32(1)),
 			ServiceName: names.APIService,
 			Selector:    &metav1.LabelSelector{MatchLabels: labels},
+			// With the default the controller waits for a broken Pod forever, even after the template is corrected.
+			PodManagementPolicy: appsv1.ParallelPodManagement,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{names.AnnotationPKIHash: pkiHash}},
 				Spec: corev1.PodSpec{

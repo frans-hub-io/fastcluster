@@ -80,8 +80,8 @@ that namespace automatically; the condition `NamespaceRetained` tells the admini
 The control plane PVC holds the virtual database and follows the same policy.
 
 Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
-`NamespaceRetained`, `Ready`, `EgressApplied`, and for version 1 `ControlPlaneCurrent` [P5] and `RoutingReady`
-[P7]. Phase is derived from them and is only for display.
+`NamespaceRetained`, `Ready`, `EgressApplied`, `ControlPlaneCurrent`, and for version 1 `RoutingReady` [P7]. Phase is
+derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22) [P4], `certificateAuthority` (the public certificate that
@@ -1072,7 +1072,7 @@ annotation for a credential and for keep, and for nothing else; a warning is sen
 
 Left out: stopping a cluster instead of deleting it; mail; choices per person; activity taken from metrics.
 
-## 23. Updates of control planes [P5]
+## 23. Updates of control planes
 
 A new image or flag of the operator changes the Pod template of every virtual control plane. Without a limit all API
 servers restart together, every syncer follows, and the host pulls and starts hundreds of Pods at once.
@@ -1082,22 +1082,32 @@ revision of a cluster is a hash over the Pod templates of its four workloads.
 
 | `ControlPlaneCurrent` | Meaning |
 |---|---|
-| `True`, `Current` | The workloads have the revision that the operator wants, and are ready |
+| absent | A new control plane has not been ready yet |
+| `True`, `Current` | The workloads have the revision that the operator wants, and all of them have been ready with it |
 | `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place |
 | `False`, `Updating` | The new templates are written and not all ready yet |
 | `False`, `Stalled` | Not ready ten minutes after the update |
 
-1. A new cluster needs no place.
-2. A change that comes from the `spec` of the cluster itself is written at once and takes a place.
-3. Every other change waits until fewer clusters than the limit are `Updating` **and** fewer than the limit are
-   `Stalled`. A bad image therefore stops after as many clusters as the limit, and the rest keep running the old one.
-4. `Updating` ends when all four workloads are ready on the new revision, or after ten minutes as `Stalled`, which
-   frees the place. A stalled cluster becomes current when it is ready. A cluster that was not ready before its
-   update takes a place but is not counted as stalled afterwards, so clusters that are broken for another reason
-   cannot stop the update of the others.
-5. Clusters go in the order of their names. There are no maintenance windows.
-6. The count comes from the conditions of all clusters plus the places granted in this process, under one lock. A
-   restart of the operator loses nothing.
+The transition time of this condition changes with the reason too, because the ten minutes count from it.
+
+1. A new cluster needs no place, and neither does one that has never been ready or has lost its API server workload. Any
+   other lost workload is created again at once, also while the cluster waits.
+2. A change that comes from the cluster itself is written at once and takes a place: a change of its `spec` that reaches
+   the workloads, or a new address of one of its Services.
+3. Every other change waits until fewer clusters than the limit are `Updating` or `Stalled`, counted together. A bad
+   image therefore stops after as many clusters as the limit, and the rest keep running the old one.
+4. `Updating` ends when every replica of the four workloads is ready on the new revision, or after ten minutes as
+   `Stalled`. A stalled cluster keeps its place and becomes current when it is ready. Because it holds a place, the next
+   revision is written to it at once; otherwise a corrected image could never reach the clusters that need it. A cluster
+   that was not ready before its update says so in the message, and gives its place back when it stalls, so clusters that
+   are broken for another reason cannot stop the update of the others.
+5. Clusters go in the order of their names, as far as they have asked. There are no maintenance windows.
+6. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
+   written before the templates, so a restart of the operator loses nothing. A cluster that is being deleted does not
+   count.
+
+The API server has the Pod management policy `Parallel`. With the default, a StatefulSet waits for a broken Pod forever,
+even after its template is corrected.
 
 Only the four workloads wait. NetworkPolicies, quota, Secrets and the authentication file are written at once; the
 API server reads that file without a restart. Certificates are renewed at two thirds of 90 days, so waiting for a
@@ -1109,8 +1119,8 @@ that is not in version 1.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep
-the old template; a change of `spec` is not delayed; the limit holds across a restart of the operator; a new cluster
-is created during an update.
+the old template; a corrected image then reaches the stalled clusters first; a change of `spec` is not delayed; the limit
+holds across a restart of the operator; a new cluster is created during an update; a deleted cluster gives its place back.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.
 

@@ -72,11 +72,13 @@ type Reconciler struct {
 	ConsoleServiceAccount string
 	// ConsoleLease in the namespace of the operator shows that the console is alive. It has no effect yet.
 	ConsoleLease string
-	// MaxConcurrentUpdates limits how many clusters are in an update at one time. It has no effect yet.
+	// MaxConcurrentUpdates limits how many clusters are in an update at one time, stalled ones included.
 	MaxConcurrentUpdates int
 	Events               events.EventRecorder
 	Now                  func() time.Time
 	Concurrency          int
+
+	updates updates
 }
 
 // CacheOptions limits the cache to objects that belong to virtual clusters.
@@ -235,12 +237,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err := r.applySyncerRights(ctx, vc); err != nil {
 		return 0, err
 	}
-	if err := r.rollout(ctx, vc, []client.Object{
+	next, err := r.rollout(ctx, vc, addresses, []client.Object{
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
 		controlplane.Syncer(vc, r.Images, r.Settings, egress, addresses, certs.syncerHash),
-	}); err != nil {
+	})
+	if err != nil {
 		return 0, err
 	}
 
@@ -271,14 +274,14 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		vc.Status.Phase = v1alpha1.PhaseReady
 		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
 		setCondition(vc, v1alpha1.ConditionReady, true, "Available", "")
-		return min(resyncPeriod, max(certs.renewAt.Sub(now), retryPeriod)), nil
+		return min(next, max(certs.renewAt.Sub(now), retryPeriod)), nil
 	}
 	if vc.Status.Phase != v1alpha1.PhaseReady {
 		vc.Status.Phase = v1alpha1.PhaseProvisioning
 	}
 	setCondition(vc, v1alpha1.ConditionControlPlaneReady, false, "NotReady", reason)
 	setCondition(vc, v1alpha1.ConditionReady, false, "ControlPlaneNotReady", reason)
-	return retryPeriod * 6, nil
+	return min(next, retryPeriod*6), nil
 }
 
 // applyNamespace creates a namespace or checks that the existing one belongs to this cluster.

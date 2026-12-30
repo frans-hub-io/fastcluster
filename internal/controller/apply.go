@@ -5,9 +5,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -28,7 +25,7 @@ import (
 // reconcile sends no write requests. It never touches an object of another owner.
 func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 	if hashed(desired) {
-		hash, err := specHash(desired)
+		hash, err := hashJSON(desired)
 		if err != nil {
 			return err
 		}
@@ -85,15 +82,6 @@ func hashed(obj client.Object) bool {
 	return false
 }
 
-func specHash(obj client.Object) (string, error) {
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:16]), nil
-}
-
 func differs(desired, live client.Object) bool {
 	if !contains(live.GetLabels(), desired.GetLabels()) || !contains(live.GetAnnotations(), desired.GetAnnotations()) {
 		return true
@@ -101,7 +89,9 @@ func differs(desired, live client.Object) bool {
 	equal := equality.Semantic
 	switch d := desired.(type) {
 	case *appsv1.StatefulSet:
-		return !equal.DeepDerivative(d.Spec, live.(*appsv1.StatefulSet).Spec)
+		want, have := d.Spec, live.(*appsv1.StatefulSet).Spec
+		want.PodManagementPolicy = have.PodManagementPolicy // Immutable.
+		return !equal.DeepDerivative(want, have)
 	case *appsv1.Deployment:
 		return !equal.DeepDerivative(d.Spec, live.(*appsv1.Deployment).Spec)
 	case *corev1.Service:

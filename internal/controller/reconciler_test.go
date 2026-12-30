@@ -128,7 +128,7 @@ func newHarness(t *testing.T) *harness {
 		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
-		ConsoleServiceAccount: "fastcluster-console", Events: h.events,
+		ConsoleServiceAccount: "fastcluster-console", MaxConcurrentUpdates: 5, Events: h.events,
 	}
 	return h
 }
@@ -183,12 +183,14 @@ func (h *harness) controlPlaneUp(name string) {
 	ns := names.SystemNamespace(name)
 	sts := &appsv1.StatefulSet{}
 	h.get(sts, ns, names.ComponentAPIServer)
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+	n := *sts.Spec.Replicas
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
 	objects := []client.Object{sts}
 	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, ns, component)
-		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+		n := *deploy.Spec.Replicas
+		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
 		objects = append(objects, deploy)
 	}
 	for _, obj := range objects {
