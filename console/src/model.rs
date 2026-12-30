@@ -385,8 +385,9 @@ pub struct PendingLogin {
     /// What the program says about itself. Nobody has checked it.
     pub client: Option<String>,
     pub address: String,
-    /// Whether the program and the browser have the same address.
-    pub same_address: bool,
+    /// Whether the program and the browser have the same address, for IPv6 the same /64. Missing when the console sees
+    /// only the address of a proxy.
+    pub same_address: Option<bool>,
     pub started_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub permissions: Vec<String>,

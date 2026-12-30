@@ -27,7 +27,7 @@ interface State {
   requireTeam: boolean;
   staleSince: string | null;
   loginPending: boolean;
-  loginSameAddress: boolean;
+  loginSameAddress: boolean | null;
 }
 
 function fresh(): State {

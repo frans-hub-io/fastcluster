@@ -19,6 +19,19 @@ async function nav(page: Page, name: string): Promise<void> {
   }
 }
 
+/** Enters the code of a program that runs somewhere else. */
+async function otherAddress(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const key = 'fastcluster-mock-state';
+    window.sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(window.sessionStorage.getItem(key) ?? '{}'), loginSameAddress: false }));
+  });
+  await visit(page, '/login');
+  await page.getByRole('textbox', { name: /^Code/ }).fill('BCDFGHJK');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The program runs at another address' })).toContainText('203.0.113.24');
+  await expect(page.getByRole('button', { name: 'Confirm sign-in' })).toBeDisabled();
+}
+
 for (const theme of ['dark', 'light'] as const) {
   test.describe(`${theme} theme`, () => {
     test.beforeEach(async ({ page }) => {
@@ -122,6 +135,16 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'login-confirmed');
       await visit(page, '/tokens');
       await expect(page.getByText('fastcluster on sams-laptop')).toBeVisible();
+    });
+
+    test('a program at another address needs one more step', async ({ page }) => {
+      await visit(page, '/login');
+      await otherAddress(page);
+      await check(page, 'login elsewhere');
+      await shot(page, 'login-elsewhere');
+      await page.getByRole('checkbox', { name: /I ran fastcluster login myself/ }).check();
+      await page.getByRole('button', { name: 'Confirm sign-in' }).click();
+      await expect(page.getByText('The program is signed in')).toBeVisible();
     });
 
     test('audit and about as an administrator', async ({ page }) => {
@@ -389,6 +412,9 @@ test('360 px: no sideways scroll, and the theme choice is remembered', async ({ 
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('button', { name: 'Confirm sign-in' })).toBeInViewport();
   await check(page, '360 login details');
+  await otherAddress(page);
+  await check(page, '360 login elsewhere');
+  await shot(page, 'login-elsewhere');
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
   await page.getByRole('button', { name: /light|dark|theme|scheme/i }).first().click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');

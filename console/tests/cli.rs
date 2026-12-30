@@ -248,7 +248,9 @@ async fn a_person_signs_in_with_a_code_connects_and_signs_out() {
     assert!(answer["status"]["expirationTimestamp"].is_string());
     let same = m.ok(&["kubeconfig", &name, "--output", "-"]).await;
     let api = app.kubeconfig(&bearer, &name).await;
-    assert_eq!(api.body["kubeconfig"], same);
+    let parsed = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
+    let given = api.body["kubeconfig"].as_str().unwrap();
+    assert_eq!(parsed(given), parsed(&same));
     let again: Value = serde_json::from_str(&m.ok(&args).await).unwrap();
     assert_eq!(
         again["status"]["token"], credential,
@@ -563,7 +565,7 @@ async fn many_copies_of_kubectl_need_one_credential() {
 
     // A kept credential serves nobody else, and a file that others can read serves nobody.
     let (other, _) = s.app.api_token(&bearer, &["clusters:read"]).await;
-    let mut second = Machine::new(&[("FC_TOKEN", &other)]);
+    let mut second = Machine::new(&[("FC_TOKEN", &other), ("FC_CONSOLE", &s.origin)]);
     std::fs::remove_dir_all(&second.home).unwrap();
     second.home = m.home.clone();
     let (code, out, _) = second.run(&args).await;
@@ -660,4 +662,97 @@ async fn refusals_of_the_console_say_what_to_do() {
     says(4, &["keep", &name], "clusters:update").await;
     app.age(&ann, 61).await;
     says(3, &["credential", &name], "in a browser").await;
+}
+
+#[tokio::test]
+async fn a_page_of_another_site_uses_up_nothing() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    for origin in ["https://other.example.com", ORIGIN, "null"] {
+        for path in [START, REDEEM] {
+            for _ in 0..40 {
+                let headers = [("origin", origin), ("content-type", "text/plain")];
+                let r = app.request(Method::POST, path, &headers, None).await;
+                assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+            }
+        }
+    }
+    let (secret, _) = app.start().await;
+    assert_eq!(app.redeem(&secret).await.status, 202);
+}
+
+#[tokio::test]
+async fn a_program_elsewhere_or_behind_an_unknown_proxy_is_not_at_the_same_address() {
+    let env = env_or_skip!();
+    let trusted = |c: &mut fastcluster_console::config::Config| {
+        c.server.trusted_proxies = vec!["0.0.0.0/32".parse().unwrap()];
+    };
+    for proxy_is_known in [true, false] {
+        let app = match proxy_is_known {
+            true => env.app_with(trusted, Faults::default()).await,
+            false => env.app().await,
+        };
+        let cookie = app.idp.sign_in(&app, &unique("ann"), &["dev"]).await;
+        for (program, browser, same) in [
+            ("203.0.113.7", "203.0.113.7", json!(true)),
+            ("203.0.113.7", "203.0.113.8", json!(false)),
+            ("2001:db8:1:2::3", "2001:db8:1:2:9::", json!(true)),
+            ("2001:db8:1:2::3", "2001:db8:1:3::3", json!(false)),
+            ("203.0.113.7", "2001:db8:1:2::3", json!(false)),
+        ] {
+            let from = [("x-forwarded-for", program)];
+            let r = app
+                .request(Method::POST, START, &from, Some(json!({})))
+                .await;
+            assert_eq!(r.status, 201, "{}", r.text);
+            let headers = [
+                ("cookie", cookie.as_str()),
+                ("x-franshub-request", "1"),
+                ("x-forwarded-for", browser),
+            ];
+            let body = json!({"code": r.body["userCode"]});
+            let r = app.request(Method::POST, FIND, &headers, Some(body)).await;
+            assert_eq!(r.status, 200, "{}", r.text);
+            let want = if proxy_is_known { same } else { Value::Null };
+            assert_eq!(r.body["sameAddress"], want, "{program} {browser}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_confirmation_needs_its_audit_record() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let cookie = app.idp.sign_in(&app, &unique("ann"), &["dev"]).await;
+    let (secret, user_code) = app.start().await;
+    let (other, other_code) = app.start().await;
+    app.break_audit().await;
+    let r = app.at_browser(&cookie, DECIDE, &user_code).await;
+    assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
+    assert_eq!(
+        app.redeem(&secret).await.status,
+        202,
+        "nothing was confirmed"
+    );
+    let headers = [("cookie", cookie.as_str()), ("x-franshub-request", "1")];
+    let no = json!({"code": other_code, "confirm": false});
+    let r = app.request(Method::POST, DECIDE, &headers, Some(no)).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    assert_eq!(app.redeem(&other).await.status, 403);
+    app.sql("alter table hidden_audit rename to platform_audit")
+        .await;
+    assert_eq!(
+        app.at_browser(&cookie, DECIDE, &user_code).await.status,
+        204
+    );
+}
+
+#[tokio::test]
+async fn a_full_list_of_waiting_sign_ins_is_in_the_log() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    app.sql("insert into console_logins (id, secret, code, address, expires_at) select gen_random_uuid(), 's' || i, 'c' || i, '203.0.113.9', now() + interval '1 minute' from generate_series(1, 10000) i").await;
+    let r = app.plain(START, json!({})).await;
+    assert_eq!((r.status, code(&r)), (503, "busy"), "{}", r.text);
+    assert!(logs().contains("too many wait for a code"));
 }

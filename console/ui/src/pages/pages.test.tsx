@@ -209,7 +209,7 @@ describe('cluster', () => {
     expect(within(ready).getByTestId('kubeconfig-commands')).toHaveTextContent('export KUBECONFIG=~/Downloads/demo.kubeconfig.yaml kubectl get pods --all-namespaces');
     await user.click(within(ready).getByRole('button', { name: 'Download file' }));
     expect(create).toHaveBeenCalledOnce();
-    expect(within(dialog).getByTestId('connect-robot')).toHaveTextContent('FC_TOKEN');
+    expect(within(dialog).getByTestId('connect-robot')).toHaveTextContent(`FC_CONSOLE to ${window.location.origin} and FC_TOKEN`);
     expect(within(dialog).getByRole('link', { name: 'Open Robots' })).toHaveAttribute('href', '/robots');
     expect(calls.filter((c) => c.path.includes('/credential'))).toEqual([]);
   });
@@ -645,7 +645,8 @@ describe('sign-in of a program', () => {
     expect(table).toHaveTextContent('203.0.113.24');
     expect(table).toHaveTextContent('sams-laptop (as the program says)');
     expect(table).toHaveTextContent('clusters:connect');
-    expect(screen.queryByText(/another network address/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/another address/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     expect(decisions()).toHaveLength(0);
     expect(storageDump() + window.location.href).not.toContain('BCDF');
     await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
@@ -653,14 +654,35 @@ describe('sign-in of a program', () => {
     expect(decisions().map((c) => [c.body, c.csrf])).toEqual([[{ code: MOCK_CODE, confirm: true }, '1']]);
   });
 
-  it('warns about another address and can refuse', async () => {
+  it('asks once more when the program runs at another address', async () => {
     state.loginSameAddress = false;
     const { user } = renderApp('/login');
     await enter(user, MOCK_CODE);
-    expect(await screen.findByText(/another network address/)).toBeInTheDocument();
+    const box = (await screen.findByText('The program runs at another address')).closest('[role="alert"]');
+    expect(box).toHaveTextContent('203.0.113.24');
+    const confirm = screen.getByRole('button', { name: 'Confirm sign-in' });
+    expect(confirm).toBeDisabled();
+    const own = screen.getByRole('checkbox', { name: 'I ran fastcluster login myself on the machine at 203.0.113.24' });
+    await user.click(own);
+    expect(confirm).toBeEnabled();
+    await user.click(own);
+    expect(confirm).toBeDisabled();
+    expect(decisions()).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: 'Refuse' }));
     expect(await screen.findByText('The sign-in is refused')).toBeInTheDocument();
     expect(decisions().map((c) => c.body)).toEqual([{ code: MOCK_CODE, confirm: false }]);
+  });
+
+  it('does not take an unknown address for the own one', async () => {
+    state.loginSameAddress = null;
+    const { user } = renderApp('/login');
+    await enter(user, MOCK_CODE);
+    expect(await screen.findByText('The console cannot tell where the program runs')).toBeInTheDocument();
+    expect(screen.queryByText(/203\.0\.113\.24/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm sign-in' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'I ran fastcluster login myself' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('The program is signed in')).toBeInTheDocument();
   });
 
   it('says that a code does not work and takes another one', async () => {

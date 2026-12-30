@@ -30,6 +30,14 @@ export function McpClientConfig({ token }: { token?: string }) {
   );
 }
 
+export function PipelineHint() {
+  return (
+    <Text size="sm" className="fc-break" data-testid="pipeline-hint">
+      For kubectl and the program fastcluster in a pipeline or for an agent, set two variables: FC_CONSOLE to {window.location.origin} and FC_TOKEN to the token. The program sends the token to no other console.
+    </Text>
+  );
+}
+
 /** The token value lives only in this dialog's state. It is not put into the query or mutation cache. */
 export function CreateTokenDialog({ title = 'Create a token', path, settings, choices, withheld = [], note, onCreated, onClose }: { title?: string; path: string; settings: Pick<Info['tokens'], 'defaultDays' | 'maxDays'>; choices: Info['tokens']['permissions']; withheld?: string[]; note: string; onCreated: () => void; onClose: () => void }) {
   const [name, setName] = useState('');
@@ -76,6 +84,7 @@ export function CreateTokenDialog({ title = 'Create a token', path, settings, ch
             It contains the token. Keep it as safe as the token.
           </Text>
           <McpClientConfig token={created.token} />
+          <PipelineHint />
           <Group justify="flex-end">
             <Button onClick={onClose}>I have stored it</Button>
           </Group>

@@ -11,7 +11,7 @@ import { Dialog } from '../components/Dialog';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
 import { PagedRecords, type Column } from '../components/Records';
-import { CreateTokenDialog, McpClientConfig, RevokeTokenDialog } from '../components/TokenDialogs';
+import { CreateTokenDialog, McpClientConfig, PipelineHint, RevokeTokenDialog } from '../components/TokenDialogs';
 import { useAnywhere } from '../lib/access';
 import { formatDateTime, formatRelative } from '../lib/format';
 import { mcpUrl, TOKEN_PLACEHOLDER } from '../lib/mcpConfig';
@@ -153,6 +153,14 @@ export default function TokensPage() {
                 Endpoint: {mcpUrl(window.location.origin)}. Replace {TOKEN_PLACEHOLDER} with a token.
               </Text>
               <McpClientConfig />
+            </Stack>
+          </Card>
+          <Card withBorder padding="md" component="section">
+            <Stack gap="xs">
+              <Title order={2} fz={18}>
+                Use a token with kubectl
+              </Title>
+              <PipelineHint />
             </Stack>
           </Card>
         </Stack>
