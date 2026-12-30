@@ -52,12 +52,14 @@ func (r *Reconciler) lifetime(ctx context.Context, vc *v1alpha1.VirtualCluster, 
 	if live.UID != vc.UID || !live.DeletionTimestamp.IsZero() {
 		return true, 0, nil
 	}
+	// The decision and the comparison of the clocks use one time.
+	now = r.Now()
 	if due, _, err = r.end(ctx, live, now); err != nil {
 		return true, 0, reconcile.TerminalError(err)
 	} else if !due {
 		return true, retryPeriod, nil
 	}
-	if problem := r.clockProblem(ctx); problem != "" {
+	if problem := r.clockProblem(ctx, now); problem != "" {
 		setExpiring(vc, "the time of the virtual cluster is over, but it is not deleted: "+problem)
 		r.announceEnd(before, vc)
 		return false, 0, nil
@@ -133,7 +135,7 @@ func (r *Reconciler) end(ctx context.Context, vc *v1alpha1.VirtualCluster, now t
 	}
 	if began := s.IdleNoticeSince; problem != "" || began == nil || began.After(now) || began.Time.Before(since) || began.Time.Before(noticeStart) {
 		if problem == "" {
-			problem = r.clockProblem(ctx)
+			problem = r.clockProblem(ctx, now)
 		}
 		if problem != "" {
 			s.IdleNoticeSince = nil
@@ -164,7 +166,7 @@ func (r *Reconciler) observeLifetime(ctx context.Context, vc *v1alpha1.VirtualCl
 	} else if s.Lifetime.Lifetime == vc.Spec.Lifetime {
 		return ""
 	}
-	if problem := r.clockProblem(ctx); problem != "" {
+	if problem := r.clockProblem(ctx, now); problem != "" {
 		return problem
 	}
 	observed.ChangedAt = new(metav1.NewTime(now.Truncate(time.Second)))
@@ -172,15 +174,15 @@ func (r *Reconciler) observeLifetime(ctx context.Context, vc *v1alpha1.VirtualCl
 	return ""
 }
 
-// clockProblem compares the clocks of the operator and the API server. It returns a fixed text when they differ or when
-// there is no answer.
-func (r *Reconciler) clockProblem(ctx context.Context) string {
+// clockProblem compares the time of a decision with the clock of the API server. It returns a fixed text when they differ or
+// when there is no answer.
+func (r *Reconciler) clockProblem(ctx context.Context, now time.Time) string {
 	server, err := r.ServerNow(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Cannot get the time of the API server")
 		return "the API server does not tell its time, see the log of the operator"
 	}
-	if ahead := r.Now().Sub(server); ahead.Abs() > consoleTimeout {
+	if ahead := now.Sub(server); ahead.Abs() > consoleTimeout {
 		log.FromContext(ctx).Info("The clocks of the operator and the API server differ", "ahead", ahead.String())
 		return "the clocks of the operator and the API server differ by more than 3 minutes"
 	}
@@ -203,17 +205,25 @@ func (r *Reconciler) lastActivity(ctx context.Context, vc *v1alpha1.VirtualClust
 		return t
 	}
 	if known := vc.Status.LastActivity; known != nil {
-		if known.Sub(now) > consoleTimeout && r.clockProblem(ctx) == "" {
+		if known.Sub(now) > consoleTimeout && r.clockProblem(ctx, now) == "" {
 			consider(past(known.Time)) // It was written by a wrong clock.
 		} else {
 			consider(known.Time)
 		}
 	}
 	if text, found := vc.Annotations[names.AnnotationLastActivity]; found {
-		if at, err := time.Parse(time.RFC3339, text); err == nil {
+		problem := ""
+		if at, err := time.Parse(time.RFC3339, text); err != nil {
+			problem = "is not a time in RFC 3339"
+		} else if at.Sub(now) > consoleTimeout {
+			problem = "is more than 3 minutes in the future"
+		} else {
 			consider(past(at.Truncate(time.Second)))
-		} else if known, _ := r.badActivity.Swap(vc.UID, text); known != text {
-			r.Events.Eventf(vc, nil, corev1.EventTypeWarning, "InvalidActivity", "Reconcile", "the annotation %s is not a time in RFC 3339 and is ignored", names.AnnotationLastActivity)
+		}
+		if problem != "" {
+			if known, _ := r.badActivity.Swap(vc.UID, text); known != text {
+				r.Events.Eventf(vc, nil, corev1.EventTypeWarning, "InvalidActivity", "Reconcile", "the annotation %s %s and is ignored", names.AnnotationLastActivity, problem)
+			}
 		}
 	}
 	return new(metav1.NewTime(last))

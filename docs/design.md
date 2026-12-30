@@ -1062,8 +1062,9 @@ leaves, and `maxAge` bounds it.
 ### Rules of the operator
 
 - `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
-  an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
-  value in the future counts as now, in steps of five minutes. `lastActivity` goes back only when the API server confirms
+  an annotation that is lost or overwritten takes no time away. A value that does not parse, or that is more than three
+  minutes in the future, is ignored with the Event `InvalidActivity`. One that is less far in the future counts as now, in
+  steps of five minutes. `lastActivity` goes back only when the API server confirms
   that it is in the future.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
   `MaxAge` or `Idle`. `Expiring` is true in the last 7 days before `MaxAge`, and for `Idle` from the start of the notice
@@ -1090,7 +1091,8 @@ leaves, and `maxAge` bounds it.
   holder returns, so it must not use this Lease. Until [C2] nobody writes the Lease, so with a configured console no
   cluster ends for idleness.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
-  the operator compares its clock with the one of the API server, which sets the creation time of an object in a dry run.
+  the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
+  creation time of an object in a dry run.
   When they differ by more than three minutes, or there is no answer, it does none of these. The condition `Expiring` and
   an Event say that a deletion or a notice period is held back, and why.
 - A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
