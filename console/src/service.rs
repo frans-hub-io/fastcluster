@@ -35,7 +35,7 @@ const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
 const MAX_EVENTS: usize = 100;
 const ATTEMPTS: u32 = 4;
-const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster";
+const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster. A pipeline or an agent sets FC_CONSOLE and FC_TOKEN instead of signing in";
 /// The annotation is written at most this often.
 const KEEP_EVERY: Duration = Duration::minutes(5);
 

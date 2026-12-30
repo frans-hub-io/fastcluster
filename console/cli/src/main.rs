@@ -17,8 +17,8 @@ const HELP: &str = "\
 Environment:
   FC_TOKEN       a token of a person or a robot, in place of `fastcluster login`
   FC_TOKEN_FILE  a file with that token
-  FC_CONSOLE     the console, when --console is missing. With FC_TOKEN or FC_TOKEN_FILE
-                 the token goes to no other console
+  FC_CONSOLE     the console, when --console is missing. Needed with FC_TOKEN and
+                 FC_TOKEN_FILE: the token goes to no other console
 
 Exit codes: 1 failed, 2 wrong usage, 3 sign in, 4 not allowed, 5 not found, 6 try again later";
 

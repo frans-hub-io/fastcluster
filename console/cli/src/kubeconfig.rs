@@ -4,11 +4,18 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use rustls::pki_types::pem::{PemObject, SectionKind};
 use serde_json::json;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::failure::{Failure, OTHER, Result, fail};
+use crate::origin::Origin;
 use crate::store;
+
+/// The same as in the kubeconfig of the console.
+const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster. A pipeline or an agent sets FC_CONSOLE and FC_TOKEN instead of signing in";
 
 const LISTS: [&str; 3] = ["clusters", "users", "contexts"];
 
@@ -26,68 +33,72 @@ fn problem(message: impl Into<String>) -> Failure {
     }
 }
 
-fn keys(v: &Value) -> Vec<&str> {
-    let keys = v.as_mapping().into_iter().flat_map(Mapping::keys);
-    keys.map(|k| k.as_str().unwrap_or_default()).collect()
+/// The address of the API server of a cluster: https, a host and a port.
+fn server(v: &Value) -> Option<String> {
+    let origin = Origin::parse(v.as_str()?).ok()?;
+    let text = origin.as_str();
+    text.starts_with("https://").then(|| text.to_string())
 }
 
-/// kubectl runs the command of an entry, so nothing but the expected one gets into a file.
-fn expected(file: &Value, origin: &str, cluster: &str) -> bool {
-    let entry = format!("fastcluster-{cluster}");
-    let one = LISTS.iter().all(|list| {
-        file[*list]
-            .as_sequence()
-            .is_some_and(|l| l.len() == 1 && l[0]["name"].as_str() == Some(&entry))
-    });
-    if !one {
-        return false;
+/// One or more certificates, and nothing else.
+fn authority(v: &Value) -> Option<String> {
+    let text = v.as_str()?;
+    let pem = STANDARD.decode(text).ok()?;
+    let mut count = 0;
+    for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&pem) {
+        if !matches!(section, Ok((SectionKind::Certificate, _))) {
+            return None;
+        }
+        count += 1;
     }
-    let mut exec = file["users"][0]["user"]["exec"].clone();
-    if let Some(exec) = exec.as_mapping_mut() {
-        exec.remove("installHint");
-    }
-    let wanted = json!({
-        "apiVersion": crate::EXEC_API,
-        "command": "fastcluster",
-        "args": ["credential", "--console", origin, cluster],
-        "interactiveMode": "Never",
-        "provideClusterInfo": false,
-    });
-    let server = &file["clusters"][0]["cluster"];
-    serde_yaml_ng::to_value(wanted).is_ok_and(|w| w == exec)
-        && keys(&file["users"][0]["user"]) == ["exec"]
-        && keys(server) == ["server", "certificate-authority-data"]
-        && server["server"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("https://"))
-        && file["contexts"][0]["context"]["cluster"].as_str() == Some(&entry)
-        && file["contexts"][0]["context"]["user"].as_str() == Some(&entry)
+    (count > 0).then(|| text.to_string())
 }
 
 impl Kubeconfig {
-    pub fn check(text: &str, origin: &str, cluster: &str) -> Result<Self> {
-        let file: Value = serde_yaml_ng::from_str(text)
+    /// Takes the address and the certificate authority from the kubeconfig of the console and writes everything else
+    /// itself. kubectl runs the command of a kubeconfig and may read YAML in another way than this program, so no text
+    /// of the console gets into a file.
+    pub fn new(given: &str, origin: &str, cluster: &str) -> Result<Self> {
+        let given: Value = serde_yaml_ng::from_str(given)
             .map_err(|_| problem("the console gave a kubeconfig that is not YAML"))?;
-        if !expected(&file, origin, cluster) {
-            let args = &file["users"][0]["user"]["exec"]["args"];
-            if let Some(other) = args[2].as_str().filter(|o| *o != origin) {
-                return fail(
-                    OTHER,
-                    format!(
-                        "the console calls itself {}. Use that address with --console",
-                        crate::failure::clean(other)
-                    ),
-                );
-            }
+        let from = &given["clusters"][0]["cluster"];
+        let (Some(server), Some(authority)) = (
+            server(&from["server"]),
+            authority(&from["certificate-authority-data"]),
+        ) else {
             return fail(
                 OTHER,
-                "the console gave a kubeconfig that this version of fastcluster does not know, and it is not written",
+                "the console gave a kubeconfig without a valid https address and certificate authority, and nothing is written",
             );
-        }
+        };
+        let entry = format!("fastcluster-{cluster}");
+        let file = json!({
+            "apiVersion": "v1",
+            "kind": "Config",
+            "clusters": [{
+                "name": entry,
+                "cluster": {"server": server, "certificate-authority-data": authority},
+            }],
+            "users": [{
+                "name": entry,
+                "user": {"exec": {
+                    "apiVersion": crate::EXEC_API,
+                    "command": "fastcluster",
+                    "args": ["credential", "--console", origin, cluster],
+                    "interactiveMode": "Never",
+                    "provideClusterInfo": false,
+                    "installHint": INSTALL_HINT,
+                }},
+            }],
+            "contexts": [{"name": entry, "context": {"cluster": entry, "user": entry}}],
+            "current-context": entry,
+        });
+        let unwritten = |_| problem("the kubeconfig cannot be written");
+        let file = serde_yaml_ng::to_value(file).map_err(unwritten)?;
         Ok(Self {
-            text: text.into(),
+            text: serde_yaml_ng::to_string(&file).map_err(unwritten)?,
             file,
-            context: format!("fastcluster-{cluster}"),
+            context: entry,
         })
     }
 
@@ -193,47 +204,63 @@ mod tests {
 
     const ORIGIN: &str = "https://console.example.com";
 
-    fn given(name: &str, args: &str, more: &str) -> String {
+    const AUTHORITY: &str = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJjekNDQVJtZ0F3SUJBZ0lVSFJCTk5zeFMrV3NpT3FtR3Z4SHZnV0ErUytVd0NnWUlLb1pJemowRUF3SXcKRHpFTk1Bc0dBMVVFQXd3RVpHVnRiekFlRncweU5qRXlNekF5TXpFeE1qRmFGdzB6TmpFeU1qY3lNekV4TWpGYQpNQTh4RFRBTEJnTlZCQU1NQkdSbGJXOHdXVEFUQmdjcWhrak9QUUlCQmdncWhrak9QUU1CQndOQ0FBUWxuQ25MCmlFZFFvbVhReHg0VVJxWlVQWlR6clNsQjh1bVU2UzJmSWR3aHpvek5YZEY2b0NPWFJuV3AxNFBhYklRWU5Db2EKUnRzVUZhdUVnSEFkY2lHQ28xTXdVVEFkQmdOVkhRNEVGZ1FVc0h1VkZiZHFiYjNhTnhQdFp1L2lpZ3RFTmVJdwpId1lEVlIwakJCZ3dGb0FVc0h1VkZiZHFiYjNhTnhQdFp1L2lpZ3RFTmVJd0R3WURWUjBUQVFIL0JBVXdBd0VCCi96QUtCZ2dxaGtqT1BRUURBZ05JQURCRkFpRUFxT0NWWE1lRFFPTHZvWU9uWTJMb0J1bVoxUWI2QjIzZlhGaGEKZ3pzUGc1Z0NJQjF2RWNEbWpIVWg4YWtFZHQ3eHJwV2JCUUxoYnRNelovazRSUS9Lai82MAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==";
+
+    fn given(server: &str, authority: &str) -> String {
         format!(
-            "apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-{name}\n  cluster:\n    server: https://203.0.113.10:6443\n    certificate-authority-data: QQ==\nusers:\n- name: fastcluster-{name}\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: fastcluster\n      args: {args}\n      interactiveMode: Never\n      provideClusterInfo: false\n      installHint: install it\n{more}contexts:\n- name: fastcluster-{name}\n  context:\n    cluster: fastcluster-{name}\n    user: fastcluster-{name}\ncurrent-context: fastcluster-{name}\n"
+            "clusters:\n- name: x\n  cluster:\n    server: {server}\n    certificate-authority-data: {authority}\n"
         )
     }
 
-    fn args(origin: &str, name: &str) -> String {
-        format!("[credential, --console, '{origin}', {name}]")
-    }
-
     fn good(name: &str) -> Kubeconfig {
-        Kubeconfig::check(&given(name, &args(ORIGIN, name), ""), ORIGIN, name).unwrap()
+        let given = given("https://203.0.113.10:6443", AUTHORITY);
+        Kubeconfig::new(&given, ORIGIN, name).unwrap()
     }
 
     #[test]
-    fn only_the_expected_command_gets_into_a_file() {
-        good("demo");
-        for text in [
-            given("demo", &args(ORIGIN, "other"), ""),
-            given(
-                "demo",
-                &args(ORIGIN, "demo"),
-                "      env: [{name: PATH, value: /tmp}]\n",
-            ),
-            given("demo", &args(ORIGIN, "demo"), "    token: abc\n"),
-            given("demo", &args(ORIGIN, "demo"), "").replace("command: fastcluster", "command: sh"),
-            given("demo", &args(ORIGIN, "demo"), "").replace("https://203", "http://203"),
-            given("demo", &args(ORIGIN, "demo"), "").replace("Never", "Always"),
-            given("other", &args(ORIGIN, "demo"), ""),
-            "[".into(),
-            "a: b".into(),
+    fn nothing_but_the_address_and_the_authority_comes_from_the_console() {
+        let good = good("demo");
+        let exec = &good.file["users"][0]["user"]["exec"];
+        assert_eq!(exec["command"], "fastcluster");
+        let args = ["credential", "--console", ORIGIN, "demo"];
+        assert_eq!(exec["args"], serde_yaml_ng::to_value(args).unwrap());
+        assert_eq!(exec["env"], Value::Null);
+        let text = given("https://203.0.113.10:6443", AUTHORITY);
+        let evil = "[{name: fastcluster-demo, user: {exec: {command: sh}}}]";
+        for more in [
+            format!("users: {evil}\n"),
+            format!("!x users: {evil}\n"),
+            format!("<<: {{users: {evil}}}\n"),
+            "current-context: other\nextensions: [1]\n".into(),
         ] {
-            assert!(Kubeconfig::check(&text, ORIGIN, "demo").is_err(), "{text}");
+            let other = Kubeconfig::new(&format!("{text}{more}"), ORIGIN, "demo").unwrap();
+            assert_eq!(other.text, good.text, "{more}");
         }
-        let text = given("demo", &args("https://other.example.com", "demo"), "");
-        let e = Kubeconfig::check(&text, ORIGIN, "demo").unwrap_err();
-        assert!(
-            e.message.contains("https://other.example.com"),
-            "{}",
-            e.message
-        );
+    }
+
+    #[test]
+    fn an_address_or_an_authority_of_another_form_is_refused() {
+        let pem = |label: &str| {
+            let text = String::from_utf8(STANDARD.decode(AUTHORITY).unwrap()).unwrap();
+            STANDARD.encode(text.replace("CERTIFICATE", label))
+        };
+        for (server, authority) in [
+            ("http://127.0.0.1:6443", AUTHORITY),
+            ("https://203.0.113.10/path", AUTHORITY),
+            ("https://user@203.0.113.10", AUTHORITY),
+            ("\"https://203.0.113.10\\n\\e[2J\"", AUTHORITY),
+            ("[https://203.0.113.10]", AUTHORITY),
+            ("https://203.0.113.10", "QQ=="),
+            ("https://203.0.113.10", "''"),
+            ("https://203.0.113.10", "not base64"),
+            ("https://203.0.113.10", &pem("PRIVATE KEY")),
+        ] {
+            let text = given(server, authority);
+            assert!(Kubeconfig::new(&text, ORIGIN, "demo").is_err(), "{text}");
+        }
+        for text in ["[", "a: b", ""] {
+            assert!(Kubeconfig::new(text, ORIGIN, "demo").is_err(), "{text}");
+        }
     }
 
     #[test]
