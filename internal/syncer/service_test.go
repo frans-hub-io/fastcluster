@@ -160,6 +160,26 @@ func TestServiceVariants(t *testing.T) {
 	})
 }
 
+func TestServiceThatTheHostRefuses(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
+	v := w.confirmed("web")
+	v.Spec.Ports = nil
+	for i := range int32(1001) {
+		v.Spec.Ports = append(v.Spec.Ports, corev1.ServicePort{Name: fmt.Sprintf("p%d", i), Port: 1000 + i})
+	}
+	w.must(w.virtual.Update(t.Context(), v))
+	w.eventually("the refusal is reported", func() bool { return w.hasEvent(reasonRejected, "refused by a host policy") })
+	if ports := w.hostService("web").Spec.Ports; len(ports) != 1 {
+		t.Errorf("%d ports on the host", len(ports))
+	}
+	v = w.virtualService("web")
+	v.Spec.Ports = v.Spec.Ports[:1000]
+	w.must(w.virtual.Update(t.Context(), v))
+	w.eventually("the ports follow", func() bool { return len(w.hostService("web").Spec.Ports) == 1000 })
+}
+
 func TestParallelServices(t *testing.T) {
 	w := newWorld(t)
 	w.serve()

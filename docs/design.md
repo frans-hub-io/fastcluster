@@ -304,6 +304,7 @@ critical path for every request).
 | No selector | The host Service has the prefix from section 4 and a selector that matches no Pod. Virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
 | A selector that is added later | The host computes the endpoints from then on, and the copies are removed. The name keeps its prefix, so the Service cannot be a backend of a route; that needs a new Service |
 | A selector that is removed later | The host Service matches no Pod any more. The name has no prefix, so no EndpointSlice is copied. An Event `ServiceSelectorRemoved` tells the developer to create the Service again |
+| More than 1000 ports | Refused. A stored Service keeps the ports and the selector that it has on the host, and an Event explains it |
 | `NodePort`, `LoadBalancer` | Host Service stays `ClusterIP`; an Event explains it. Host quota sets both counts to 0 |
 | `externalIPs`, `externalName` on the host | Never copied |
 | `default/kubernetes` | Its virtual ClusterIP is the first address of the CIDR, which on the host is the host API. DNS returns the virtual API Service IP instead, and NetworkPolicy closes the host address |
@@ -464,16 +465,19 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
   and after the change. So the syncer cannot touch the slices that the host computes, and a Service of the host with
   endpoints from a syncer can be told from its name alone.
 - No object carries the component label, which marks the objects of the operator.
-- NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, no finalizers, no owners and
-  at most 16 field managers.
+- A Service has a selector, at most 1000 ports and at most 64 labels, so its endpoints come from the host and fit
+  into EndpointSlices. The translator writes a selector for every Service (section 7).
+- NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, all with our prefix. The syncer
+  adds no finalizer, no owner and no more than four field managers. What a controller of the host has added stays, and
+  the syncer can still change the object.
 
 **Sizes.** The operator serves all clusters from one process, so it never holds more than a few objects that a syncer wrote.
 Its cache has only the metadata of NetworkPolicies, reduced to the labels and the mark of a translated one, and of Services
 and claims only its own. It reads whole NetworkPolicies one at a time, only when the resource version or the allowance has
-changed, and routes ten at a time. The spec of a translated NetworkPolicy or route has at most 64 KiB as JSON. A larger
-route is refused; a larger policy becomes one without rules that closes all Pods of its virtual namespace, because its
-own selector may be what is large. Both are reported by an Event and a warning. The host policies bound the same objects
-by the number and the length of their parts, without the translator.
+changed, lists their metadata 50 at a time, and reads routes ten at a time. The spec of a translated NetworkPolicy or
+route has at most 64 KiB as JSON. A larger route is refused; a larger policy becomes one without rules that closes all
+Pods of its virtual namespace, because its own selector may be what is large. Both are reported by an Event and a
+warning. The host policies bound the same objects by the number and the length of their parts, without the translator.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -588,7 +592,7 @@ Found during design, and visible to developers:
 | Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
-| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix | P7 |
+| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector | P7 |
 | Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB | P7 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
 

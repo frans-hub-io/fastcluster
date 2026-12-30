@@ -183,7 +183,7 @@ spec:
       expression: "variables.ingress.map(r, r.?from.orValue([])) + variables.egress.map(r, r.?to.orValue([])) + [[variables.selected]]"
     - name: size
       expression: >-
-        (variables.ingress + variables.egress).map(r, 10 + 10 * r.?ports.orValue([]).size()).sum() + variables.peers.map(l, l.map(p, 18 + p.?ipBlock.?cidr.orValue('').size() + p.?ipBlock.?except.orValue([]).map(e, 3 + e.size()).sum() + [p.?podSelector.orValue({}), p.?namespaceSelector.orValue({})].map(s, s.?matchLabels.orValue({}).map(k, 6 + k.size() + s.matchLabels[k].size()).sum() + s.?matchExpressions.orValue([]).map(e, 20 + e.key.size() + e.?values.orValue([]).map(v, 3 + v.size()).sum()).sum()).sum()).sum()).sum()
+        (variables.ingress + variables.egress).map(r, 10 + r.?ports.orValue([]).map(q, 19 + (has(q.port) ? 8 + string(q.port).size() : 0) + (has(q.endPort) ? 11 + string(q.endPort).size() : 0)).sum()).sum() + variables.peers.map(l, l.map(p, 18 + p.?ipBlock.?cidr.orValue('').size() + p.?ipBlock.?except.orValue([]).map(e, 3 + e.size()).sum() + [p.?podSelector.orValue({}), p.?namespaceSelector.orValue({})].map(s, s.?matchLabels.orValue({}).map(k, 6 + k.size() + s.matchLabels[k].size()).sum() + s.?matchExpressions.orValue([]).map(e, 20 + e.key.size() + e.?values.orValue([]).map(v, 3 + v.size()).sum()).sum()).sum()).sum()).sum()
   validations:
     - expression: >-
         (request.operation == 'CREATE' || oldObject.metadata.?annotations[?'fastcluster.franshub.io/virtual-uid'].orValue('') != '') && (request.operation == 'DELETE' || object.metadata.?annotations[?'fastcluster.franshub.io/virtual-uid'].orValue('') != '')
@@ -264,7 +264,7 @@ spec:
       expression: "variables.route ? object.spec.?rules.orValue([]) : []"
     - name: size
       expression: >-
-        variables.rules.map(r, 20 * r.?backendRefs.orValue([]).size() + r.?matches.orValue([]).map(m, 10 + m.?path.?value.orValue('').size() + (m.?headers.orValue([]) + m.?queryParams.orValue([])).map(h, 20 + h.name.size() + h.value.size()).sum()).sum() + r.?filters.orValue([]).map(f, 10 + [f.?requestHeaderModifier.orValue({}), f.?responseHeaderModifier.orValue({})].map(h, (h.?set.orValue([]) + h.?add.orValue([])).map(v, 20 + v.name.size() + v.value.size()).sum() + h.?remove.orValue([]).map(n, 3 + n.size()).sum()).sum()).sum()).sum()
+        variables.rules.map(r, r.?backendRefs.orValue([]).map(b, 48 + b.name.size() + b.?namespace.orValue('').size()).sum() + r.?matches.orValue([]).map(m, 10 + m.?path.?value.orValue('').size() + (m.?headers.orValue([]) + m.?queryParams.orValue([])).map(h, 20 + h.name.size() + h.value.size()).sum()).sum() + r.?filters.orValue([]).map(f, 10 + [f.?requestHeaderModifier.orValue({}), f.?responseHeaderModifier.orValue({})].map(h, (h.?set.orValue([]) + h.?add.orValue([])).map(v, 20 + v.name.size() + v.value.size()).sum() + h.?remove.orValue([]).map(n, 3 + n.size()).sum()).sum()).sum()).sum()
   validations:
     - expression: variables.route
       message: HTTPRoute is the only kind of the Gateway API here
@@ -345,6 +345,8 @@ spec:
       expression: "request.resource.resource != 'endpointslices' ? [] : request.operation == 'CREATE' ? [object] : request.operation == 'DELETE' ? [oldObject] : [object, oldObject]"
     - name: read
       expression: request.resource.resource in ['networkpolicies', 'httproutes']
+    - name: old
+      expression: "request.operation == 'UPDATE' ? oldObject.metadata : {}"
   validations:
     - expression: >-
         variables.slices.all(s, s.metadata.?labels[?'endpointslice.kubernetes.io/managed-by'].orValue('') == 'syncer.fastcluster.franshub.io' && s.metadata.?labels[?'kubernetes.io/service-name'].orValue('').startsWith('unselected-'))
@@ -353,11 +355,23 @@ spec:
         request.operation == 'DELETE' || !('fastcluster.franshub.io/component' in object.metadata.?labels.orValue({}))
       message: only the operator marks objects as a component
     - expression: >-
+        request.resource.resource != 'services' || object.spec.?selector.orValue({}).size() > 0
+      message: a Service of the syncer has a selector
+    - expression: >-
+        request.resource.resource != 'services' || (object.spec.?ports.orValue([]).size() <= 1000 && object.metadata.?labels.orValue({}).size() <= 64)
+      message: a Service has at most 1000 ports and 64 labels
+    - expression: >-
         !variables.read || (object.metadata.?labels.orValue({}).size() <= 8 && object.metadata.?annotations.orValue({}).size() <= 8 && object.metadata.?annotations.orValue({}).all(k, object.metadata.annotations[k].size() <= 253))
       message: the metadata of the object is too large
     - expression: >-
-        !variables.read || (object.metadata.?finalizers.orValue([]).size() == 0 && object.metadata.?ownerReferences.orValue([]).size() == 0 && object.metadata.?managedFields.orValue([]).size() <= 16)
-      message: the object has finalizers, owners or too many field managers
+        !variables.read || (object.metadata.?labels.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/')) && object.metadata.?annotations.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/')))
+      message: the object has no other labels and annotations than those of FastCluster
+    - expression: >-
+        !variables.read || (object.metadata.?finalizers.orValue([]).all(f, f in variables.old.?finalizers.orValue([])) && object.metadata.?ownerReferences.orValue([]).all(o, o in variables.old.?ownerReferences.orValue([])))
+      message: the syncer adds no finalizers and owners
+    - expression: >-
+        !variables.read || object.metadata.?managedFields.orValue([]).size() <= 4 || object.metadata.managedFields.size() <= variables.old.?managedFields.orValue([]).size()
+      message: the object has too many field managers
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

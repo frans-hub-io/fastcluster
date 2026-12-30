@@ -157,7 +157,10 @@ func (r *ServiceReconciler) follow(ctx context.Context, virtual, host *corev1.Se
 	if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
 		return result, nil
 	}
-	return result, r.Host.Patch(ctx, updated, client.MergeFrom(host))
+	if err := r.Host.Patch(ctx, updated, client.MergeFrom(host)); err != nil {
+		return refusedObject(ctx, r.Events, virtual, err)
+	}
+	return result, nil
 }
 
 func pending(host *corev1.Service) bool {

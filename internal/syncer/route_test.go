@@ -501,6 +501,14 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		"timeouts": {func(s *gatewayv1.HTTPRouteSpec) {
 			s.Rules[0].Timeouts = &gatewayv1.HTTPRouteTimeouts{Request: new(gatewayv1.Duration("10s"))}
 		}, ""},
+		"many backends with long names": {func(s *gatewayv1.HTTPRouteSpec) {
+			largest(s)
+			for i := range s.Rules {
+				for j := range s.Rules[i].BackendRefs {
+					s.Rules[i].BackendRefs[j].Name = gatewayv1.ObjectName(strings.Repeat("a", 253))
+				}
+			}
+		}, size},
 		"many large header fields": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{Set: headers}}), size},
 	}
 	w.eventually("the policy is active", func() bool {
