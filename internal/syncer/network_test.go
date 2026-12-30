@@ -387,7 +387,7 @@ func TestHostStopsAnOldAllowance(t *testing.T) {
 		return err != nil && strings.Contains(err.Error(), "spec.egress of the cluster")
 	}
 	w.eventually("the host refuses it as it is", func() bool { return refused(func(*networkingv1.NetworkPolicy) {}) })
-	if !refused(func(p *networkingv1.NetworkPolicy) { p.Annotations["example.com/note"] = "x" }) {
+	if !refused(func(p *networkingv1.NetworkPolicy) { p.Annotations[names.Prefix+"note"] = "x" }) {
 		t.Error("a change of something else keeps the old rules")
 	}
 	if refused(func(p *networkingv1.NetworkPolicy) { p.Spec = narrow.Spec }) || refused(func(p *networkingv1.NetworkPolicy) { p.Spec.Egress = nil }) {

@@ -339,7 +339,8 @@ func TestRoutesThatCannotBeWatched(t *testing.T) {
 	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
 
 	broken.Store(false)
-	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
+	// client-go waits up to 30 seconds between two attempts, and a random part of the same size on top.
+	w.within(90*time.Second, "the route is on the host", func() bool { return w.hostRoute("web") != nil })
 	if got := record(); got != "" {
 		t.Errorf("the record still says %q", got)
 	}

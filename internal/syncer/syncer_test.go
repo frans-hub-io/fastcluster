@@ -431,7 +431,12 @@ func (w *world) hostWrites(prefix string) []string {
 
 func (w *world) eventually(what string, check func() bool) {
 	w.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	w.within(20*time.Second, what, check)
+}
+
+func (w *world) within(limit time.Duration, what string, check func() bool) {
+	w.Helper()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if w.budget.Load() == 0 {
 			// The process has died and the host starts it again.
