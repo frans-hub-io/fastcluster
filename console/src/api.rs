@@ -45,10 +45,6 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
             oidc: s.platform.oidc().is_some(),
             mcp: true,
             keep: SHOW_KEEP,
-            kubeconfig: KubeconfigFeatures {
-                temporary: true,
-                signin: false,
-            },
         },
         kubernetes_versions: crate::crd::KUBERNETES_VERSIONS
             .iter()
@@ -232,28 +228,45 @@ pub async fn cluster_events(
     service::events(&s, &caller, &name).await.map(ApiJson)
 }
 
-#[utoipa::path(post, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
-    description = "The kubeconfig of your own cluster, or of one that your team or one of its robots owns. Needs clusters:connect. The answer is not cacheable.",
+#[utoipa::path(get, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
+    description = "The kubeconfig of your own cluster, or of one that your team or one of its robots owns. It holds no secret: it has the address and the certificate authority of the cluster, and kubectl runs `fastcluster credential` to connect. Needs clusters:connect.",
     params(("name" = String, Path)),
-    request_body = KubeconfigRequest,
     responses(
         (status = 200, body = Kubeconfig),
-        (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, description = "kubeconfig_not_ready", body = ErrorBody),
-        (status = 501, description = "kubeconfig_kind_unavailable", body = ErrorBody),
         (status = 503, body = ErrorBody),
     ))]
 pub async fn kubeconfig(
     State(s): State<AppState>,
     caller: Caller,
     Path(name): Path<String>,
-    b: Body<KubeconfigRequest>,
+) -> ApiResult<ApiJson<Kubeconfig>> {
+    service::kubeconfig(&s, &caller, &name).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/clusters/{name}/credential", tag = "clusters",
+    description = "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
+    params(("name" = String, Path)),
+    responses(
+        (status = 200, body = Credential),
+        (status = 400, description = "owner_name_not_supported", body = ErrorBody),
+        (status = 401, description = "unauthorized, sign_in_again", body = ErrorBody),
+        (status = 403, description = "forbidden, no_owner", body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, description = "conflict: the cluster is being deleted", body = ErrorBody),
+        (status = 429, body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn issue_credential(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
 ) -> ApiResult<Response> {
-    let k = service::kubeconfig(s, caller, name, body(b)).await?;
-    Ok(no_store(StatusCode::OK, k))
+    let c = service::credential(s, caller, name).await?;
+    Ok(no_store(StatusCode::OK, c))
 }
 
 #[utoipa::path(get, path = "/api/v1/tokens", tag = "tokens",
@@ -377,7 +390,7 @@ pub async fn create_robot_token(
 }
 
 #[utoipa::path(get, path = "/api/v1/people", tag = "people",
-    description = "Everybody who has a live browser session, an active token or a cluster. Needs tokens:admin and clusters:admin.",
+    description = "Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin.",
     responses((status = 200, body = PersonList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn list_people(
     State(s): State<AppState>,
@@ -387,7 +400,7 @@ pub async fn list_people(
 }
 
 #[utoipa::path(delete, path = "/api/v1/people/{name}/access", tag = "people",
-    description = "Ends the browser sessions of a person and revokes their active tokens. Whether they can sign in again is up to the identity provider. Their clusters stay. Needs tokens:admin.",
+    description = "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Their clusters and the tokens of robots stay. Needs tokens:admin.",
     params(("name" = String, Path)),
     responses((status = 200, body = EndedAccess), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn end_access(
@@ -396,6 +409,19 @@ pub async fn end_access(
     Path(name): Path<String>,
 ) -> ApiResult<ApiJson<EndedAccess>> {
     people::end_access(s, caller, name).await.map(ApiJson)
+}
+
+#[utoipa::path(delete, path = "/api/v1/people/{name}/account", tag = "people",
+    description = "Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
+    params(("name" = String, Path)),
+    responses((status = 204, description = "Released"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "clusters_owned", body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn release_name(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    people::release(s, caller, name).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/api/v1/usage", tag = "usage",
@@ -457,7 +483,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/clusters/{name}/keep", post(keep_cluster))
         .route("/api/v1/clusters/{name}/owner", put(change_owner))
         .route("/api/v1/clusters/{name}/events", get(cluster_events))
-        .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
+        .route("/api/v1/clusters/{name}/kubeconfig", get(kubeconfig))
+        .route("/api/v1/clusters/{name}/credential", post(issue_credential))
         .route(
             "/api/v1/tokens",
             get(list_tokens).post(create_token).delete(revoke_tokens),
@@ -471,6 +498,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/people", get(list_people))
         .route("/api/v1/people/{name}/access", delete(end_access))
+        .route("/api/v1/people/{name}/account", delete(release_name))
         .route("/api/v1/usage", get(usage_report))
         .route("/api/v1/teams", get(list_teams))
         .route("/api/v1/audit", get(audit_log))

@@ -268,6 +268,7 @@ pub async fn issue(
             permissions,
             robot_id: None,
             robot: None,
+            person_id: caller.person_id,
         },
         Holder::Robot(robot) => Grant {
             token_id: id,
@@ -277,6 +278,7 @@ pub async fn issue(
             permissions,
             robot_id: Some(robot.id),
             robot: Some(robot.name.clone()),
+            person_id: None,
         },
     };
     s.db.insert_grant(&grant).await.map_err(|e| {
@@ -284,6 +286,7 @@ pub async fn issue(
             .as_database_error()
             .is_some_and(|d| d.is_foreign_key_violation());
         match gone {
+            true if grant.robot_id.is_none() => ApiError::unauthorized(),
             true => not_found("robot"),
             false => store_error(e),
         }

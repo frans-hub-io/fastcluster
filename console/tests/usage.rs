@@ -179,7 +179,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     assert_eq!(app.create_in(&ann, &a, &app.pay).await.status, 201);
     assert_eq!(app.create(&ann, &own).await.status, 201);
     assert_eq!(app.create_in(&sam, &c, &app.ship).await.status, 201);
-    app.operator(&a, None, None).await;
+    app.operator(&a).await;
 
     let r = app.kubeconfig(&lead, &a).await;
     assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
@@ -380,15 +380,11 @@ async fn a_cluster_of_a_team_or_a_robot_counts_against_the_team_only() {
     for name in [&shared, &robot] {
         for path in ["", "/kubeconfig"] {
             let url = format!("/api/v1/clusters/{name}{path}");
-            let r = if path.is_empty() {
-                app.get(&url, &namesake).await
-            } else {
-                app.post(&url, &namesake, json!({"kind": "temporary"}))
-                    .await
-            };
+            let r = app.get(&url, &namesake).await;
             assert_eq!(r.status, 404, "a person named like the owner: {}", r.text);
         }
     }
+    let ann = app.idp.jwt(&app.pay, &["dev", "pay"]);
     let team = app
         .get(&format!("/api/v1/usage?scope=team:{}", app.pay), &lead)
         .await;

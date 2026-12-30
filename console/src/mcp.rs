@@ -157,7 +157,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_kubeconfig",
-        description: "A temporary kubeconfig of your own cluster or one of your team, for kubectl. It is a secret: do not print or store it elsewhere.",
+        description: "The kubeconfig of your own cluster or one of your team. It holds no secret: kubectl runs the program fastcluster, which gets a credential for ten minutes with the sign-in of the person or the token in FC_TOKEN.",
         schema: schema::<NameArgs>,
         read_only: true,
         destructive: false,
@@ -310,13 +310,8 @@ impl McpServer {
                 Ok(json!({"deleting": true, "volumes": volumes}))
             }
             "get_kubeconfig" => {
-                let x: NameArgs = self
-                    .mutation_args(&caller, "kubeconfig.download", a)
-                    .await?;
-                let request = model::KubeconfigRequest {
-                    kind: model::KubeconfigKind::Temporary,
-                };
-                value(service::kubeconfig(s, caller, x.name, Ok(request)).await?)
+                let x: NameArgs = args(a)?;
+                value(service::kubeconfig(&s, &caller, &x.name).await?)
             }
             _ => Err(error(ErrorCode::BadRequest, "unknown tool")),
         }

@@ -5,18 +5,10 @@ use kube::CustomResource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-pub const LABEL_CLUSTER_UID: &str = "fastcluster.franshub.io/cluster-uid";
 pub const ANNOTATION_PROFILE: &str = "fastcluster.franshub.io/profile";
-pub const KUBECONFIG_SECRET: &str = "kubeconfig";
 /// The time at which somebody last said that the cluster is in use. Only writers of the host object can set it.
 pub const ANNOTATION_LAST_ACTIVITY: &str = "fastcluster.franshub.io/last-activity";
-/// The name in every certificate that the operator puts into the kubeconfig Secret, whoever owns the cluster.
-pub const KUBECONFIG_USER: &str = "fastcluster:kubeconfig";
 pub const KUBERNETES_VERSIONS: &[&str] = &["1.37"];
-
-pub fn system_namespace(cluster: &str) -> String {
-    format!("vc-{cluster}-system")
-}
 
 #[derive(CustomResource, Clone, Debug, Serialize, Deserialize)]
 #[kube(
@@ -131,6 +123,9 @@ pub struct VirtualClusterStatus {
     pub phase: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// PEM in base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_authority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<BTreeMap<String, Quantity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

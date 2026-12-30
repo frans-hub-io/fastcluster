@@ -22,7 +22,7 @@ const SCHEMA: &[&str] = &[
 
 macro_rules! grants {
     ($rest:literal) => {
-        concat!("select g.token_id, g.name, g.owner, g.groups, g.permissions, r.team as robot_team, r.name as robot_name, g.robot_id from console_token_grants g left join console_robots r on r.id = g.robot_id where ", $rest)
+        concat!("select g.token_id, g.name, g.owner, g.groups, g.permissions, r.team as robot_team, r.name as robot_name, g.robot_id, g.person_id from console_token_grants g left join console_robots r on r.id = g.robot_id where ", $rest)
     };
 }
 
@@ -73,6 +73,8 @@ pub struct Grant {
     pub permissions: Vec<String>,
     pub robot_id: Option<Uuid>,
     pub robot: Option<RobotName>,
+    /// The account of the owner; `None` for a robot.
+    pub person_id: Option<Uuid>,
 }
 
 fn grant(r: &sqlx::postgres::PgRow) -> sqlx::Result<Grant> {
@@ -86,6 +88,7 @@ fn grant(r: &sqlx::postgres::PgRow) -> sqlx::Result<Grant> {
         permissions: r.try_get("permissions")?,
         robot_id: r.try_get("robot_id")?,
         robot: team.zip(name).map(|(team, name)| RobotName { team, name }),
+        person_id: r.try_get("person_id")?,
     })
 }
 
@@ -109,7 +112,7 @@ impl Db {
             .bind(SCHEMA_LOCK)
             .execute(&mut *tx)
             .await?;
-        for statement in SCHEMA {
+        for statement in SCHEMA.iter().chain(crate::identity::SCHEMA) {
             sqlx::query(*statement).execute(&mut *tx).await?;
         }
         tx.commit().await?;
@@ -145,13 +148,14 @@ impl Db {
     }
 
     pub async fn insert_grant(&self, g: &Grant) -> sqlx::Result<()> {
-        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id) values ($1, $2, $3, $4, $5, $6)")
+        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id, person_id) values ($1, $2, $3, $4, $5, $6, $7)")
             .bind(g.token_id)
             .bind(&g.name)
             .bind(&g.owner)
             .bind(&g.groups)
             .bind(&g.permissions)
             .bind(g.robot_id)
+            .bind(g.person_id)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -159,6 +163,18 @@ impl Db {
 
     pub async fn grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
         sqlx::query(grants!("g.token_id = $1"))
+            .bind(token_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(grant)
+            .transpose()
+    }
+
+    /// The grant of a token that works at this moment. The platform remembers a token for some seconds, so another replica
+    /// may have revoked it.
+    pub async fn live_grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
+        sqlx::query(grants!("g.token_id = $1 and exists (select 1 from platform_api_tokens t where t.id = g.token_id and not t.revoked and t.revoked_at is null and t.expires_at > now())"))
             .bind(token_id)
             .fetch_optional(&self.pool)
             .await?
@@ -238,26 +254,6 @@ impl Db {
         )
         .fetch_all(&self.pool)
         .await
-    }
-
-    pub async fn end_sessions(&self, person: &str) -> sqlx::Result<u64> {
-        Ok(sqlx::query("delete from platform_sessions where name = $1")
-            .bind(person)
-            .execute(&self.pool)
-            .await?
-            .rows_affected())
-    }
-
-    /// Runs at every request of a signed-in person, because any replica may have stored a token since the last one.
-    pub async fn narrow_owner_groups(&self, owner: &str, groups: &[String]) -> sqlx::Result<()> {
-        sqlx::query(
-            "update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where owner = $1 and robot_id is null and not groups <@ $2::text[]",
-        )
-        .bind(owner)
-        .bind(groups)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     /// Remembers when each cluster last had a Pod. A cluster that never had one counts from its creation.

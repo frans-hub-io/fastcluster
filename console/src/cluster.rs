@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use franshub_http::ApiError;
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::{Event, Node, Secret};
+use k8s_openapi::api::core::v1::{Event, Node};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::reflector::{self, ObjectRef, Store};
@@ -16,10 +16,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::dns_label;
-use crate::crd::{
-    ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, VirtualCluster, VirtualClusterSpec,
-    system_namespace,
-};
+use crate::crd::{ANNOTATION_LAST_ACTIVITY, VirtualCluster, VirtualClusterSpec};
 use crate::error::{ErrorCode, error, unavailable};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -273,6 +270,10 @@ impl Clusters {
         self.ready.load(Ordering::SeqCst)
     }
 
+    pub fn client(&self) -> kube::Client {
+        self.client.clone()
+    }
+
     fn api(&self) -> Api<VirtualCluster> {
         Api::all(self.client.clone())
     }
@@ -368,17 +369,6 @@ impl Clusters {
             ..DeleteParams::default()
         };
         call(self.api().delete(name, &params)).await.map(|_| ())
-    }
-
-    pub async fn kubeconfig_secret(&self, cluster: &str) -> Result<Option<Secret>, KubeError> {
-        if !dns_label(cluster) {
-            return Ok(None);
-        }
-        let api: Api<Secret> = Api::namespaced(self.client.clone(), &system_namespace(cluster));
-        match call(api.get_opt(KUBECONFIG_SECRET)).await {
-            Err(KubeError::Forbidden) => Ok(None),
-            other => other,
-        }
     }
 
     pub async fn events(&self, uid: &str) -> Result<Vec<Event>, KubeError> {

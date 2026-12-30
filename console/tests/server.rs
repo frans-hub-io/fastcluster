@@ -34,7 +34,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 25);
+    assert_eq!(seen, 27);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -51,18 +51,14 @@ async fn a_second_user_cannot_tell_a_foreign_cluster_from_a_missing_one() {
     let missing = unique("none");
     let r = app.create(&alice, &name).await;
     assert_eq!(r.status, 201, "{}", r.text);
-    app.operator(&name, None, None).await;
+    app.operator(&name).await;
     let routes: [(Method, &str, Option<Value>); 6] = [
         (Method::GET, "", None),
         (Method::DELETE, "", None),
         (Method::POST, "/keep", None),
         (Method::GET, "/events", None),
-        (
-            Method::POST,
-            "/kubeconfig",
-            Some(json!({"kind": "temporary"})),
-        ),
-        (Method::POST, "/kubeconfig", Some(json!({"kind": "signin"}))),
+        (Method::GET, "/kubeconfig", None),
+        (Method::POST, "/credential", None),
     ];
     for (method, suffix, body) in routes {
         let foreign = app
@@ -111,11 +107,7 @@ async fn a_second_user_cannot_tell_a_foreign_cluster_from_a_missing_one() {
     );
     let denied = app.audit_events("cluster.delete.denied").await;
     assert_eq!(denied.len(), 3, "{denied:?}");
-    assert!(
-        !app.audit_events("kubeconfig.download.denied")
-            .await
-            .is_empty()
-    );
+    assert!(!app.audit_events("credential.issue.denied").await.is_empty());
 }
 
 #[tokio::test]
@@ -140,7 +132,7 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
     let created = app.audit_events("cluster.create").await;
     assert_eq!(created[0]["detail"]["createdBy"], admin_name);
     assert_eq!(created[0]["detail"]["owner"], owner);
-    app.operator(&name, None, None).await;
+    app.operator(&name).await;
     assert_eq!(
         app.get(&format!("/api/v1/clusters/{name}"), &admin)
             .await
@@ -254,7 +246,7 @@ async fn tokens_are_a_subset_of_their_owner_and_follow_it() {
     let session = app.idp.jwt(&erin, &["dev", "view"]);
     let name = unique("tok");
     assert_eq!(app.create(&session, &name).await.status, 201);
-    app.operator(&name, None, None).await;
+    app.operator(&name).await;
     let (plain, plain_id) = app
         .api_token(
             &session,
@@ -317,11 +309,12 @@ async fn tokens_are_a_subset_of_their_owner_and_follow_it() {
         "{}",
         r.text
     );
-    let downloads = app.audit_events("kubeconfig.download").await;
-    assert_eq!(downloads[0]["principal"], erin);
-    assert_eq!(downloads[0]["principal_kind"], "apiToken");
-    assert_eq!(downloads[0]["detail"]["auth"], "managedToken");
-    assert_eq!(downloads[0]["detail"]["channel"], "mcp");
+    assert_eq!(app.credential(&plain, &name).await.status, 403);
+    assert_eq!(app.credential(&full, &name).await.status, 200);
+    let issued = app.audit_events("credential.issue").await;
+    assert_eq!(issued[0]["principal"], erin);
+    assert_eq!(issued[0]["principal_kind"], "apiToken");
+    assert_eq!(issued[0]["detail"]["auth"], "managedToken");
 
     let mallory = app.idp.jwt(&unique("mallory"), &["dev"]);
     let r = app
@@ -403,45 +396,6 @@ async fn twenty_parallel_creates_on_two_replicas_stay_within_the_limits() {
 }
 
 #[tokio::test]
-async fn only_the_kubeconfig_of_this_cluster_is_returned() {
-    let env = env_or_skip!();
-    let app = env.app().await;
-    let gina = app.idp.jwt(&unique("gina"), &["dev"]);
-    let name = unique("kc");
-    assert_eq!(app.create(&gina, &name).await.status, 201);
-    let r = app.kubeconfig(&gina, &name).await;
-    assert_eq!(code(&r), "kubeconfig_not_ready", "{}", r.text);
-    let wrong = app
-        .operator(&name, Some("00000000-0000-0000-0000-000000000000"), None)
-        .await;
-    let r = app.kubeconfig(&gina, &name).await;
-    assert_eq!((r.status, code(&r)), (409, "kubeconfig_not_ready"));
-    assert!(!r.text.contains(&wrong.key_data));
-    app.operator(&name, None, Some("fastcluster:somebody"))
-        .await;
-    assert_eq!(app.kubeconfig(&gina, &name).await.status, 409);
-    let good = app.operator(&name, None, None).await;
-    let r = app.kubeconfig(&gina, &name).await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(r.headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(r.body["kubeconfig"], good.kubeconfig);
-    assert!(r.body["expiresAt"].is_string());
-    let r = app
-        .post(
-            &format!("/api/v1/clusters/{name}/kubeconfig"),
-            &gina,
-            json!({"kind": "signin"}),
-        )
-        .await;
-    assert_eq!((r.status, code(&r)), (501, "kubeconfig_kind_unavailable"));
-
-    app.break_audit().await;
-    let r = app.kubeconfig(&gina, &name).await;
-    assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
-    assert!(!r.text.contains(&good.key_data));
-}
-
-#[tokio::test]
 async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
     let env = env_or_skip!();
     let app = env.app().await;
@@ -476,16 +430,17 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
         .request(Method::POST, "/api/v1/clusters", &with(true), Some(body))
         .await;
     assert_eq!(r.status, 201, "{}", r.text);
-    let issued = app.operator(&name, None, None).await;
+    let (_, ca) = app.operator(&name).await;
     let r = app
         .request(
             Method::POST,
-            &format!("/api/v1/clusters/{name}/kubeconfig"),
+            &format!("/api/v1/clusters/{name}/credential"),
             &with(true),
-            Some(json!({"kind": "temporary"})),
+            None,
         )
         .await;
     assert_eq!(r.status, 200, "{}", r.text);
+    let credential = r.body["token"].as_str().unwrap().to_string();
     let r = app
         .request(
             Method::POST,
@@ -499,11 +454,11 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
     let r = app
         .mcp(&token, "get_kubeconfig", json!({"name": name}))
         .await;
-    assert!(r.text.contains(&issued.key_data), "{}", r.text);
+    assert!(r.text.contains(&ca), "{}", r.text);
     let jwt = app.idp.jwt(&hana, &["dev"]);
     app.get("/api/v1/me", &jwt).await;
     app.post(
-        &format!("/api/v1/clusters/{name}/kubeconfig"),
+        &format!("/api/v1/clusters/{name}/owner"),
         &jwt,
         json!({"kind": token}),
     )
@@ -525,7 +480,7 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
         "auth.logout",
         "auth.denied",
         "cluster.create",
-        "kubeconfig.download",
+        "credential.issue",
         "token.create",
     ] {
         assert!(
@@ -534,10 +489,15 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
         );
     }
     let logs = logs();
-    assert!(logs.contains("kubeconfig.download"));
+    assert!(logs.contains("credential.issue"));
     let session = cookie.split_once('=').unwrap().1;
+    let key = std::fs::read_to_string(&app.key).unwrap();
+    let refresh = app.idp.directory.lock().unwrap().refresh.clone();
+    let refresh = refresh.keys().next().unwrap();
     for secret in [
-        issued.key_data.as_str(),
+        credential.as_str(),
+        refresh.as_str(),
+        key.lines().nth(1).unwrap(),
         token.as_str(),
         session,
         jwt.as_str(),
@@ -683,8 +643,8 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
         "one write in five minutes"
     );
     assert_eq!(app.get(&path, &judy).await.body["name"], name);
-    let issued = app.operator(&name, None, None).await;
-    app.event(&issued.uid, &name, &"long ".repeat(200)).await;
+    let (uid, _) = app.operator(&name).await;
+    app.event(&uid, &name, &"long ".repeat(200)).await;
     let r = app.get(&format!("{path}/events"), &judy).await;
     assert_eq!(r.body["items"].as_array().unwrap().len(), 1, "{}", r.text);
     assert!(r.body["items"][0]["message"].as_str().unwrap().len() <= 1024);
@@ -837,7 +797,7 @@ async fn a_token_loses_the_groups_of_its_owner_on_every_replica() {
     let developer = a.idp.jwt(&erin, &["dev", "view"]);
     let name = unique("two");
     assert_eq!(b.create(&developer, &name).await.status, 201);
-    b.operator(&name, None, None).await;
+    b.operator(&name).await;
     let (token, _) = b
         .api_token(
             &developer,

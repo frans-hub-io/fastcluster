@@ -7,17 +7,21 @@ use serde_json::json;
 
 use crate::access::{CLUSTERS_ADMIN, Caller, TOKENS_ADMIN};
 use crate::app::AppState;
+use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::model;
-use crate::service::{detached, refused};
+use crate::service::{detached, ownership_lock, refused};
 use crate::tokens::{self, store_error};
 
-/// Everybody who has a live session, an active token or a cluster.
+/// Everybody who has signed in, has an active token or owns a cluster.
 pub async fn list(s: &AppState, caller: &Caller) -> Result<model::PersonList, ApiError> {
     caller.require(TOKENS_ADMIN)?;
     caller.require(CLUSTERS_ADMIN)?;
     let mut people: BTreeMap<String, model::Person> = BTreeMap::new();
     for (name, n) in s.db.sessions().await.map_err(store_error)? {
         people.entry(name).or_default().sessions = n.max(0) as u64;
+    }
+    for name in s.db.people().await.map_err(store_error)? {
+        people.entry(name).or_default().account = true;
     }
     let now = Utc::now();
     for (grant, token) in tokens::owned(s, None).await? {
@@ -69,4 +73,43 @@ async fn end_access_inner(
         sessions,
         tokens: ids.len() as u64,
     })
+}
+
+/// Lets another account of the identity provider have the name.
+pub async fn release(s: AppState, caller: Caller, person: String) -> Result<(), ApiError> {
+    detached(async move {
+        let result = release_inner(&s, &caller, &person).await;
+        refused(&s, &caller, "access.release", Some(&person), result).await
+    })
+    .await
+}
+
+async fn release_inner(s: &AppState, caller: &Caller, person: &str) -> Result<(), ApiError> {
+    caller.require(TOKENS_ADMIN)?;
+    caller.require(CLUSTERS_ADMIN)?;
+    let lock = ownership_lock(s).await?;
+    let all = s.clusters.live_list().await?;
+    if all.iter().any(|vc| vc.spec.owner.person() == Some(person)) {
+        return Err(error(
+            ErrorCode::ClustersOwned,
+            "this person still owns clusters, and the next one with the name would get them; give them to another owner or delete them first",
+        ));
+    }
+    if !s
+        .db
+        .people()
+        .await
+        .map_err(store_error)?
+        .iter()
+        .any(|n| n == person)
+    {
+        return Err(not_found("person"));
+    }
+    s.audit
+        .record(caller, "access.release", None, json!({"owner": person}))
+        .await
+        .map_err(|_| unavailable("the audit log"))?;
+    s.db.release_name(person).await.map_err(store_error)?;
+    let _ = lock.commit().await;
+    Ok(())
 }

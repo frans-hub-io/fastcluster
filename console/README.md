@@ -33,6 +33,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `database.urlFile` | | PostgreSQL URL |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
+| `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |
 | `tokens.maxDays` | 90 | Longest token lifetime |
 | `audit.retentionDays` | 180 | |
 | `log.format` | `json` | or `text` |
@@ -45,9 +46,14 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 
-OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the
-one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed whenever the owner
-uses the console; create a new token after gaining rights. A token of a robot acts in the team of the robot, whoever created it. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
+OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account
+(`sub`) that signs in with a user name keeps it, and every use of a session or a token of a person needs a confirmation by the
+identity provider within the last hour. For that the console needs a refresh token. Many providers give one only for the scope
+`offline_access`: set `FASTCLUSTER_CONSOLE_OIDC_SCOPES`, in the chart `console.oidc.scopes`, for example to
+`[openid, profile, email, groups, offline_access]`. Without a refresh token people sign in again every hour.
+
+A token acts with the groups its owner had when creating it, without those the owner has lost; create a new token after
+gaining rights. A token of a robot acts in the team of the robot, whoever created it. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
 `usage:read` or `teams:lead`; use a static token for the automation of administrators.
 
 ## Kubernetes rights
@@ -57,7 +63,7 @@ uses the console; create a new token after gaining rights. A token of a robot ac
 | Cluster | `virtualclusters.fastcluster.franshub.io` | get, list, watch, create, patch, delete |
 | `default`, where Kubernetes keeps events of cluster-scoped objects | `events` | list |
 | Cluster, unless `hostCapacity` is `false` | `nodes` | list |
-| Each `vc-<name>-system` | `secrets`, `resourceNames: [kubeconfig]` | get |
+| Its own namespace | `leases`, `resourceNames: [fastcluster-console]` | get, update |
 
 The admission policy of the chart limits `patch` to the annotation `fastcluster.franshub.io/last-activity`, `spec.owner`, and
 `spec.team` where it is missing.
@@ -69,7 +75,8 @@ KUBEBUILDER_ASSETS=/path/to/envtest PG_BIN=/path/to/postgresql/bin hack/test.sh
 cargo run -- openapi --out schemas/openapi.json
 ```
 
-`hack/test.sh` starts its own etcd, API server and PostgreSQL on random ports. Without it, `cargo test` skips the
+`hack/test.sh` starts its own etcd, API server and PostgreSQL on random ports. One test runs `go test` of the engine, so that a
+real API server with the configuration of the operator checks the credentials. Without it, `cargo test` skips the
 integration tests.
 
 `test/e2e/console.sh` in the root of the repository walks the whole path over HTTP in kind, with a real identity provider:

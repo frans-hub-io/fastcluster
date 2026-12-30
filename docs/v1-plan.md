@@ -44,8 +44,8 @@ running now.
    usage, CSV export, limits per person set in the interface. Chart values and a message to the administrator do for
    version 1.
 
-The right of the console to read the Secret `kubeconfig`, and the download of a kubeconfig with a certificate, stay
-until [C2] removes them.
+The right of the console to read the Secret `kubeconfig`, and the download of a kubeconfig with a certificate, stayed
+until package C2.
 
 ## Packages
 

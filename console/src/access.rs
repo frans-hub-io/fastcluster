@@ -18,6 +18,7 @@ use crate::crd::{Owner, OwnerKind, VirtualClusterSpec};
 use crate::db::RobotName;
 use crate::error::{ErrorCode, error, forbidden_permission, not_found, unavailable};
 use crate::guard::ClientAddr;
+use crate::identity;
 
 pub const CLUSTERS_READ: &str = "clusters:read";
 pub const CLUSTERS_CREATE: &str = "clusters:create";
@@ -65,7 +66,7 @@ pub fn catalog() -> anyhow::Result<Catalog> {
         .permission(CLUSTERS_DELETE, "Delete virtual clusters")
         .permission(
             CLUSTERS_CONNECT,
-            "Download the kubeconfig of your own clusters and of those of your team",
+            "Connect to your own clusters and to those of your team",
         )
         .permission(
             USAGE_READ,
@@ -202,6 +203,7 @@ pub struct Caller {
     pub principal: Principal,
     pub teams: BTreeMap<String, PermSet>,
     pub person: Option<String>,
+    pub person_id: Option<Uuid>,
     pub robot: Option<RobotName>,
     pub method: AuthMethod,
     pub token: Option<(Uuid, String)>,
@@ -329,8 +331,8 @@ impl Caller {
             Err(error(
                 ErrorCode::Forbidden,
                 match personal {
-                    true => "only the owner of a cluster can download its kubeconfig",
-                    false => "only members of the team can download the kubeconfig of this cluster",
+                    true => "only the owner of a cluster can connect to it",
+                    false => "only members of the team can connect to this cluster",
                 },
             ))
         } else {
@@ -395,6 +397,7 @@ pub async fn authenticate(
     };
     if let Err(e) = &result
         && counted
+        && e.body().code != ErrorCode::SignInAgain.as_str()
         && matches!(e.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
     {
         if e.status() == StatusCode::UNAUTHORIZED
@@ -432,6 +435,7 @@ async fn resolve(
         teams: team_permissions(&s.teams, &auth.principal.perms),
         principal: auth.principal,
         person: None,
+        person_id: None,
         robot: None,
         method: auth.method,
         token: None,
@@ -441,14 +445,14 @@ async fn resolve(
     let policy = s.platform.policy();
     match auth.method {
         AuthMethod::Session | AuthMethod::Bearer => {
-            let name = caller.principal.name.clone();
-            if let Err(e) =
-                s.db.narrow_owner_groups(&name, &caller.principal.groups)
-                    .await
-            {
-                tracing::warn!(error = %e, "refreshing the groups of a token owner failed");
-            }
-            caller.person = Some(name);
+            let (person, principal) = match auth.method {
+                AuthMethod::Session => identity::of_session(s, headers).await?,
+                _ => identity::of_bearer(s, headers, &caller.principal.name).await?,
+            };
+            caller.teams = team_permissions(&s.teams, &principal.perms);
+            caller.principal = principal;
+            caller.person = Some(person.name);
+            caller.person_id = Some(person.id);
         }
         AuthMethod::StaticToken => {}
         AuthMethod::ManagedToken => {
@@ -456,7 +460,7 @@ async fn resolve(
                 .principal
                 .token_id
                 .ok_or_else(ApiError::unauthorized)?;
-            let grant = s.db.grant(id).await.map_err(|e| {
+            let grant = s.db.live_grant(id).await.map_err(|e| {
                 tracing::error!(error = %e, "reading a token grant failed");
                 unavailable("authentication")
             })?;
@@ -484,8 +488,11 @@ async fn resolve(
                 caller.robot = Some(robot);
                 return Ok(caller);
             }
+            let person = identity::of_token(s, grant.person_id).await?;
+            let held = |g: &&String| person.groups.contains(*g);
+            let groups: Vec<String> = grant.groups.iter().filter(held).cloned().collect();
             let owner = policy
-                .user_principal(&grant.owner, &grant.groups)
+                .user_principal(&person.name, &groups)
                 .ok_or_else(ApiError::unauthorized)?;
             let narrow = |perms: PermSet| -> PermSet {
                 perms
@@ -502,13 +509,14 @@ async fn resolve(
                 .collect();
             caller.principal = Principal {
                 kind: PrincipalKind::ApiToken,
-                name: grant.owner.clone(),
+                name: person.name.clone(),
                 perms: Grants::global_only(perms),
                 roles: owner.roles,
                 groups: Vec::new(),
                 token_id: Some(id),
             };
-            caller.person = Some(grant.owner);
+            caller.person = Some(person.name);
+            caller.person_id = Some(person.id);
             caller.token = Some((id, grant.name));
         }
     }

@@ -76,7 +76,7 @@ impl Cast {
         self.app
             .kubectl_create_for(&name, self.owner(kind), &self.app.pay)
             .await;
-        self.app.operator(&name, None, None).await;
+        self.app.operator(&name).await;
         name
     }
 
@@ -86,7 +86,12 @@ impl Cast {
 }
 
 /// The table "Rules of the console" of the design: what each caller gets for read, keep, delete and connect.
-fn expected(kind: &str, who: &str) -> [u16; 4] {
+fn expected(kind: &str, who: &str) -> [u16; 5] {
+    let [read, keep, delete, connect] = cells(kind, who);
+    [read, keep, delete, connect, connect]
+}
+
+fn cells(kind: &str, who: &str) -> [u16; 4] {
     let full = [200, 200, 202, 200];
     let managed = [200, 200, 202, 403];
     let none = [404; 4];
@@ -121,11 +126,15 @@ async fn every_cell_of_the_rules_holds_over_rest_and_mcp() {
                 "keep_cluster",
                 "delete_cluster",
                 "get_kubeconfig",
+                "credential",
             ]
             .into_iter()
             .enumerate()
             {
                 for mcp in [false, true] {
+                    if mcp && tool == "credential" {
+                        continue;
+                    }
                     let name = match tool == "delete_cluster" && want[i] == 202 {
                         true => cast.cluster(kind).await,
                         false => shared.clone(),
@@ -152,7 +161,8 @@ async fn every_cell_of_the_rules_holds_over_rest_and_mcp() {
                         "get_cluster" => app.get(&path, token).await,
                         "keep_cluster" => app.post(&format!("{path}/keep"), token, json!({})).await,
                         "delete_cluster" => app.delete(token, &name).await,
-                        _ => app.kubeconfig(token, &name).await,
+                        "get_kubeconfig" => app.kubeconfig(token, &name).await,
+                        _ => app.credential(token, &name).await,
                     };
                     assert_eq!(r.status, want[i], "{cell}: {}", r.text);
                     if tool == "get_cluster" && r.status == 200 {
@@ -364,8 +374,11 @@ async fn after_a_hand_over_the_old_owner_is_refused_and_the_new_one_connects() {
         .await;
     let name = unique("moved");
     assert_eq!(app.create_in(&ann_t, &name, &app.pay).await.status, 201);
-    app.operator(&name, None, None).await;
+    app.operator(&name).await;
     assert_eq!(app.kubeconfig(&ben_t, &name).await.status, 404);
+    for t in [&ann_t, &agent] {
+        assert_eq!(app.credential(t, &name).await.status, 200);
+    }
 
     let r = app.give(&admin, &name, person(&ben)).await;
     assert_eq!(r.status, 200, "{}", r.text);
@@ -373,11 +386,13 @@ async fn after_a_hand_over_the_old_owner_is_refused_and_the_new_one_connects() {
     let path = format!("/api/v1/clusters/{name}");
     for t in [&ann_t, &agent] {
         assert_eq!(app.kubeconfig(t, &name).await.status, 404);
+        assert_eq!(app.credential(t, &name).await.status, 404, "at once");
         assert_eq!(app.give(t, &name, person(&ann)).await.status, 404);
         assert_eq!(app.delete(t, &name).await.status, 404);
     }
     assert_eq!(app.get(&path, &ben_t).await.body["own"], true);
     assert_eq!(app.kubeconfig(&ben_t, &name).await.status, 200);
+    assert_eq!(app.credential(&ben_t, &name).await.status, 200);
     let changes = app.audit_events("cluster.owner").await;
     assert_eq!(changes.len(), 1);
     let detail = &changes[0]["detail"];
@@ -388,7 +403,7 @@ async fn after_a_hand_over_the_old_owner_is_refused_and_the_new_one_connects() {
 
     let second = unique("shared");
     assert_eq!(app.create_in(&ann_t, &second, &app.pay).await.status, 201);
-    app.operator(&second, None, None).await;
+    app.operator(&second).await;
     let tool = "hand_over_cluster";
     let r = app
         .mcp(&agent, tool, json!({"name": second, "confirm": "x"}))
@@ -537,7 +552,7 @@ async fn a_robot_works_with_its_own_clusters_and_nothing_else() {
     );
     let r = app.create(cast.token("other"), &name).await;
     assert_eq!((r.status, code(&r)), (409, "name_taken"), "{}", r.text);
-    app.operator(&name, None, None).await;
+    app.operator(&name).await;
     assert_eq!(app.kubeconfig(ci, &name).await.status, 200);
     let created = app.audit_events("cluster.create").await;
     assert_eq!(created[0]["principal"], format!("robot:{}/ci", app.pay));
@@ -813,7 +828,7 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
     let row = row.iter().find(|p| p["name"] == pat).unwrap();
     assert_eq!(
         *row,
-        json!({"name": pat, "sessions": 2, "tokens": 1, "clusters": 1})
+        json!({"name": pat, "sessions": 2, "tokens": 1, "clusters": 1, "account": true})
     );
 
     let r = b.call(Method::DELETE, &path, &admin, None).await;

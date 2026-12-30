@@ -7,6 +7,8 @@ server:
     - 198.51.100.0/24
 access:
   file: /etc/fastcluster-console/access.yaml
+credentials:
+  keyFile: /etc/fastcluster-console/credential-key/key.pem
 tokens:
   maxDays: 90
 audit:

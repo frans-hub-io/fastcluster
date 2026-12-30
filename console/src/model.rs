@@ -184,19 +184,6 @@ pub struct EventList {
     pub items: Vec<Event>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum KubeconfigKind {
-    Signin,
-    Temporary,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct KubeconfigRequest {
-    pub kind: KubeconfigKind,
-}
-
 pub struct Sensitive(String);
 
 impl Sensitive {
@@ -224,9 +211,14 @@ impl Serialize for Sensitive {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Kubeconfig {
-    pub kind: KubeconfigKind,
+    pub kubeconfig: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Credential {
     #[schema(value_type = String)]
-    pub kubeconfig: Sensitive,
+    pub token: Sensitive,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -263,18 +255,11 @@ pub struct ProfileList {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct KubeconfigFeatures {
-    pub temporary: bool,
-    pub signin: bool,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
 pub struct Features {
     pub oidc: bool,
     pub mcp: bool,
     /// Whether keeping a cluster has an effect that is worth showing.
     pub keep: bool,
-    pub kubeconfig: KubeconfigFeatures,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -419,13 +404,15 @@ pub struct CreateRobot {
     pub description: Option<String>,
 }
 
-/// What the console knows about a person: live browser sessions, active tokens and the clusters they own.
+/// What the console knows about a person: live browser sessions, active tokens, the clusters they own.
 #[derive(Debug, Default, Serialize, ToSchema)]
 pub struct Person {
     pub name: String,
     pub sessions: u64,
     pub tokens: u64,
     pub clusters: u64,
+    /// Whether an account of the identity provider holds the name.
+    pub account: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

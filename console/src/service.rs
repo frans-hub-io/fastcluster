@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use anyhow::Context as _;
+use axum::http::StatusCode;
 use base64::Engine as _;
-use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use franshub_access::AuditFilter;
 use franshub_http::ApiError;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use rustls::pki_types::pem::{PemObject, SectionKind};
 use serde_json::{Value, json};
 
 use crate::access::{
@@ -17,10 +21,10 @@ use crate::app::AppState;
 use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label, ttl_seconds};
 use crate::crd::{
-    ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation,
-    KUBECONFIG_USER, LABEL_CLUSTER_UID, Lifetime, Owner, OwnerKind, StorageClass, VirtualCluster,
-    VirtualClusterSpec,
+    ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation, Lifetime,
+    Owner, OwnerKind, StorageClass, VirtualCluster, VirtualClusterSpec,
 };
+use crate::credential;
 use crate::db::RobotName;
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::limits::{self, Amount, belongs, total};
@@ -31,6 +35,7 @@ const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
 const MAX_EVENTS: usize = 100;
 const ATTEMPTS: u32 = 4;
+const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster";
 /// The annotation is written at most this often.
 const KEEP_EVERY: Duration = Duration::minutes(5);
 
@@ -52,7 +57,7 @@ pub async fn refused<T>(
     if let Err(e) = &result {
         let mut detail = json!({"reason": e.body().code, "status": e.status().as_u16()});
         let mut cluster = target;
-        if !(action.starts_with("cluster.") || action.starts_with("kubeconfig.")) {
+        if !(action.starts_with("cluster.") || action == "credential.issue") {
             detail["target"] = json!(cluster.take().map(|t| bounded(t, 64)));
         }
         let _ = s
@@ -482,7 +487,7 @@ async fn create_inner(
     Ok(view(s, caller, &created))
 }
 
-async fn ownership_lock(
+pub async fn ownership_lock(
     s: &AppState,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
     s.db.creation_lock().await.map_err(|e| {
@@ -672,7 +677,7 @@ async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::
             return Err(error(ErrorCode::Conflict, "the cluster is being deleted"));
         }
         let now = Utc::now();
-        if last_activity(&vc).is_some_and(|at| at <= now && now - at < KEEP_EVERY) {
+        if recently_active(&vc, now) {
             return Ok(view(s, caller, &vc));
         }
         trail.before(s, caller, &vc).await?;
@@ -854,99 +859,138 @@ async fn delete_inner(
     Err(ApiError::internal())
 }
 
-fn certificate(kubeconfig: &str) -> Option<(String, DateTime<Utc>)> {
-    let doc: Value = serde_yaml_ng::from_str(kubeconfig).ok()?;
-    let data = doc["users"][0]["user"]["client-certificate-data"].as_str()?;
-    let pem = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()?;
-    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).ok()?;
-    let cert = pem.parse_x509().ok()?;
-    let name = cert.subject().iter_common_name().next()?.as_str().ok()?;
-    let not_after = DateTime::from_timestamp(cert.validity().not_after.timestamp(), 0)?;
-    Some((name.to_string(), not_after))
+/// The certificate authority as it goes into a kubeconfig. A key can never slip into that file this way.
+fn authority(encoded: &str) -> Option<String> {
+    let pem = STANDARD.decode(encoded).ok()?;
+    let mut parts = <(SectionKind, Vec<u8>)>::pem_slice_iter(&pem).peekable();
+    parts.peek()?;
+    parts
+        .all(|p| p.is_ok_and(|(kind, _)| kind == SectionKind::Certificate))
+        .then(|| STANDARD.encode(&pem))
 }
 
+/// A file without a secret: kubectl runs `fastcluster` for every credential.
 pub async fn kubeconfig(
+    s: &AppState,
+    caller: &Caller,
+    name: &str,
+) -> Result<model::Kubeconfig, ApiError> {
+    let vc = live(s, caller, Action::Connect, name).await?;
+    let status = vc.status.unwrap_or_default();
+    let server = status.endpoint.filter(|e| e.starts_with("https://"));
+    let authority = status.certificate_authority.as_deref().and_then(authority);
+    let (Some(server), Some(authority), None) =
+        (server, authority, &vc.metadata.deletion_timestamp)
+    else {
+        return Err(error(
+            ErrorCode::KubeconfigNotReady,
+            "the kubeconfig is not ready; try again later",
+        ));
+    };
+    let entry = format!("fastcluster-{name}");
+    let file = json!({
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [{
+            "name": entry,
+            "cluster": {"server": server, "certificate-authority-data": authority},
+        }],
+        "users": [{
+            "name": entry,
+            "user": {"exec": {
+                "apiVersion": "client.authentication.k8s.io/v1",
+                "command": "fastcluster",
+                "args": ["credential", "--console", s.cfg.origin(), name],
+                "interactiveMode": "Never",
+                "provideClusterInfo": false,
+                "installHint": INSTALL_HINT,
+            }},
+        }],
+        "contexts": [{"name": entry, "context": {"cluster": entry, "user": entry}}],
+        "current-context": entry,
+    });
+    let text = serde_yaml_ng::to_string(&file).map_err(|_| ApiError::internal())?;
+    Ok(model::Kubeconfig { kubeconfig: text })
+}
+
+/// A credential for the virtual API server of a cluster. Who may have one is decided here with the cluster, the owner
+/// and the caller as they are now.
+pub async fn credential(
     s: AppState,
     caller: Caller,
     name: String,
-    request: Result<model::KubeconfigRequest, ApiError>,
-) -> Result<model::Kubeconfig, ApiError> {
+) -> Result<model::Credential, ApiError> {
     detached(async move {
-        let result = kubeconfig_inner(&s, &caller, &name, request).await;
-        refused(&s, &caller, "kubeconfig.download", Some(&name), result).await
+        let result = credential_inner(&s, &caller, &name).await;
+        let limited = matches!(&result, Err(e) if e.status() == StatusCode::TOO_MANY_REQUESTS);
+        let who = format!("refused {}", caller.principal.name);
+        // kubectl asks again for every command, so refusals must not fill the log either.
+        if result.is_err() && (limited || s.credentials.take(&who).is_err()) {
+            return result;
+        }
+        refused(&s, &caller, "credential.issue", Some(&name), result).await
     })
     .await
 }
 
-async fn kubeconfig_inner(
+async fn credential_inner(
     s: &AppState,
     caller: &Caller,
     name: &str,
-    request: Result<model::KubeconfigRequest, ApiError>,
-) -> Result<model::Kubeconfig, ApiError> {
+) -> Result<model::Credential, ApiError> {
     let vc = live(s, caller, Action::Connect, name).await?;
-    if request?.kind == model::KubeconfigKind::Signin {
-        return Err(error(
-            ErrorCode::KubeconfigKindUnavailable,
-            "the sign-in kubeconfig is not available yet; use the temporary kind",
-        ));
-    }
-    let not_ready = || {
-        error(
-            ErrorCode::KubeconfigNotReady,
-            "the kubeconfig is not ready; try again later",
-        )
-    };
     if vc.metadata.deletion_timestamp.is_some() {
-        return Err(not_ready());
+        return Err(error(ErrorCode::Conflict, "the cluster is being deleted"));
     }
-    let secret = s
-        .clusters
-        .kubeconfig_secret(name)
-        .await?
-        .ok_or_else(not_ready)?;
+    let subject = credential::subject(caller)?;
     let uid = uid_of(&vc);
-    let labelled = secret
-        .metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get(LABEL_CLUSTER_UID))
-        .is_some_and(|v| !uid.is_empty() && v == uid);
-    if !labelled {
-        tracing::warn!(cluster = %name, "the kubeconfig Secret does not belong to this cluster");
-        return Err(not_ready());
+    let path = s.cfg.credentials.key_file.as_deref();
+    let draft = path
+        .context("credentials.keyFile is not set")
+        .and_then(|path| s.issuer.draft(path, &s.cfg.origin(), caller, uid))
+        .map_err(|e| {
+            tracing::error!(error = %e, "signing a credential failed");
+            unavailable("the key for credentials")
+        })?;
+    if !draft.again {
+        s.credentials
+            .take(&format!("{subject} {uid}"))
+            .map_err(crate::guard::too_many)?;
+        let detail = json!({
+            "owner": vc.spec.owner.name,
+            "ownerKind": vc.spec.owner.kind,
+            "uid": uid,
+            "jti": draft.issued.id,
+            "expiresAt": draft.issued.expires_at,
+        });
+        s.audit
+            .record(caller, "credential.issue", Some(name), detail)
+            .await
+            .map_err(|_| unavailable("the audit log"))?;
     }
-    let text = secret
-        .data
-        .and_then(|mut d| d.remove(crate::crd::KUBECONFIG_SECRET))
-        .and_then(|b| String::from_utf8(b.0).ok())
-        .ok_or_else(not_ready)?;
-    let (subject, expires_at) = certificate(&text).ok_or_else(not_ready)?;
-    let now = Utc::now().trunc_subsecs(0);
-    if subject != KUBECONFIG_USER
-        || expires_at <= now
-        || expires_at > now + Duration::hours(24) + Duration::minutes(5)
-    {
-        tracing::warn!(cluster = %name, "the kubeconfig certificate does not fit this cluster");
-        return Err(not_ready());
-    }
-    s.audit
-        .record(
-            caller,
-            "kubeconfig.download",
-            Some(name),
-            json!({"owner": vc.spec.owner.name,
-                            "ownerKind": vc.spec.owner.kind, "kind": "temporary", "uid": uid, "expiresAt": expires_at}),
-        )
-        .await
-        .map_err(|_| unavailable("the audit log"))?;
-    Ok(model::Kubeconfig {
-        kind: model::KubeconfigKind::Temporary,
-        kubeconfig: model::Sensitive::new(text),
-        expires_at,
+    let issued = s.issuer.keep(draft);
+    note_activity(s, &vc).await;
+    Ok(model::Credential {
+        token: model::Sensitive::new(issued.token),
+        expires_at: issued.expires_at,
     })
+}
+
+fn recently_active(vc: &VirtualCluster, now: DateTime<Utc>) -> bool {
+    last_activity(vc).is_some_and(|at| at <= now && now - at < KEEP_EVERY)
+}
+
+/// A conflict means that somebody else has just written the object; the next credential tries again.
+async fn note_activity(s: &AppState, vc: &VirtualCluster) {
+    let now = Utc::now();
+    if recently_active(vc, now) {
+        return;
+    }
+    let at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    match s.clusters.update(vc, &at, None).await {
+        Ok(_) | Err(KubeError::Conflict | KubeError::NotFound) => {}
+        Err(_) => tracing::warn!(cluster = %name_of(vc), "recording activity failed"),
+    }
 }
 
 pub async fn audit_log(
