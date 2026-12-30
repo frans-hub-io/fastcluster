@@ -180,7 +180,9 @@ func shortPath(path string, limit int) string {
 // returns an HTTP error, which the API server ignores.
 type Warnings struct {
 	Cluster Cluster
-	slots   chan struct{}
+	// Host has the allowance for egress. Without it the one of Cluster holds.
+	Host  client.Reader
+	slots chan struct{}
 }
 
 // NewWarnings returns the handler.
@@ -212,7 +214,7 @@ func (h *Warnings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: admissionv1.SchemeGroupVersion.String(), Kind: "AdmissionReview"}, Response: &admissionv1.AdmissionResponse{UID: in.Request.UID, Allowed: true}}
-	out.Response.Warnings = h.warnings(object, in.Request.Namespace)
+	out.Response.Warnings = h.warnings(r.Context(), object, in.Request.Namespace)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
 }
@@ -227,7 +229,7 @@ func decode(raw []byte) (runtime.Object, error) {
 	return route, route.UnmarshalJSON(raw)
 }
 
-func (h *Warnings) warnings(object runtime.Object, namespace string) []string {
+func (h *Warnings) warnings(ctx context.Context, object runtime.Object, namespace string) []string {
 	if _, ok := object.(*networkingv1.Ingress); ok {
 		if h.Cluster.AppGateway != nil {
 			return []string{"spec: an Ingress has no effect here; use an HTTPRoute"}
@@ -240,7 +242,14 @@ func (h *Warnings) warnings(object runtime.Object, namespace string) []string {
 	if accepted(object) {
 		return nil
 	}
-	r := h.Cluster.inspect(object)
+	cluster := h.Cluster
+	if _, ok := object.(*networkingv1.NetworkPolicy); ok && h.Host != nil {
+		var err error
+		if cluster, err = cluster.withEgress(ctx, h.Host); err != nil {
+			return nil
+		}
+	}
+	r := cluster.inspect(object)
 	return r.warnings()
 }
 
@@ -269,6 +278,10 @@ func waiting(object runtime.Object) bool {
 func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 	type entry struct{ kind, path string }
 	counts := map[entry]int{}
+	cluster, err := g.Cluster.withEgress(ctx, g.Host)
+	if err != nil {
+		return "", err
+	}
 	lists := map[string]client.ObjectList{
 		"Pod": &corev1.PodList{}, "PersistentVolumeClaim": &corev1.PersistentVolumeClaimList{}, "NetworkPolicy": &networkingv1.NetworkPolicyList{},
 	}
@@ -293,7 +306,7 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 				return nil
 			}
 			seen := map[entry]bool{}
-			result := g.Cluster.inspect(object)
+			result := cluster.inspect(object)
 			for _, f := range result.refused {
 				if e := (entry{kind, translate.AnyIndex(translate.FieldPath(result.object, f.path))}); !seen[e] {
 					seen[e] = true

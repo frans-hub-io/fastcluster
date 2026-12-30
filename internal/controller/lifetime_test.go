@@ -225,29 +225,32 @@ func TestBrokenAnnotation(t *testing.T) {
 }
 
 func TestAnnotationFromTheFuture(t *testing.T) {
-	a := newAging(t, "future", "10d", "30d")
+	a := newAging(t, "future", "10d", "")
 	a.annotate(a.stamp(5000 * day))
 	vc := a.alive(day)
-	if last := vc.Status.LastActivity.Time; last.After(a.now) || a.now.Sub(last) > futureStep {
-		t.Errorf("last activity %s, now %s", last, a.now)
+	a.wantEnd(vc, v1alpha1.ExpiryIdle, 10*day)
+	if a.heard("InvalidActivity") != 1 {
+		t.Error("no event")
 	}
-	a.now = vc.Status.LastActivity.Add(time.Second)
-	a.mustReconcile(a.name)
-	a.writes.Store(0)
-	a.now = a.now.Add(time.Minute)
-	a.mustReconcile(a.name)
-	if n := a.writes.Load(); n != 0 {
-		t.Errorf("%d writes a minute later", n)
+	a.alive(day + time.Hour)
+	if a.heard("InvalidActivity") != 0 {
+		t.Error("a second event for the same value")
 	}
-	a.alive(29 * day)
-	a.deleted(30 * day)
+	a.alive(9 * day)
+	a.deleted(10 * day)
 
-	b := newAging(t, "future-gone", "10d", "")
-	b.annotate(b.stamp(5000 * day))
-	b.alive(day)
-	b.annotate("")
-	if end := b.alive(2 * day).Status.ExpiresAt; end.After(b.created.Add(11 * day)) {
-		t.Errorf("the future time stayed: %s", end)
+	// Clocks may differ a little.
+	b := newAging(t, "future-near", "10d", "")
+	b.annotate(b.stamp(day + consoleTimeout))
+	last := b.alive(day).Status.LastActivity.Time
+	if last.After(b.now) || b.now.Sub(last) > futureStep || b.heard("InvalidActivity") != 0 {
+		t.Errorf("last activity %s, now %s", last, b.now)
+	}
+	b.wantEnd(b.alive(2*day), v1alpha1.ExpiryIdle, 11*day+consoleTimeout)
+	b.annotate(b.stamp(2*day + consoleTimeout + time.Second))
+	b.wantEnd(b.alive(2*day), v1alpha1.ExpiryIdle, 11*day+consoleTimeout)
+	if b.heard("InvalidActivity") != 1 {
+		t.Error("no event for a value just above the limit")
 	}
 }
 
@@ -394,6 +397,27 @@ func TestClockProblemUsesAFreshTime(t *testing.T) {
 	a.ServerNow = func(context.Context) (time.Time, error) { return a.now, nil }
 	if vc := a.mustReconcile(a.name); !vc.DeletionTimestamp.IsZero() || !strings.Contains(a.expiring(vc), "clocks") {
 		t.Error("the comparison uses the time of the start")
+	}
+}
+
+// TestClockCorrectedDuringAReconcile corrects a wrong clock after each number of looks at it.
+func TestClockCorrectedDuringAReconcile(t *testing.T) {
+	a := newAging(t, "clock-step", "", "9d")
+	a.alive(day)
+	right := a.created.Add(2 * day)
+	a.ServerNow = func(context.Context) (time.Time, error) { return right, nil }
+	for wrong := range 10 {
+		calls := 0
+		a.Now = func() time.Time {
+			if calls++; calls <= wrong {
+				return right.Add(30 * day)
+			}
+			return right
+		}
+		vc := a.mustReconcile(a.name)
+		if vc.Name == "" || !vc.DeletionTimestamp.IsZero() {
+			t.Fatalf("deleted at the age of 2 days after %d looks at a wrong clock", wrong)
+		}
 	}
 }
 

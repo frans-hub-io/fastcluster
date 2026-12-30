@@ -450,7 +450,7 @@ namespace the only Gateway API object is an `HTTPRoute` with host names of its o
 only parent and Services of its own namespace as backends (section 20).
 
 The policy for PVCs also keeps a syncer from choosing the volume later. The policy for syncers lets them write only
-translated NetworkPolicies, with the peers from the table in section 10.
+translated NetworkPolicies that carry the labels of their cluster, with the peers from the table above.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -637,6 +637,7 @@ display and for the annotation on a retained namespace.
 | `team` | The caller's choice among the teams in which the caller may create clusters. For a robot, its team |
 | `budget`, `storageClasses`, `nodeSelector`, `isolation`, `egress`, `routing`, `lifetime`, `deletionPolicy`, `kubernetesVersion` | The profile, which the administrator writes. A caller chooses a profile, never a value |
 | Annotation `fastcluster.franshub.io/last-activity` | The console alone (section 22) |
+| Annotation `fastcluster.franshub.io/release-update-place` | An administrator of the host (section 23). The console never writes it |
 
 **Rules of the console.** "Member" is somebody with the named permission in the team of the cluster.
 
@@ -976,20 +977,25 @@ egress:
 
 | Field | Validation |
 |---|---|
-| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, link-local, unique local). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
+| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, unique local, and the ranges that are never opened). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
 | `allow` | At most 32 entries |
-| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: loopback, link-local, multicast and unspecified (`0.0.0.0/8`, `::/128`), in both address families |
+| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: unspecified (`0.0.0.0/8`, `::/128`), loopback, link-local, multicast and reserved (`240.0.0.0/4`), in both address families |
 | `allow[].ports` | At most 8; `protocol` is `TCP` or `UDP` and has no default; `port` 1 to 65535; `endPort` not below `port`. Empty means every port |
 
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
-the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
+the flag `--host-cidrs`. They and the ranges that are never opened are cut out of every rule, the internet rule included,
+as `except` entries. An entry
 that lies inside a host range is not applied and sets `EgressApplied=False` with the entry in the message; the other
 entries apply. Without the flag no entry of `allow` is applied, because nothing could keep it away from nodes and Pods.
 The operator reads the `ServiceCIDR` named `kubernetes`; an administrator who adds others lists them in the flag too. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
 design does not rely on it.
 
+`--host-cidrs` is also the place for every other address that belongs to the platform and not to the internet. Some clouds
+serve DNS, health checks or metadata from an address in public space. The operator cannot know them, so the administrator
+adds them to the flag, like the public addresses of the nodes and of the host API.
+
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
-NetworkPolicy closes. For the others, the syncer gets the same allowance as the flag `--egress` and cuts every
+NetworkPolicy closes. For the others, the syncer reads the allowance from that same policy and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports
 that both allow. A port with a name matches nothing in an entry with ports. A peer that leaves nothing allows nothing and
 is reported. A virtual policy can so only narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
@@ -997,11 +1003,23 @@ name needs its resolver there and its address range here.
 
 The host admission policy for NetworkPolicies of syncers compares each address block with the same allowance. The operator
 writes it as the annotation `fastcluster.franshub.io/egress` on the workload namespace, which neither a syncer nor a
-developer can change. Without the annotation no address block is accepted. A virtual policy that becomes too large to check
-is refused and reported, and its Pods stay closed.
+developer can change. Without the annotation no address block is accepted. A virtual policy whose translation the host
+does not take, because it is too large to check, to send or to store, is reported. If an earlier version of it is on the
+host, the syncer removes its rules, so its Pods stay closed.
 
-A change of `spec.egress` applies to running Pods: the operator rewrites its policy, and the syncer restarts with the
-new flag and translates every virtual policy again.
+A change of `spec.egress` or of a host range applies to running Pods and restarts nothing. The operator goes in this order:
+
+1. The annotation on the workload namespace. From then on the host refuses a wider policy of the syncer, also one that is
+   there already and is written again without a change.
+2. The policy `workload-egress`. The syncer watches it and translates every virtual policy again.
+3. The policies that the syncer has written before. The operator cuts each address block that is outside the allowance down
+   to it. When the result is too large, it removes all egress rules and leaves the policy, which still closes its Pods. This
+   needs neither the syncer nor the virtual API, so an allowance that is taken away ends also for a cluster whose syncer is
+   paused, broken or old. The operator looks at these policies whenever it looks at the cluster.
+
+`EgressApplied` is `True` only after all three, when every entry is in force and no policy exceeds the allowance. It is
+`False` with the reason `EntryNotApplied` for an entry inside a host range, and `ApplyFailed` when a write failed.
+`status.observedGeneration` stays behind too until the operator has applied the whole `spec` without an error.
 
 | What an administrator of a virtual cluster can try | What stops it |
 |---|---|
@@ -1017,8 +1035,9 @@ Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port,
 another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
 more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
-and port ranges as a table test, which is also the proof for node addresses, because Cilium never matches them with a
-range; random virtual policies under random allowances, where the host opens exactly what both allow.
+and port ranges as a table test; nodes stay closed inside an allowed range, with Cilium set to match nodes with address
+blocks; after a change of the allowance nodes, the host API and Pods of others are still closed; an allowance that is taken
+away also closes in a translated policy while no syncer runs; random virtual policies under random allowances, where the host opens exactly what both allow.
 
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.
@@ -1053,8 +1072,9 @@ leaves, and `maxAge` bounds it.
 ### Rules of the operator
 
 - `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
-  an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
-  value in the future counts as now, in steps of five minutes. `lastActivity` goes back only when the API server confirms
+  an annotation that is lost or overwritten takes no time away. A value that does not parse, or that is more than three
+  minutes in the future, is ignored with the Event `InvalidActivity`. One that is less far in the future counts as now, in
+  steps of five minutes. `lastActivity` goes back only when the API server confirms
   that it is in the future.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
   `MaxAge` or `Idle`. `Expiring` is true in the last 7 days before `MaxAge`, and for `Idle` from the start of the notice
@@ -1081,7 +1101,8 @@ leaves, and `maxAge` bounds it.
   holder returns, so it must not use this Lease. Until [C2] nobody writes the Lease, so with a configured console no
   cluster ends for idleness.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
-  the operator compares its clock with the one of the API server, which sets the creation time of an object in a dry run.
+  the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
+  creation time of an object in a dry run.
   When they differ by more than three minutes, or there is no answer, it does none of these. The condition `Expiring` and
   an Event say that a deletion or a notice period is held back, and why.
 - A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
@@ -1137,7 +1158,7 @@ revision of a cluster is a hash over the Pod templates of its four workloads.
 |---|---|
 | absent | A new control plane has not been ready yet |
 | `True`, `Current` | The workloads have the revision that the operator wants, and all of them have been ready with it |
-| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place |
+| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place. The message says when updates are stopped |
 | `False`, `Updating` | The new templates are written and not all ready yet |
 | `False`, `Stalled` | Not ready ten minutes after the update |
 
@@ -1146,16 +1167,26 @@ The transition time of this condition changes with the reason too, because the t
 1. A new cluster needs no place, and neither does one that has never been ready or has lost its API server workload. Any
    other lost workload is created again at once, also while the cluster waits.
 2. A change that comes from the cluster itself is written at once and takes a place: a change of its `spec` that reaches
-   the workloads, or a new address of one of its Services.
+   the workloads, or a new address of one of its Services. While updates are stopped (rule 5), it waits too if a revision of
+   the operator may be pending for the cluster, because it would bring that revision with it. The message of the condition
+   says so.
 3. Every other change waits until fewer clusters than the limit are `Updating` or `Stalled`, counted together. A bad
    image therefore stops after as many clusters as the limit, and the rest keep running the old one.
-4. `Updating` ends when every replica of the four workloads is ready on the new revision, or after ten minutes as
-   `Stalled`. A stalled cluster keeps its place and becomes current when it is ready. Because it holds a place, the next
+4. `Updating` ends when every replica of the four workloads is available on the new revision, that is, ready for 30 seconds
+   (`minReadySeconds`), or after ten minutes as `Stalled`. An image that starts and then crashes so stalls too. A stalled
+   cluster keeps its place and becomes current when it is available. Because it holds a place, the next
    revision is written to it at once; otherwise a corrected image could never reach the clusters that need it. A cluster
-   that was not ready before its update says so in the message, and gives its place back when it stalls, so clusters that
-   are broken for another reason cannot stop the update of the others.
-5. Clusters go in the order of their names, as far as they have asked. There are no maintenance windows.
-6. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
+   that was not ready, or was stalled, before its update says so in the message, and gives its place back when it stalls
+   again. So clusters that are broken for another reason cannot keep a correction from the others, and every bad revision
+   still stops after as many healthy clusters as the limit.
+5. When stalled clusters hold every place, updates are stopped until one of them recovers, a new revision comes or an
+   administrator acts. The metric `fastcluster_updates_stopped` is 1 then, and the operator records the Event
+   `UpdatesStopped` with the number of stalled clusters on its ServiceAccount, again every 30 minutes. The metrics
+   `fastcluster_updates_running`, `_stalled` and `_waiting` count the clusters.
+6. Clusters go in the order of their names, as far as they have asked. The first ones in the queue ask every 15 seconds, the
+   others every minute, and while updates are stopped all of them every two minutes, as often as the operator looks at any
+   cluster. There are no maintenance windows.
+7. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
    written before the templates, so a restart of the operator loses nothing. A cluster that is being deleted does not
    count.
 
@@ -1166,13 +1197,29 @@ Only the four workloads wait. NetworkPolicies, quota, Secrets and the authentica
 API server reads that file without a restart. Certificates are renewed at two thirds of 90 days, so waiting for a
 place cannot let one expire.
 
-Kubernetes sets one limit that this does not remove: a control plane with one API server on a volume that one node
-mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
+**When updates are stopped.** For administrators of the host:
+
+1. `kubectl get virtualclusters -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type == "ControlPlaneCurrent" and .reason != "Current") | [$c.metadata.name, .reason, .message] | @tsv'`
+   lists the clusters that are not current.
+2. Look at the Pods and Events in `vc-<name>-system` of the stalled ones. If the image or a flag is the reason, correct it in
+   the values of the chart. The stalled clusters get the correction first and the others follow, also when some of the
+   stalled ones do not recover.
+3. If a cluster is stalled for a reason of its own, release its place:
+   `kubectl annotate virtualcluster <name> fastcluster.franshub.io/release-update-place=true`. The next cluster goes on within
+   a few minutes. The annotation works only while the cluster is stalled, and it stays until it is removed. Remove it when the
+   cluster is current again, because otherwise the cluster does not count when a later revision breaks it.
+4. Do not raise `--max-concurrent-updates` to get past stalled clusters before the reason is known. It lets the same revision
+   reach more clusters.
+
+**Availability during an update.** Kubernetes sets one limit that this does not remove: a control plane with one API
+server on a volume that one node mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
 that is not in version 1.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep
-the old template; a corrected image then reaches the stalled clusters first; a change of `spec` is not delayed; the limit
+the old template; a corrected image then reaches the stalled clusters first, and the others also when the stalled ones
+never recover; a second bad image stops at the limit too; an image that gets ready and then crashes stops there; a change of
+`spec` is not delayed, but waits while updates are stopped; a place that an administrator releases is used; the limit
 holds across a restart of the operator; a new cluster is created during an update; a deleted cluster gives its place back.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.

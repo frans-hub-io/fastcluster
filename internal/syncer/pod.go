@@ -546,6 +546,9 @@ func refusal(err error) (reason, message string) {
 	if i := strings.Index(text, "violates PodSecurity"); i >= 0 {
 		return reasonRejected, text[i:]
 	}
+	if tooLarge(err) {
+		return reasonRejected, "too large for the host"
+	}
 	return reasonRejected, "refused by a host policy"
 }
 

@@ -160,7 +160,7 @@ func TestRouteLifecycle(t *testing.T) {
 	})
 	w.gatewaySays("web", metav1.Condition{Type: "Accepted", Status: "False", Reason: "SecretReason", Message: "secret words"})
 	w.eventually("an unknown reason is hidden", func() bool {
-		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, refusedByHost)
+		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, reasonRefusedByHost)
 	})
 	if text := fmt.Sprint(w.virtualRoute("web").Status); strings.Contains(strings.ToLower(text), "secret") || strings.Contains(text, "gateways") {
 		t.Errorf("the status shows the host: %s", text)
@@ -542,7 +542,7 @@ func TestRouteQuota(t *testing.T) {
 	w.confirmed("web")
 	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
 	w.eventually("the developer learns it", func() bool {
-		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, refusedByHost)
+		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, reasonRefusedByHost)
 	})
 }
 

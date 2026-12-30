@@ -6,6 +6,7 @@ package translate
 import (
 	"math/rand/v2"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -183,5 +184,77 @@ func TestTranslatedPolicyIsTheIntersection(t *testing.T) {
 	}
 	if opened < 10000 || closed < 10000 {
 		t.Errorf("%d open and %d closed cases prove little", opened, closed)
+	}
+}
+
+// TestNarrowIsTheIntersection gives random host rules to Narrow, as an older allowance could have left them.
+func TestNarrowIsTheIntersection(t *testing.T) {
+	r := rand.New(rand.NewPCG(24, 1))
+	narrowed, kept := 0, 0
+	for range 3000 {
+		allowed := randomAllowance(r)
+		var before []networkingv1.NetworkPolicyEgressRule
+		for range r.IntN(4) {
+			rule := networkingv1.NetworkPolicyEgressRule{Ports: randomPorts(r)}
+			for range 1 + r.IntN(3) {
+				rule.To = append(rule.To, networkingv1.NetworkPolicyPeer{IPBlock: new(randomBlock(r))})
+			}
+			before = append(before, rule)
+		}
+		for _, a := range allowed {
+			if r.IntN(2) == 0 {
+				before = append(before, a.Rule())
+			}
+		}
+		after, changed := Narrow(before, allowed)
+		if _, again := Narrow(after, allowed); again {
+			t.Fatalf("a second look finds something\nallowance %+v\nbefore %+v\nafter %+v", allowed, before, after)
+		}
+		if changed {
+			narrowed++
+		} else if kept++; !reflect.DeepEqual(before, after) {
+			t.Fatalf("a change that is not reported\nbefore %+v\nafter %+v", before, after)
+		}
+		for _, family := range tinyRanges {
+			for addr := family.Addr(); family.Contains(addr); addr = addr.Next() {
+				for _, protocol := range protocols {
+					for _, port := range tinyPorts {
+						within := isAllowed(allowed, addr, protocol, port)
+						if opens(after, addr, protocol, port, true) && !within {
+							t.Fatalf("%s %s/%d is open\nallowance %+v\nbefore %+v\nafter %+v", addr, protocol, port, allowed, before, after)
+						}
+						if got, want := opens(after, addr, protocol, port, false), within && opens(before, addr, protocol, port, false); got != want {
+							t.Fatalf("%s %s/%d: open %v, want %v\nallowance %+v\nbefore %+v\nafter %+v", addr, protocol, port, got, want, allowed, before, after)
+						}
+					}
+				}
+			}
+		}
+	}
+	if narrowed < 300 || kept < 300 {
+		t.Errorf("%d changed and %d unchanged cases prove little", narrowed, kept)
+	}
+}
+
+func TestNarrowLeavesOtherPeers(t *testing.T) {
+	pods := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
+	block := func(cidr string) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: cidr}}
+	}
+	type rules = []networkingv1.NetworkPolicyEgressRule
+	allowed := []Allowance{{IPBlock: networkingv1.IPBlock{CIDR: "10.2.0.0/16"}}, {IPBlock: networkingv1.IPBlock{CIDR: "10.3.0.0/16"}}}
+	for name, c := range map[string]struct{ before, after rules }{
+		"mixed":               {rules{{To: []networkingv1.NetworkPolicyPeer{pods, block("192.0.2.0/24"), block("10.2.1.0/24")}}}, rules{{To: []networkingv1.NetworkPolicyPeer{pods, block("10.2.1.0/24")}}}},
+		"everything":          {rules{{}}, nil},
+		"IPv4 in IPv6 form":   {rules{{To: []networkingv1.NetworkPolicyPeer{block("::ffff:10.2.0.0/112")}}}, nil},
+		"more than its limit": {slices.Repeat(rules{{To: []networkingv1.NetworkPolicyPeer{block("10.0.0.0/8")}}}, maxNarrowed/2+1), nil},
+	} {
+		if after, changed := Narrow(c.before, allowed); !changed || !reflect.DeepEqual(after, c.after) {
+			t.Errorf("%s: changed %v, %d rules", name, changed, len(after))
+		}
+	}
+	many := slices.Repeat(rules{{To: []networkingv1.NetworkPolicyPeer{block("10.2.0.0/24")}}}, maxNarrowed+1)
+	if after, changed := Narrow(many, allowed); changed || len(after) != len(many) {
+		t.Error("a policy inside the allowance was changed")
 	}
 }

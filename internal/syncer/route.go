@@ -36,8 +36,8 @@ const (
 	// RouteController names the one status entry that belongs to the syncer.
 	RouteController = names.Prefix + "gateway"
 
-	// refusedByHost stands for every reason of the host that Gateway API does not define.
-	refusedByHost = "RefusedByHost"
+	// reasonRefusedByHost stands for every reason of the host that Gateway API does not define.
+	reasonRefusedByHost = "RefusedByHost"
 )
 
 var routeKind = gatewayv1.SchemeGroupVersion.WithKind("HTTPRoute")
@@ -178,7 +178,7 @@ func (r *RouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return result, err
 		}
 		return result, r.report(ctx, virtual, []metav1.Condition{
-			routeCondition(gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, refusedByHost, "the host does not take the route; an Event has the reason"),
+			routeCondition(gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, reasonRefusedByHost, "the host does not take the route; an Event has the reason"),
 		})
 	}
 	conditions := r.fromHost(ctx, live)
@@ -276,7 +276,7 @@ func (r *RouteReconciler) fromHost(ctx context.Context, host *gatewayv1.HTTPRout
 			text = routeTexts[gatewayv1.RouteConditionReason(reason)]
 		case text == "":
 			log.FromContext(ctx).Info("The host Gateway refuses a route", "hostRoute", host.Name, "reason", c.Reason, "message", shorten(c.Message, 1000))
-			reason, text = refusedByHost, "refused by the host Gateway"
+			reason, text = reasonRefusedByHost, "refused by the host Gateway"
 		}
 		out = append(out, routeCondition(kind, c.Status, reason, text))
 	}

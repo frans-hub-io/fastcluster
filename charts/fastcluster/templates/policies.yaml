@@ -182,6 +182,9 @@ spec:
         (request.operation == 'CREATE' || 'fastcluster.franshub.io/virtual-uid' in oldObject.metadata.?annotations.orValue({})) && (request.operation == 'DELETE' || 'fastcluster.franshub.io/virtual-uid' in object.metadata.?annotations.orValue({}))
       message: the syncer manages only translated NetworkPolicies
     - expression: >-
+        request.operation == 'DELETE' || ['fastcluster.franshub.io/cluster', 'fastcluster.franshub.io/cluster-uid'].all(l, object.metadata.?labels[?l].orValue('') == namespaceObject.metadata.?labels[?l].orValue('-'))
+      message: a translated NetworkPolicy carries the labels of its cluster
+    - expression: >-
         variables.ingress.all(r, r.?from.orValue([]).size() > 0) && variables.egress.all(r, r.?to.orValue([]).size() > 0)
       message: a rule must name its peers
     - expression: >-
