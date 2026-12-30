@@ -162,7 +162,11 @@ check "one route of the second cluster is on the host" value_is 1 host_routes "$
 
 echo "== past the syncer"
 route direct "web--$A.$DOMAIN" "{name: web, port: 80}" | sed 's/{name: shared, namespace: fastcluster}/{name: shared, namespace: gateway, sectionName: apps}/' > "$WORK/direct.yaml"
-check "the host refuses the name of another cluster" fails_with "a host name must be" kubectl -n "vc-$B" create -f "$WORK/direct.yaml"
+UID_B=$(kubectl get vc "$B" -o jsonpath='{.metadata.uid}')
+labels="fastcluster.franshub.io/cluster: $B, fastcluster.franshub.io/cluster-uid: $UID_B"
+sed "s|{name: direct}|{name: direct, labels: {$labels}}|" "$WORK/direct.yaml" > "$WORK/labelled.yaml"
+check "the host refuses the name of another cluster" fails_with "a host name must be" kubectl -n "vc-$B" create -f "$WORK/labelled.yaml"
+check "and a route without the labels of its cluster" fails_with "the labels of its cluster" kubectl -n "vc-$B" create -f "$WORK/direct.yaml"
 for namespace in "vc-$B-system" default; do
   kubectl -n "$namespace" create -f "$WORK/direct.yaml" > /dev/null
   check "the listener takes no route from $namespace" eventually value_is NotAllowedByListeners kubectl -n "$namespace" get httproute direct \
@@ -207,8 +211,6 @@ for name in manual headless external; do
 done
 unselected=$(copied '.metadata.labels.kubernetes\.io/service-name')
 selected=$(kubectl -n "vc-$B" get svc -o json | jq -r '.items[].metadata | select(.annotations["fastcluster.franshub.io/virtual-name"] == "other") | .name')
-UID_B=$(kubectl get vc "$B" -o jsonpath='{.metadata.uid}')
-labels="fastcluster.franshub.io/cluster: $B, fastcluster.franshub.io/cluster-uid: $UID_B"
 as_syncer() { kubectl --as="system:serviceaccount:vc-$B-system:syncer" -n "vc-$B" create --dry-run=server -f -; }
 to_service() {
   route direct "direct--$B.$DOMAIN" "{name: $1, port: 80}" | sed -e 's/{name: shared, namespace: fastcluster}/{name: shared, namespace: gateway, sectionName: apps}/' \
