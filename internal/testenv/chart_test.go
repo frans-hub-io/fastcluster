@@ -1,0 +1,47 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package testenv
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func consoleTemplate(t *testing.T, set ...string) string {
+	t.Helper()
+	// go test caches a result by the files that the test itself opens, not by those of helm.
+	for _, name := range []string{"values.yaml", "values.schema.json", "templates/console.yaml", "templates/_helpers.tpl"} {
+		if _, err := os.ReadFile("../../charts/fastcluster/" + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{
+		"template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.37.0", "--show-only", "templates/console.yaml",
+		"--set", "console.enabled=true", "--set", "console.publicUrl=https://console.example.com",
+		"--set", "console.database.existingSecret=database",
+		"--set", "console.oidc.issuer=https://idp.example.com", "--set", "console.oidc.clientId=console",
+		"--set", "console.oidc.existingSecret=oidc",
+		"--set", "console.access[0].subject=group:developers", "--set", "console.access[0].role=developer", "--set", "console.access[0].global=true",
+	}
+	for _, s := range set {
+		args = append(args, "--set", s)
+	}
+	out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+func TestConsoleTrustsAPrivateCAOfTheIdentityProvider(t *testing.T) {
+	const variable = "FASTCLUSTER_CONSOLE_OIDC_CA_FILE"
+	if strings.Contains(consoleTemplate(t), variable) {
+		t.Error("a CA file is configured although the values name none")
+	}
+	if want := variable + "\n              value: /etc/fastcluster-console/oidc/ca.crt"; !strings.Contains(consoleTemplate(t, "console.oidc.caKey=ca.crt"), want) {
+		t.Errorf("the Deployment has no %q", want)
+	}
+}

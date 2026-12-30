@@ -38,6 +38,7 @@ console:
     clientId: ""
     existingSecret: ""
     key: client-secret
+    caKey: ""
     scopes: []
     usernameClaim: ""
     groupsClaim: ""

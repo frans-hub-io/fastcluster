@@ -172,6 +172,9 @@
               "type": "string",
               "minLength": 1
             },
+            "caKey": {
+              "type": "string"
+            },
             "scopes": {
               "type": "array",
               "items": {
