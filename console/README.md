@@ -29,31 +29,37 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
-| `server.authFailuresPerMinute` | 30 | Per client address |
+| `server.authFailuresPerMinute` | 30 | Failed sign-ins and tokens per client address before the answer is 429. Valid ones always pass |
 | `database.urlFile` | | PostgreSQL URL |
-| `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team |
+| `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
 | `tokens.maxDays` | 90 | Longest token lifetime |
 | `audit.retentionDays` | 180 | |
 | `log.format` | `json` | or `text` |
 | `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxAge` (the cluster is deleted at this age), `idleTimeout` (optional, at most `maxAge`; no effect yet), `versions`, `podSecurity` |
 | `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
-| `profiles[].volumes` | `Delete` | `Delete` removes the volumes and the database with the cluster. `Retain` keeps them and the namespace, and the name stays taken until an administrator releases them |
+| `profiles[].volumes` | `Delete` | Volumes and the database are deleted with the cluster. `Retain` is refused, because kept volumes count against no limit |
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
 | `limits.clustersPerTeam`, `limits.totalPerTeam` | `0` | The same over all clusters of one team. Needed when a binding names a team that `limits.teams` does not |
 | `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
+| `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
+| `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the
-one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed by every later
-sign-in; create a new token after gaining rights.
+one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed whenever the owner
+uses the console; create a new token after gaining rights. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
+`usage:read` or `teams:lead`; use a static token for the automation of administrators.
 
 ## Kubernetes rights
 
 | Scope | Resource | Verbs |
 |---|---|---|
 | Cluster | `virtualclusters.fastcluster.franshub.io` | get, list, watch, create, patch, delete |
-| `default`, where Kubernetes keeps events of cluster-scoped objects | `events` | get, list |
+| `default`, where Kubernetes keeps events of cluster-scoped objects | `events` | list |
+| Cluster, unless `hostCapacity` is `false` | `nodes` | list |
 | Each `vc-<name>-system` | `secrets`, `resourceNames: [kubeconfig]` | get |
+
+The admission policy of the chart limits `patch` to the annotation `fastcluster.franshub.io/last-activity` and `spec.owner`.
 
 ## Test
 
