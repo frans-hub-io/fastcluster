@@ -106,6 +106,9 @@ cluster. The page of a person
   minute after the end;
 - hands their clusters to the teams or to another person;
 - releases the user name when they own no cluster any more. Until then another account with the same name cannot sign in.
+  Sessions and tokens of the person end with it, and so do bearer tokens that the identity provider issued before. The next
+  account has the name at once with a sign-in in the browser, and with a bearer token that was issued more than a minute after
+  the release. Tokens of robots stay, so end the access first when the person leaves.
 
 What a person created inside a cluster (ServiceAccounts, roles) is a matter of its administrators.
 

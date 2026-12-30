@@ -816,6 +816,8 @@ of a token of a person, not only a request for a credential, needs a confirmatio
   creator, and only with the epoch that the request was let in with; a bearer token confirms nobody across a change of it.
   Revoking all tokens of a person raises it too, and a robot has one of its own for the same purpose. A bearer token
   counts again when its `iat` is more than a minute after the end, which leaves room for different clocks.
+- A release of the user name sets the same mark as an end, in the transaction that forgets the account. Bearer tokens
+  from before do not take the name back.
 - Every change locks the row of the person first, then the robot, tokens, the mark of the end, and sessions.
 - A cluster is created only while the account still has its name, checked under the lock of a creation.
 - A refresh token is deleted when the person has neither a session nor an active token.

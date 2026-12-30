@@ -497,6 +497,8 @@ async fn rights_belong_to_the_account_and_not_to_its_name() {
     assert_eq!(r.status, 204, "{}", r.text);
     assert_eq!(app.audit_events("access.release").await.len(), 1);
     assert_eq!(release(&admin).await.status, 404);
+    app.sql("update console_access_ended set at = at - interval '2 minutes'")
+        .await;
     let r = app.get("/api/v1/me", &new).await;
     assert_eq!(r.body["owner"], noa, "{}", r.text);
     assert_eq!(me(&app, &cookie).await.status, 401);
@@ -878,6 +880,69 @@ async fn a_refused_bearer_token_does_not_take_a_released_name_back() {
     let r = app.idp.callback(&app, "sub-next", &ray, &["dev"]).await;
     let to = r.headers[header::LOCATION].to_str().unwrap();
     assert!(!to.contains("loginError"), "{to}");
+}
+
+#[tokio::test]
+async fn a_released_name_is_free_for_the_next_account_only() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ray = unique("ray");
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let old = app.idp.jwt(&ray, &["dev"]);
+    assert_eq!(app.get("/api/v1/me", &old).await.status, 200);
+    let path = format!("/api/v1/people/{ray}/account");
+    let r = app.call(Method::DELETE, &path, &admin, None).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    assert_eq!(app.get("/api/v1/me", &old).await.status, 401);
+    let next = json!({"sub": "sub-next", "groups": ["dev"]});
+    let soon = app.idp.jwt_with(&ray, next.clone());
+    assert_eq!(app.get("/api/v1/me", &soon).await.status, 401);
+    // A sign-in in the browser needs no wait, a bearer token one minute.
+    let r = app.idp.callback(&app, "sub-next", &ray, &["dev"]).await;
+    let to = r.headers[header::LOCATION].to_str().unwrap();
+    assert!(!to.contains("loginError"), "{to}");
+    app.sql("update console_access_ended set at = at - interval '2 minutes'")
+        .await;
+    let later = app.idp.jwt_with(&ray, next);
+    let r = app.get("/api/v1/me", &later).await;
+    assert_eq!(
+        (r.status, &r.body["owner"]),
+        (200, &json!(ray)),
+        "{}",
+        r.text
+    );
+}
+
+/// A logout has the row of the session and then needs what hangs on it, while the name is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_logout_and_a_release_of_the_name_do_not_block_each_other() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ray = unique("ray");
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let cookie = app.idp.sign_in(&app, &ray, &["dev"]).await;
+    assert_eq!(app.get("/api/v1/me", &admin).await.status, 200);
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    let mut logout = pool.begin().await.unwrap();
+    sqlx::query("select 1 from platform_sessions where name = $1 for update")
+        .bind(&ray)
+        .execute(&mut *logout)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/people/{ray}/account");
+    let a = app.clone();
+    let release = tokio::spawn(async move { a.call(Method::DELETE, &path, &admin, None).await });
+    pause().await;
+    let done = sqlx::query("delete from platform_sessions where name = $1")
+        .bind(&ray)
+        .execute(&mut *logout)
+        .await
+        .unwrap();
+    assert_eq!(done.rows_affected(), 1);
+    logout.commit().await.unwrap();
+    let r = release.await.unwrap();
+    assert_eq!(r.status, 204, "{}", r.text);
+    assert_eq!(me(&app, &cookie).await.status, 401);
 }
 
 /// Both requests wait for the lock, and the release is first.

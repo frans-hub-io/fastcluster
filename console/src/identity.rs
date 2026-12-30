@@ -332,19 +332,25 @@ impl Db {
             .await
     }
 
-    /// Forgets who had this name. Their sessions and tokens go with it.
+    /// Forgets who had this name. Their sessions and tokens go with it, and their bearer tokens no longer count.
     pub async fn release_name(&self, name: &str) -> sqlx::Result<bool> {
         let mut tx = self.pool().begin().await?;
+        sqlx::query("select 1 from console_people where name = $1 for update")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        refuse_earlier(&mut tx, name).await?;
+        // A logout deletes the session and then what hangs on it, so the sessions go before the person here too.
+        sqlx::query("delete from platform_sessions where name = $1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
         let released = sqlx::query("delete from console_people where name = $1")
             .bind(name)
             .execute(&mut *tx)
             .await?
             .rows_affected()
             > 0;
-        sqlx::query("delete from platform_sessions where name = $1")
-            .bind(name)
-            .execute(&mut *tx)
-            .await?;
         tx.commit().await?;
         Ok(released)
     }
