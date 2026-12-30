@@ -27,8 +27,8 @@ connects to a virtual API server.
 
 ## 3. Who may do what
 
-People sign in with OIDC (authorization code with PKCE). The same provider and user name claim are configured for the
-virtual API servers, so the name in the console, in `spec.owner.name` and inside the virtual cluster is one and the same.
+People sign in with OIDC (authorization code with PKCE). The name in the console is the one in `spec.owner.name`. Inside the
+virtual cluster it gives no rights: the kubeconfig belongs to the group `fastcluster:admins`, whoever owns the cluster.
 
 | Permission | viewer | developer | team-lead | admin |
 |---|---|---|---|---|

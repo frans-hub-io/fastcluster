@@ -364,11 +364,11 @@ All others stay on, including `ephemeral-volume`, `endpointslice`, `root-ca-cert
 
 **Admission plugins turned off:** `DefaultTolerationSeconds` (the host adds its own), `TaintNodesByCondition`.
 
-**API server access:** anonymous requests only for `/livez` and `/readyz`. Authentication is a configuration file,
-which the API server reads again when it changes. Developer credentials are bound to `cluster-admin` through a
-ClusterRoleBinding and are never in `system:masters`, which cannot be revoked. Until [P6] the kubeconfig uses a
-client certificate valid for 24 hours, reissued by the operator. After it, that kubeconfig is only for administrators
-of the host, and developers use credentials of the console (section 19).
+**API server access:** anonymous requests only for `/livez` and `/readyz`. Authentication is a configuration file, which
+the API server reads again when it changes. The group `fastcluster:admins` is bound to `cluster-admin` through a
+ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. Until [P6] the
+kubeconfig uses a client certificate of that group, valid for 24 hours and reissued by the operator. After it, that
+kubeconfig is only for administrators of the host, and developers use credentials of the console (section 19).
 
 **Certificates:** separate CAs for serving, clients, front proxy and kubelet clients, plus the ServiceAccount key.
 All are Secrets in the system namespace. Leaf certificates rotate at two thirds of their lifetime.
@@ -620,9 +620,10 @@ a pipeline does not stop when a person leaves.
   person.
 
 **The engine gives the owner nothing.** In every virtual cluster the operator binds the group `fastcluster:admins` to
-`cluster-admin`, and no object there names the owner. A change of owner needs no change inside the virtual cluster,
-and no text from `spec.owner` ever becomes a user name. The operator uses the owner only for display and for the
-annotation on a retained namespace.
+`cluster-admin`, and no object there names the owner. A change of owner needs no change inside the virtual cluster, and
+no text from `spec.owner` ever becomes a user name. The certificate in the Secret `kubeconfig` has the fixed name
+`fastcluster:kubeconfig` and that group, so a change of owner does not replace it. The operator uses the owner only for
+display and for the annotation on a retained namespace.
 
 **Who sets what.** The console never takes these values from a request body:
 

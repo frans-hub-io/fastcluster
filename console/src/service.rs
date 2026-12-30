@@ -18,7 +18,7 @@ use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label, ttl_seconds};
 use crate::crd::{
     ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation,
-    LABEL_CLUSTER_UID, OWNER_USER_PREFIX, Owner, StorageClass, VirtualCluster, VirtualClusterSpec,
+    KUBECONFIG_USER, LABEL_CLUSTER_UID, Owner, StorageClass, VirtualCluster, VirtualClusterSpec,
 };
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::limits::{self, Amount, belongs, total};
@@ -632,7 +632,7 @@ async fn kubeconfig_inner(
         .ok_or_else(not_ready)?;
     let (subject, expires_at) = certificate(&text).ok_or_else(not_ready)?;
     let now = Utc::now().trunc_subsecs(0);
-    if subject != format!("{OWNER_USER_PREFIX}{}", vc.spec.owner.name)
+    if subject != KUBECONFIG_USER
         || expires_at <= now
         || expires_at > now + Duration::hours(24) + Duration::minutes(5)
     {

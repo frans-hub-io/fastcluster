@@ -10,7 +10,8 @@ pub const ANNOTATION_PROFILE: &str = "fastcluster.franshub.io/profile";
 pub const KUBECONFIG_SECRET: &str = "kubeconfig";
 /// The time at which somebody last said that the cluster is in use. Only writers of the host object can set it.
 pub const ANNOTATION_LAST_ACTIVITY: &str = "fastcluster.franshub.io/last-activity";
-pub const OWNER_USER_PREFIX: &str = "fastcluster:";
+/// The name in every certificate that the operator puts into the kubeconfig Secret, whoever owns the cluster.
+pub const KUBECONFIG_USER: &str = "fastcluster:kubeconfig";
 pub const KUBERNETES_VERSIONS: &[&str] = &["1.37"];
 
 pub fn system_namespace(cluster: &str) -> String {

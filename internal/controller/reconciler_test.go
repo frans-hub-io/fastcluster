@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -310,19 +311,6 @@ func TestOwnerRules(t *testing.T) {
 	}
 }
 
-func TestOwnerUserNamesDoNotCollide(t *testing.T) {
-	seen := map[string]v1alpha1.OwnerKind{}
-	for _, kind := range []v1alpha1.OwnerKind{v1alpha1.OwnerUser, v1alpha1.OwnerTeam, v1alpha1.OwnerRobot} {
-		vc := cluster("x")
-		vc.Spec.Owner = v1alpha1.Owner{Kind: kind, Name: "payments"}
-		user := controlplane.OwnerUser(vc)
-		if other, ok := seen[user]; ok || !strings.HasPrefix(user, controlplane.OwnerUserPrefix) {
-			t.Errorf("%s: %s is also the name of %s", kind, user, other)
-		}
-		seen[user] = kind
-	}
-}
-
 func TestReconcileIsIdempotent(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("idem"))
@@ -405,16 +393,17 @@ func TestForeignNamespaceIsNotTouched(t *testing.T) {
 	}
 }
 
-func TestOwnerBindingIsRestored(t *testing.T) {
+func TestAdminBindingIsRestored(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("binding"))
 	h.ready("binding")
 	bindings := h.virtual.RbacV1().ClusterRoleBindings()
-	got, err := bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{})
+	want := []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "fastcluster:admins"}}
+	got, err := bindings.Get(t.Context(), adminBinding, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RoleRef.Name != "cluster-admin" || got.Subjects[0].Name != "fastcluster:dev@example.com" {
+	if got.RoleRef.Name != "cluster-admin" || !slices.Equal(got.Subjects, want) {
 		t.Errorf("binding %+v", got)
 	}
 	got.Subjects = []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "someone"}}
@@ -422,8 +411,49 @@ func TestOwnerBindingIsRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mustReconcile("binding")
-	if got, _ = bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{}); got.Subjects[0].Name != "fastcluster:dev@example.com" {
+	if got, _ = bindings.Get(t.Context(), adminBinding, metav1.GetOptions{}); !slices.Equal(got.Subjects, want) {
 		t.Errorf("subjects %+v", got.Subjects)
+	}
+}
+
+func TestOwnerStaysOutOfTheVirtualCluster(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("change"))
+	h.ready("change")
+	secret := func() *corev1.Secret {
+		out := &corev1.Secret{}
+		h.get(out, names.SystemNamespace("change"), names.KubeconfigSecret)
+		return out
+	}
+	first := secret()
+	cert, err := pki.ParseCert(first.Data["client.crt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "fastcluster:kubeconfig" || !slices.Equal(cert.Subject.Organization, []string{"fastcluster:admins"}) {
+		t.Errorf("subject %s", cert.Subject)
+	}
+	bindings, err := h.virtual.RbacV1().ClusterRoleBindings().List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := fmt.Sprint(bindings.Items); strings.Contains(text, "dev@example.com") {
+		t.Errorf("a binding names the owner: %s", text)
+	}
+
+	patch := `{"spec":{"owner":{"kind":"Team","name":"payments"},"team":"payments"}}`
+	if err := api.Patch(t.Context(), cluster("change"), client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		t.Fatal(err)
+	}
+	h.virtual.ClearActions()
+	h.mustReconcile("change")
+	for _, action := range h.virtual.Actions() {
+		if action.GetVerb() != "get" {
+			t.Errorf("virtual write after a change of the owner: %v", action)
+		}
+	}
+	if secret().ResourceVersion != first.ResourceVersion {
+		t.Error("a change of the owner changed the Secret kubeconfig")
 	}
 }
 
@@ -575,6 +605,7 @@ func TestDeletionPolicy(t *testing.T) {
 			name := "del-" + strings.ToLower(string(policy))
 			vc := cluster(name)
 			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
+			vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
 			h.create(vc)
 			h.ready(name)
 			if err := api.Delete(t.Context(), vc); err != nil {
@@ -593,6 +624,9 @@ func TestDeletionPolicy(t *testing.T) {
 			h.get(system, "", names.SystemNamespace(name))
 			if !system.DeletionTimestamp.IsZero() || system.Labels[names.LabelRetained] != "true" {
 				t.Fatalf("system namespace %+v", system.ObjectMeta)
+			}
+			if owner := system.Annotations[names.AnnotationOwner]; owner != "Team/payments" {
+				t.Errorf("owner %q", owner)
 			}
 			h.get(&corev1.PersistentVolumeClaim{}, system.Name, names.StatePVC)
 			if err := api.Get(t.Context(), client.ObjectKey{Namespace: system.Name, Name: names.PKISecret}, &corev1.Secret{}); !apierrors.IsNotFound(err) {

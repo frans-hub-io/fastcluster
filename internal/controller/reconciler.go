@@ -55,7 +55,7 @@ const (
 
 	maxVirtualAnswer = 4 << 20
 
-	ownerBinding  = "fastcluster:owner"
+	adminBinding  = "fastcluster:admins"
 	syncerBinding = "fastcluster:syncer"
 	dnsRole       = "fastcluster:dns"
 )
@@ -514,7 +514,7 @@ func (r *Reconciler) applySyncer(ctx context.Context, vc *v1alpha1.VirtualCluste
 	return nil
 }
 
-// bootstrap makes the owner and the syncer cluster-admin inside the virtual cluster and lets the DNS server read.
+// bootstrap makes the group of administrators and the syncer cluster-admin inside the virtual cluster and lets the DNS server read.
 func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -525,12 +525,12 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster,
 	if err := applyRole(ctx, virtual, dnsRole, controlplane.DNSRules); err != nil {
 		return err
 	}
-	for _, b := range []struct{ name, role, user string }{
-		{ownerBinding, "cluster-admin", controlplane.OwnerUser(vc)},
-		{syncerBinding, "cluster-admin", controlplane.SyncerUser},
-		{dnsRole, dnsRole, controlplane.DNSUser},
+	for _, b := range []struct{ name, role, kind, subject string }{
+		{adminBinding, "cluster-admin", rbacv1.GroupKind, controlplane.AdminGroup},
+		{syncerBinding, "cluster-admin", rbacv1.UserKind, controlplane.SyncerUser},
+		{dnsRole, dnsRole, rbacv1.UserKind, controlplane.DNSUser},
 	} {
-		if err := bindRole(ctx, virtual, b.name, b.role, b.user); err != nil {
+		if err := bindRole(ctx, virtual, b.name, b.role, b.kind, b.subject); err != nil {
 			return err
 		}
 	}
@@ -620,11 +620,11 @@ func applyRole(ctx context.Context, virtual kubernetes.Interface, name string, r
 	return err
 }
 
-func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, user string) error {
+func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, kind, subject string) error {
 	desired := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: kind, Name: subject}},
 	}
 	bindings := virtual.RbacV1().ClusterRoleBindings()
 	live, err := bindings.Get(ctx, name, metav1.GetOptions{})
