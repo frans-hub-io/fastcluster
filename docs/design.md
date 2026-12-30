@@ -58,8 +58,8 @@ Changes against the draft in the task:
 
 | Field | Decision |
 |---|---|
-| `owner` | Object with `kind` (`User`, `Team` or `Robot`) and `name` [P1]. It says who answers for the cluster. It gives no rights by itself (section 18) |
-| `team` | Optional. It can be set once and never changes after that. Required for the kinds `Team` and `Robot` [P1] |
+| `owner` | Object with `kind` (`User`, `Team` or `Robot`) and `name`. It says who answers for the cluster. It gives no rights by itself (section 18) |
+| `team` | Optional. It can be set once and never changes after that. Required for the kinds `Team` and `Robot` |
 | `budget.cpu`, `budget.memory` | Applied to both `requests` and `limits`. Limiting only requests lets a Pod burst past the budget |
 | `budget.ephemeralStorage` | New. Without it `emptyDir` and container layers use node disk outside the budget |
 | `budget.storage`, `budget.pods` | `requests.storage` and `pods` |
@@ -83,10 +83,11 @@ Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`
 `NamespaceRetained`, `Ready`, and for version 1 `EgressApplied` [P3], `ControlPlaneCurrent` [P5] and `RoutingReady`
 [P7]. Phase is derived from them and is only for display.
 
-New status fields: `lastActivity` and `expiryReason` [P4], `certificateAuthority` (the public certificate that a
-kubeconfig needs) [P6], `routing` [P7], `refused` [P2].
+New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
+`idleNoticeSince` (the start of the notice period, section 22) [P4], `certificateAuthority` (the public certificate that
+a kubeconfig needs) [P6], `routing` [P7], `refused` [P2].
 
-A name must not contain `--` [P1]: host names of applications use it as the separator (section 20).
+A name must not contain `--`: host names of applications use it as the separator (section 20).
 
 Retained namespaces are counted in the metric `fastcluster_retained_namespaces` and listed with
 `kubectl get namespaces -l fastcluster.franshub.io/retained=true`; each carries the kind and name of the last owner.
@@ -595,7 +596,7 @@ Differences of sections 18 to 25 from the direction they implement:
 | `spec.owner` gives no rights in the engine | A change of owner then needs no write to the virtual cluster (section 18) |
 | No list of members per cluster | A team as owner covers sharing; fewer rules to get wrong before the API is fixed |
 
-## 18. Owners, teams and robots [P1]
+## 18. Owners, teams and robots
 
 | `owner.kind` | `owner.name` | `team` | Who can get a credential for the cluster (section 19) | Counts against the quota of |
 |---|---|---|---|---|
@@ -947,8 +948,8 @@ egress:
 |---|---|
 | `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, link-local, unique local). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
 | `allow` | At most 32 entries |
-| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: loopback, link-local, multicast and `0.0.0.0/8`, in both address families |
-| `allow[].ports` | At most 8; `TCP` or `UDP`; `port` 1 to 65535; `endPort` not below `port`. Empty means every port |
+| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: loopback, link-local, multicast and unspecified (`0.0.0.0/8`, `::/128`), in both address families |
+| `allow[].ports` | At most 8; `protocol` is `TCP` or `UDP` and has no default; `port` 1 to 65535; `endPort` not below `port`. Empty means every port |
 
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
 the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
@@ -1020,9 +1021,9 @@ leaves, and `maxAge` bounds it.
   `MaxAge` or `Idle`. `Expiring` is true in the last 7 days, with the reason.
 - `MaxAge`: the cluster is deleted when the time has come. Nothing postpones it.
 - `Idle`: the cluster is deleted only after a full notice period. The period is 24 hours, or half of `idleTimeout` if
-  that is shorter. It starts when the idle end is that near and the console is alive, and its start is stored in the
-  status. It starts again when the console was away in between. Right before deleting, the operator reads the object
-  and the Lease from the API server, not from its cache.
+  that is shorter. It starts when the idle end is that near and the console is alive, and its start is stored in
+  `status.idleNoticeSince`. It starts again when the console was away in between. Right before deleting, the operator
+  reads the object and the Lease from the API server, not from its cache.
 - The console is alive when its Lease `fastcluster-console` in the namespace of the operator was renewed in the last
   three minutes. The console renews it every 30 seconds, and sets a new `acquireTime` when it finds the Lease older
   than three minutes. A notice period that started before `acquireTime` starts again. Without a console (no
@@ -1124,10 +1125,10 @@ count of the rest; kube-apiserver cuts longer ones. An Ingress gets the hint to 
 Enforcement stays where it is: the translator when it syncs, and the host policies. A Pod that is refused still stays
 `Pending` with the reason `FastClusterRejected` and an Event (section 5).
 
-For the console, the syncer writes into its record `syncer-state` which fields are refused now and for how many
-objects, with list indexes replaced by `[*]`, at most 20 pairs. The operator accepts only that form and copies it to
-`status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`" without
-reading the virtual cluster.
+For the console, the syncer writes into its record `syncer-state` which fields are refused now, of which kind and for
+how many objects, with list indexes replaced by `[*]`, at most 20 entries. The operator accepts only that form and
+copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
+without reading the virtual cluster.
 
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
 warnings appear in the output of `kubectl apply`, and with the webhook server stopped the apply succeeds without them.

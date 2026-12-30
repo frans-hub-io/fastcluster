@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -213,6 +214,8 @@ func TestNameRules(t *testing.T) {
 		"names-ok":              true,
 		"ivan-system":           false,
 		"a.b":                   false,
+		"a--b":                  false,
+		"a-b-c":                 true,
 		strings.Repeat("x", 40): true,
 		strings.Repeat("x", 41): false,
 	} {
@@ -277,43 +280,140 @@ func TestTeamIsSetOnce(t *testing.T) {
 
 func TestOwnerRules(t *testing.T) {
 	h := newHarness(t)
+	const (
+		user, label, needs, same = "the name of a user has", "is a DNS label", "needs team", "team must be the owner"
+	)
+	long := strings.Repeat("x", 253)
 	for _, c := range []struct {
 		kind       v1alpha1.OwnerKind
 		name, team string
-		ok         bool
+		reason     string // Empty means accepted.
 	}{
-		{"User", "Anna.B+x@example.com", "", true},
-		{"User", "anna", "payments", true},
-		{"User", "system:masters", "", false},
-		{"User", "", "", false},
-		{"Team", "payments", "payments", true},
-		{"Team", "payments", "", false},
-		{"Team", "payments", "billing", false},
-		{"Team", "a@example.com", "payments", false},
-		{"Robot", "ci", "payments", true},
-		{"Robot", "ci", "", false},
-		{"Robot", strings.Repeat("x", 64), "payments", false},
-		{"Robot", "CI", "payments", false},
-		{"Group", "payments", "payments", false},
-		{"", "anna", "", false},
+		{"User", "Anna.B+x_1%@example.com", "", ""},
+		{"User", "anna", "payments", ""},
+		{"User", long, "", ""},
+		{"User", long + "x", "", "may not be more than 253"},
+		{"User", "system:masters", "", user},
+		{"User", "-anna", "", user},
+		{"User", "a/b", "", user},
+		{"User", "", "", "spec.owner.name"},
+		{"Team", "payments", "payments", ""},
+		{"Team", "payments", "", needs},
+		{"Team", "payments", "billing", same},
+		{"Team", "a@example.com", "payments", label},
+		{"Robot", "ci", "payments", ""},
+		{"Robot", strings.Repeat("x", 63), "payments", ""},
+		{"Robot", "ci", "", needs},
+		{"Robot", strings.Repeat("x", 64), "payments", label},
+		{"Robot", "CI", "payments", label},
+		{"Group", "payments", "payments", "Unsupported value"},
+		{"", "anna", "", "Unsupported value"},
 	} {
 		vc := cluster("owner-rules")
 		vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: c.kind, Name: c.name}, c.team
-		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != c.ok {
-			t.Errorf("%+v: %v", c, err)
-		}
+		expect(t, fmt.Sprintf("%s %q team %q", c.kind, c.name, c.team), c.reason, api.Create(t.Context(), vc, client.DryRunAll))
 	}
-	vc := h.create(cluster("handed-over"))
-	before := vc.DeepCopy()
-	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
-	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
-		t.Errorf("a personal cluster goes to a team: %v", err)
+
+	h.create(cluster("handed-over"))
+	for _, c := range []struct{ name, spec, reason string }{
+		{"to another person", `{"owner":{"name":"ben@example.com"}}`, ""},
+		{"to a team without setting it", `{"owner":{"kind":"Team","name":"payments"}}`, needs},
+		{"to a team", `{"owner":{"kind":"Team","name":"payments"},"team":"payments"}`, ""},
+		{"to another team", `{"owner":{"kind":"Team","name":"billing"}}`, same},
+		{"to a robot of the team", `{"owner":{"kind":"Robot","name":"ci"}}`, ""},
+		{"back to a person", `{"owner":{"kind":"User","name":"anna@example.com"}}`, ""},
+	} {
+		expect(t, "a cluster goes "+c.name, c.reason, api.Patch(t.Context(), cluster("handed-over"), client.RawPatch(types.MergePatchType, []byte(`{"spec":`+c.spec+`}`))))
+	}
+}
+
+// expect wants success when reason is empty and a refusal with this text otherwise.
+func expect(t *testing.T, name, reason string, err error) {
+	t.Helper()
+	if reason != "" {
+		refused(t, name, reason, err)
+	} else if err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
+func TestSpecRules(t *testing.T) {
+	const canonical, never = "canonical form", "never opened"
+	entries := func(n int, entry string) string {
+		return `{"egress":{"allow":[` + strings.TrimSuffix(strings.Repeat(entry+",", n), ",") + `]}}`
+	}
+	cidr := func(c string) string { return entries(1, `{"cidr":"`+c+`"}`) }
+	port := func(p string) string { return entries(1, `{"cidr":"198.51.100.0/24","ports":[`+p+`]}`) }
+	for _, c := range []struct{ spec, reason string }{
+		{`{"egress":{"internet":false}}`, ""},
+		{cidr("198.51.100.0/24"), ""},
+		{cidr("10.0.0.0/8"), ""},
+		{cidr("192.0.2.1/32"), ""},
+		{cidr("2001:db8::/32"), ""},
+		{cidr("fd00::/8"), ""},
+		{cidr("198.51.100.1/24"), canonical},
+		{cidr("198.51.100.0"), canonical},
+		{cidr("2001:DB8::/32"), canonical},
+		{cidr("2001:db8:0::/48"), canonical},
+		{cidr("::ffff:10.0.0.0/104"), canonical},
+		{cidr("anywhere"), canonical},
+		{cidr("0.0.0.0/0"), never},
+		{cidr("::/0"), never},
+		{cidr("0.0.0.0/8"), never},
+		{cidr("0.1.0.0/16"), never},
+		{cidr("127.0.0.1/32"), never},
+		{cidr("126.0.0.0/7"), never},
+		{cidr("169.254.169.254/32"), never},
+		{cidr("169.0.0.0/8"), never},
+		{cidr("224.0.0.0/24"), never},
+		{cidr("::1/128"), never},
+		{cidr("::/128"), never},
+		{cidr("fe80::/64"), never},
+		{cidr("ff02::/16"), never},
+		{entries(32, `{"cidr":"198.51.100.0/24"}`), ""},
+		{entries(33, `{"cidr":"198.51.100.0/24"}`), "must have at most 32 items"},
+		{port(`{"protocol":"TCP","port":5432},{"protocol":"UDP","port":8000,"endPort":8099}`), ""},
+		{port(`{"protocol":"TCP","port":80,"endPort":80}`), ""},
+		{port(`{"protocol":"TCP","port":80,"endPort":79}`), "endPort must not be below port"},
+		{port(`{"protocol":"TCP","port":0}`), "greater than or equal to 1"},
+		{port(`{"protocol":"TCP","port":65536}`), "less than or equal to 65535"},
+		{port(`{"protocol":"SCTP","port":80}`), "Unsupported value"},
+		{port(strings.TrimSuffix(strings.Repeat(`{"protocol":"TCP","port":80},`, 9), ",")), "must have at most 8 items"},
+		{`{"routing":{"gateway":"Shared"}}`, ""},
+		{`{"routing":{"gateway":"Other"}}`, "Unsupported value"},
+		{`{"lifetime":{"idleTimeout":"7d","maxAge":"30d"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"48h","maxAge":"2d"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"100d"}}`, ""},
+		{`{"lifetime":{"maxAge":"1h"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"49h","maxAge":"2d"}}`, "must not be above maxAge"},
+		{`{"lifetime":{"idleTimeout":"3d","maxAge":"71h"}}`, "must not be above maxAge"},
+		{`{"lifetime":{"idleTimeout":"1w"}}`, "should match"},
+		{`{"lifetime":{"maxAge":"0d"}}`, "should match"},
+	} {
+		vc := cluster("spec-rules")
+		if err := json.Unmarshal([]byte(c.spec), &vc.Spec); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, c.spec, c.reason, api.Create(t.Context(), vc, client.DryRunAll))
+	}
+
+	vc := cluster("spec-defaults")
+	if err := api.Create(t.Context(), vc, client.DryRunAll); err != nil {
+		t.Fatal(err)
+	}
+	if vc.Spec.Egress.Internet == nil || !*vc.Spec.Egress.Internet || vc.Spec.Routing.Gateway != v1alpha1.RoutingNone || vc.Spec.Lifetime != (v1alpha1.Lifetime{}) {
+		t.Errorf("defaults %+v %+v %+v", vc.Spec.Egress, vc.Spec.Routing, vc.Spec.Lifetime)
 	}
 }
 
 func TestReconcileIsIdempotent(t *testing.T) {
 	h := newHarness(t)
-	h.create(cluster("idem"))
+	vc := cluster("idem")
+	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerRobot, Name: "ci"}, "payments"
+	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "198.51.100.0/24"}}}
+	vc.Spec.Routing.Gateway = v1alpha1.RoutingShared
+	vc.Spec.Lifetime = v1alpha1.Lifetime{IdleTimeout: "7d", MaxAge: "30d"}
+	h.create(vc)
 	h.ready("idem")
 	h.writes.Store(0)
 	h.virtual.ClearActions()

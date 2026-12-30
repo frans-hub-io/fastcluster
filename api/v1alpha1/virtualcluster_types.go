@@ -63,6 +63,18 @@ type VirtualClusterSpec struct {
 	// +optional
 	DNS DNS `json:"dns,omitempty"`
 
+	// Egress says what the developer's Pods may reach outside the cluster. The field has no effect yet.
+	// +kubebuilder:default={internet: true}
+	Egress Egress `json:"egress,omitempty"`
+
+	// Routing gives applications an address on a Gateway of the host. The field has no effect yet.
+	// +kubebuilder:default={gateway: "None"}
+	Routing Routing `json:"routing,omitempty"`
+
+	// Lifetime says when the cluster ends by itself. The field has no effect yet, use ttl.
+	// +optional
+	Lifetime Lifetime `json:"lifetime,omitempty"`
+
 	// TTL is the lifetime counted from creation, in hours or days, for example 90d. Unset means no expiry.
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
 	// +optional
@@ -181,6 +193,82 @@ type DNS struct {
 	Upstreams []string `json:"upstreams,omitempty"`
 }
 
+// Egress opens addresses outside the cluster.
+type Egress struct {
+	// Internet opens every address outside the private, link-local and similar ranges.
+	// +kubebuilder:default=true
+	// +optional
+	Internet *bool `json:"internet,omitempty"`
+	// Allow opens single ranges, private ones included.
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Allow []EgressRange `json:"allow,omitempty"`
+}
+
+// EgressRange opens one range of addresses.
+type EgressRange struct {
+	// CIDR is a network address in canonical form.
+	// +kubebuilder:validation:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && string(cidr(self).masked()) == self",message="must be a network address in canonical form, for example 198.51.100.0/24"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || ['0.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', '::/128', '::1/128', 'fe80::/10', 'ff00::/8'].all(r, !cidr(r).containsCIDR(self) && !cidr(self).containsCIDR(r))",message="unspecified, loopback, link-local and multicast addresses are never opened"
+	CIDR string `json:"cidr"`
+	// Ports limits the range to these ports. Empty means every port.
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	Ports []EgressPort `json:"ports,omitempty"`
+}
+
+// EgressPort is a port or a range of ports.
+// +kubebuilder:validation:XValidation:rule="!has(self.endPort) || self.endPort >= self.port",message="endPort must not be below port"
+type EgressPort struct {
+	// Protocol is TCP or UDP.
+	// +kubebuilder:validation:Enum=TCP;UDP
+	Protocol corev1.Protocol `json:"protocol"`
+	// Port is the port, or the first one of a range.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+	// EndPort is the last port of a range.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	EndPort *int32 `json:"endPort,omitempty"`
+}
+
+// RoutingGateway selects the Gateway for application addresses.
+// +kubebuilder:validation:Enum=None;Shared
+type RoutingGateway string
+
+const (
+	// RoutingNone gives applications no address.
+	RoutingNone RoutingGateway = "None"
+	// RoutingShared uses the Gateway that all clusters share.
+	RoutingShared RoutingGateway = "Shared"
+)
+
+// Routing configures application addresses.
+type Routing struct {
+	// Gateway is None or Shared.
+	// +kubebuilder:default=None
+	Gateway RoutingGateway `json:"gateway,omitempty"`
+}
+
+// Period is a time in hours or days, for example 12h or 30d.
+// +kubebuilder:validation:MaxLength=7
+// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
+type Period string
+
+// Lifetime says when a cluster ends by itself. Without a field set it does not.
+// +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0, size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith('d') ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) - 1)) * (self.maxAge.endsWith('d') ? 24 : 1)",message="idleTimeout must not be above maxAge"
+type Lifetime struct {
+	// IdleTimeout ends the cluster after this time without activity.
+	// +optional
+	IdleTimeout Period `json:"idleTimeout,omitempty"`
+	// MaxAge ends the cluster at this age.
+	// +optional
+	MaxAge Period `json:"maxAge,omitempty"`
+}
+
 // RetentionPolicy selects whether volumes are kept.
 // +kubebuilder:validation:Enum=Retain;Delete
 type RetentionPolicy string
@@ -222,7 +310,48 @@ const (
 	ConditionDeletionPaused = "DeletionPaused"
 	// ConditionHostObjectsHeld is true while the host has objects that the virtual cluster does not know.
 	ConditionHostObjectsHeld = "HostObjectsHeld"
+	// ConditionEgressApplied is false while an entry of spec.egress is not applied.
+	ConditionEgressApplied = "EgressApplied"
+	// ConditionControlPlaneCurrent is false while the control plane waits for an update or is in one.
+	ConditionControlPlaneCurrent = "ControlPlaneCurrent"
+	// ConditionRoutingReady is true while applications can get addresses.
+	ConditionRoutingReady = "RoutingReady"
 )
+
+// ExpiryReason says which rule ends a cluster.
+// +kubebuilder:validation:Enum=MaxAge;Idle
+type ExpiryReason string
+
+const (
+	// ExpiryMaxAge is the end at a fixed age.
+	ExpiryMaxAge ExpiryReason = "MaxAge"
+	// ExpiryIdle is the end after a time without activity.
+	ExpiryIdle ExpiryReason = "Idle"
+)
+
+// RoutingStatus lists the addresses of applications.
+type RoutingStatus struct {
+	// Hostnames of accepted routes, at most 20 of them.
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:MaxLength=253
+	// +optional
+	Hostnames []string `json:"hostnames,omitempty"`
+	// Count of all host names of accepted routes.
+	// +optional
+	Count int32 `json:"count,omitempty"`
+}
+
+// RefusedField is a field of the virtual cluster that the host does not take.
+type RefusedField struct {
+	// Kind of the objects.
+	// +kubebuilder:validation:MaxLength=63
+	Kind string `json:"kind"`
+	// Field is the path, with [*] in place of an index.
+	// +kubebuilder:validation:MaxLength=253
+	Field string `json:"field"`
+	// Count of the objects.
+	Count int32 `json:"count"`
+}
 
 // VirtualClusterStatus is the observed state.
 type VirtualClusterStatus struct {
@@ -233,15 +362,34 @@ type VirtualClusterStatus struct {
 	// Endpoint is the URL of the virtual API server.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
-	// KubeconfigSecret names the host Secret with the developer kubeconfig, under the key kubeconfig.
+	// CertificateAuthority is the certificate, as PEM, that signs the virtual API server. A kubeconfig needs it.
+	// +optional
+	CertificateAuthority []byte `json:"certificateAuthority,omitempty"`
+	// KubeconfigSecret names the host Secret with the administrator kubeconfig, under the key kubeconfig.
 	// +optional
 	KubeconfigSecret *corev1.SecretReference `json:"kubeconfigSecret,omitempty"`
 	// Used is the budget in use, copied from the host ResourceQuota.
 	// +optional
 	Used corev1.ResourceList `json:"used,omitempty"`
-	// ExpiresAt is when the cluster will be deleted because of its TTL.
+	// ExpiresAt is when the cluster will be deleted because of its lifetime.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+	// ExpiryReason says which rule sets expiresAt.
+	// +optional
+	ExpiryReason ExpiryReason `json:"expiryReason,omitempty"`
+	// LastActivity is when somebody last used the cluster.
+	// +optional
+	LastActivity *metav1.Time `json:"lastActivity,omitempty"`
+	// IdleNoticeSince is when the notice period before a deletion for idleness began.
+	// +optional
+	IdleNoticeSince *metav1.Time `json:"idleNoticeSince,omitempty"`
+	// Routing lists the addresses of applications.
+	// +optional
+	Routing *RoutingStatus `json:"routing,omitempty"`
+	// Refused lists the fields that the host refuses now.
+	// +kubebuilder:validation:MaxItems=20
+	// +optional
+	Refused []RefusedField `json:"refused,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -260,6 +408,7 @@ type VirtualClusterStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="name must have at most 40 characters"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('.')",message="name must not contain dots"
+// +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('--')",message="name must not contain two hyphens in a row"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.endsWith('-system')",message="name must not end with -system"
 type VirtualCluster struct {
 	metav1.TypeMeta   `json:",inline"`
