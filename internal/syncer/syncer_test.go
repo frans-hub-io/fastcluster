@@ -178,6 +178,8 @@ type world struct {
 	verbs []string // host writes, such as "delete Pod grace=1"
 	// budget is the number of writes, on both sides, until every further one fails. Negative means no limit.
 	budget atomic.Int64
+	// fault refuses single requests.
+	fault atomic.Pointer[func(verb string, obj client.Object, host bool) error]
 }
 
 func newWorld(t *testing.T) *world {
@@ -296,6 +298,11 @@ func (w *world) wrap(c client.Client, host bool) client.Client {
 			return errCrash
 		}
 		w.budget.Add(-1)
+		if fault := w.fault.Load(); fault != nil {
+			if err := (*fault)(verb+detail, obj, host); err != nil {
+				return err
+			}
+		}
 		if host {
 			w.mu.Lock()
 			w.verbs = append(w.verbs, fmt.Sprintf("%s %T%s", verb, obj, detail))
@@ -334,7 +341,7 @@ func (w *world) wrap(c client.Client, host bool) client.Client {
 			return c.Delete(ctx, o, opts...)
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
-			if err := write("patch", o, ""); err != nil {
+			if err := write("patch", o, " "+sub); err != nil {
 				return err
 			}
 			return c.SubResource(sub).Patch(ctx, o, p, opts...)

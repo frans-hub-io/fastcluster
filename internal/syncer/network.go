@@ -60,6 +60,7 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 	if !wanted {
+		r.notices.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
 			return ctrl.Result{}, nil
 		}
@@ -83,7 +84,7 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if len(refused) > 0 {
 		markUnsynced(ctx)
 		note := "only addresses of running Pods of this cluster are allowed; left out: " + strings.Join(refused, ", ")
-		if r.notices.first(string(virtual.UID), note, r.Now()) {
+		if r.notices.first(virtual, note, r.Now()) {
 			r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reasonEndpoint, "Sync", "%s", shorten(note, 1000))
 		}
 	}
@@ -146,6 +147,7 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 	if !exists || !virtual.DeletionTimestamp.IsZero() || !validIdentity(virtual) {
+		r.notices.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
 			return ctrl.Result{}, nil
 		}
@@ -164,7 +166,7 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		markUnsynced(ctx)
 		result.RequeueAfter = noticePeriod
 		note := "these peers allow nothing: " + problems.ToAggregate().Error()
-		if r.notices.first(string(virtual.UID), note, r.Now()) {
+		if r.notices.first(virtual, note, r.Now()) {
 			r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reasonPolicy, "Sync", "%s", shorten(note, 1000))
 		}
 	}

@@ -6,6 +6,7 @@ package syncer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -41,6 +42,7 @@ const (
 	reasonIgnored  = "FieldIgnored"
 	reasonHostNode = "HostNodeUnreachable"
 	reasonDebug    = "EphemeralContainerRejected"
+	reasonOpen     = "NetworkPolicyNotApplied"
 )
 
 // PodReconciler moves one Pod, in both directions, each time either side changes.
@@ -53,6 +55,8 @@ type PodReconciler struct {
 
 	copies  copies
 	notices notices
+	open    notices
+	debug   refusals
 	renew   sync.Map // virtual Pod UID to tokenTimes
 	// copying is held for reading while a Pod is created, so that its copies are not taken for unused ones.
 	copying sync.RWMutex
@@ -73,6 +77,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return ctrl.Result{}, err
 		}
 		if !found {
+			r.forget(req.NamespacedName)
 			return ctrl.Result{}, nil // A host Pod without a virtual one is held, see Guard.
 		}
 	} else if err != nil {
@@ -87,6 +92,23 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The labels come before everything that can fail or return early: until they are written, a running Pod is open
+	// although a policy selects it.
+	var open error
+	if host != nil && r.Cluster.matches(host, virtual) && !terminal(host) {
+		host, open = r.relabel(ctx, virtual, host)
+	}
+	result, err := r.step(ctx, virtual, host)
+	return result, errors.Join(open, err)
+}
+
+func (r *PodReconciler) forget(key types.NamespacedName) {
+	r.notices.forget(key)
+	r.open.forget(key)
+	r.debug.Delete(key)
+}
+
+func (r *PodReconciler) step(ctx context.Context, virtual, host *corev1.Pod) (ctrl.Result, error) {
 	switch {
 	case !virtual.DeletionTimestamp.IsZero():
 		return r.delete(ctx, virtual, host)
@@ -165,9 +187,11 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	if len(problems) > 0 {
 		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problems.ToAggregate().Error(), problems...)
 	}
-	if err := r.isolate(ctx, virtual, pod.Host); err != nil {
+	ingress, egress, err := r.isolation(ctx, virtual)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
+	translate.Isolate(pod.Host, ingress, egress)
 	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
 	if len(pod.Ignored) > 0 {
 		pod.Host.Annotations[AnnotationIgnored] = shorten(strings.Join(pod.Ignored, ", "), 1000)
@@ -253,7 +277,7 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 		return ctrl.Result{}, err
 	}
 	if len(refused) > 0 {
-		if note := strings.Join(refused, "; "); r.notices.first(string(virtual.UID), note, r.Now()) {
+		if note := strings.Join(refused, "; "); r.notices.first(virtual, note, r.Now()) {
 			r.event(virtual, corev1.EventTypeWarning, reasonDebug, note)
 		}
 	}
@@ -268,51 +292,100 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 	return ctrl.Result{RequeueAfter: next}, nil
 }
 
-// isolate marks a host Pod that virtual NetworkPolicies select.
-func (r *PodReconciler) isolate(ctx context.Context, virtual, host *corev1.Pod) error {
+// isolation reports in which directions virtual NetworkPolicies select a Pod.
+func (r *PodReconciler) isolation(ctx context.Context, virtual *corev1.Pod) (ingress, egress bool, err error) {
 	policies := &networkingv1.NetworkPolicyList{}
 	if err := r.Virtual.List(ctx, policies, client.InNamespace(virtual.Namespace)); err != nil {
-		return err
+		return false, false, err
 	}
-	ingress, egress := translate.Isolation(virtual, policies.Items)
-	if ingress {
-		host.Labels[translate.LabelIsolatedIngress] = "true"
-	}
-	if egress {
-		host.Labels[translate.LabelIsolatedEgress] = "true"
-	}
-	return nil
+	ingress, egress = translate.Isolation(virtual, policies.Items)
+	return ingress, egress, nil
 }
 
-// update sends the changes of a running Pod to the host. New ephemeral containers go first: the generation annotation in
-// the second request says that the host has everything.
-func (r *PodReconciler) update(ctx context.Context, virtual, host *corev1.Pod, pod *translate.Pod) error {
-	debug := host.DeepCopy()
-	for _, c := range pod.Ephemeral {
-		if !slices.ContainsFunc(host.Spec.EphemeralContainers, func(known corev1.EphemeralContainer) bool { return known.Name == c.Name }) {
-			debug.Spec.EphemeralContainers = append(debug.Spec.EphemeralContainers, c)
+// relabel writes the labels that host policies select by, and returns the host Pod as it is after that. The isolation
+// goes alone and first. The labels of the developer follow, because policies select peers by them.
+func (r *PodReconciler) relabel(ctx context.Context, virtual, host *corev1.Pod) (*corev1.Pod, error) {
+	write := func(updated *corev1.Pod) error {
+		if equality.Semantic.DeepEqual(host.Labels, updated.Labels) {
+			return nil
 		}
-	}
-	if len(debug.Spec.EphemeralContainers) > len(host.Spec.EphemeralContainers) {
-		if err := r.Host.SubResource("ephemeralcontainers").Patch(ctx, debug, client.StrategicMergeFrom(host)); err != nil {
-			return err
+		if err := r.Host.Patch(ctx, updated, client.MergeFrom(host)); err != nil {
+			return client.IgnoreNotFound(err)
 		}
-		host = debug
-	}
-	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
-	if err := r.isolate(ctx, virtual, pod.Host); err != nil {
-		return err
-	}
-	updated := translate.Follow(host, pod.Host)
-	if equality.Semantic.DeepEqual(host, updated) {
+		host = updated
 		return nil
 	}
-	return r.Host.Patch(ctx, updated, client.StrategicMergeFrom(host))
+	ingress, egress, err := r.isolation(ctx, virtual)
+	if err == nil {
+		isolated := host.DeepCopy()
+		translate.Isolate(isolated, ingress, egress)
+		err = write(isolated)
+	}
+	if err == nil {
+		err = write(translate.Relabel(host, virtual, r.Cluster.options()))
+	}
+	if err == nil {
+		r.open.forget(client.ObjectKeyFromObject(virtual))
+		return host, nil
+	}
+	const note = "the labels of this Pod or the NetworkPolicies that select it are not in effect yet; the syncer tries again"
+	if ctx.Err() == nil && r.open.first(virtual, note, r.Now()) {
+		r.event(virtual, corev1.EventTypeWarning, reasonOpen, note)
+	}
+	return host, fmt.Errorf("labels of the host Pod: %w", err)
+}
+
+// update sends the other changes of a running Pod to the host. Debug containers go last and one by one, so that a refused
+// one holds nothing back. The generation annotation says that the host has everything it will get.
+func (r *PodReconciler) update(ctx context.Context, virtual, host *corev1.Pod, pod *translate.Pod) error {
+	var added []corev1.EphemeralContainer
+	for _, c := range pod.Ephemeral {
+		if !slices.ContainsFunc(host.Spec.EphemeralContainers, func(known corev1.EphemeralContainer) bool { return known.Name == c.Name }) && !r.debug.has(virtual, c.Name) {
+			added = append(added, c)
+		}
+	}
+	patch := func() error {
+		updated := translate.Follow(host, pod.Host)
+		if equality.Semantic.DeepEqual(host, updated) {
+			return nil
+		}
+		if err := r.Host.Patch(ctx, updated, client.StrategicMergeFrom(host)); err != nil {
+			return err
+		}
+		host = updated
+		return nil
+	}
+	if len(added) > 0 {
+		delete(pod.Host.Annotations, translate.AnnotationGeneration)
+		if err := patch(); err != nil {
+			return err
+		}
+	}
+	for _, c := range added {
+		updated := host.DeepCopy()
+		updated.Spec.EphemeralContainers = append(updated.Spec.EphemeralContainers, c)
+		err := r.Host.SubResource("ephemeralcontainers").Patch(ctx, updated, client.StrategicMergeFrom(host))
+		if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+			// Nobody can change a debug container, so the answer stays the same.
+			r.debug.add(virtual, c.Name)
+			_, message := refusal(err)
+			log.FromContext(ctx).Info("The host refused a debug container", "error", shorten(err.Error(), 1000))
+			r.event(virtual, corev1.EventTypeWarning, reasonDebug, fmt.Sprintf("ephemeral container %q: %s", c.Name, message))
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		host = updated
+	}
+	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
+	return patch()
 }
 
 func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (ctrl.Result, error) {
 	r.renew.Delete(virtual.UID)
-	r.notices.forget(string(virtual.UID))
+	r.notices.forget(client.ObjectKeyFromObject(virtual))
+	r.debug.Delete(client.ObjectKeyFromObject(virtual))
 	if host != nil && r.Cluster.matches(host, virtual) {
 		if virtual.Spec.NodeName == host.Spec.NodeName {
 			if err := r.writeStatus(ctx, virtual, host); err != nil {

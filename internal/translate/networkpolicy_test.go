@@ -352,7 +352,8 @@ func TestFollow(t *testing.T) {
 	virtual.Labels["app"] = "shop"
 	virtual.Spec.Containers[0].Image = "example.com/web:2"
 	virtual.Spec.ActiveDeadlineSeconds = new(int64(60))
-	got := Follow(host, mustTranslate(t, virtual).Host)
+	got := Follow(Relabel(host, virtual, options()), mustTranslate(t, virtual).Host)
+	Isolate(got, false, false)
 
 	want := host.DeepCopy()
 	delete(want.Labels, LabelKey("old"))

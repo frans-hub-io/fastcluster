@@ -144,19 +144,23 @@ func TranslateRunning(virtual *corev1.Pod, opts Options) (pod *Pod, refused []st
 	return pod, refused, errs
 }
 
-// Follow returns the running host Pod with the changes that may reach it: labels, the annotations behind downward API
+// Relabel returns the running host Pod with the labels of the virtual one. It needs no translation of the spec.
+func Relabel(host, virtual *corev1.Pod, opts Options) *corev1.Pod {
+	out := host.DeepCopy()
+	wanted := Labels(opts.OwnerLabels, virtual.Namespace, virtual.Labels)
+	maps.DeleteFunc(out.Labels, func(key, _ string) bool {
+		_, keep := wanted[key]
+		return !keep && strings.HasPrefix(key, labelPrefix)
+	})
+	maps.Copy(out.Labels, wanted)
+	return out
+}
+
+// Follow returns the running host Pod with the changes of the spec that may reach it: the annotations behind downward API
 // references, images and activeDeadlineSeconds. Nothing else is compared, so a new version of the translator never
-// touches a running Pod. Ephemeral containers have their own subresource.
+// touches a running Pod. Relabel has the labels, and ephemeral containers have their own subresource.
 func Follow(host, desired *corev1.Pod) *corev1.Pod {
 	out := host.DeepCopy()
-	maps.DeleteFunc(out.Labels, func(key, _ string) bool {
-		_, wanted := desired.Labels[key]
-		return !wanted && (strings.HasPrefix(key, labelPrefix) || key == LabelIsolatedIngress || key == LabelIsolatedEgress)
-	})
-	if out.Labels == nil {
-		out.Labels = map[string]string{}
-	}
-	maps.Copy(out.Labels, desired.Labels)
 	for key, value := range desired.Annotations {
 		if strings.HasPrefix(key, downwardPrefix) {
 			out.Annotations[key] = value

@@ -51,6 +51,17 @@ type SystemPod struct {
 	Port int32
 }
 
+// Isolate sets or removes the marks of a host Pod that virtual policies select.
+func Isolate(host *corev1.Pod, ingress, egress bool) {
+	for key, isolated := range map[string]bool{LabelIsolatedIngress: ingress, LabelIsolatedEgress: egress} {
+		if isolated {
+			host.Labels[key] = "true"
+		} else {
+			delete(host.Labels, key)
+		}
+	}
+}
+
 // Isolation returns the directions in which the policies of its namespace close a virtual Pod.
 func Isolation(pod *corev1.Pod, policies []networkingv1.NetworkPolicy) (ingress, egress bool) {
 	for i := range policies {

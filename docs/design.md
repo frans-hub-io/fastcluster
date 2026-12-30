@@ -374,7 +374,9 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 
 **Virtual NetworkPolicies.** Host policies add up, so a copy alone could never close anything. The open rules of the host
 isolation therefore select only Pods without the labels `isolated-ingress` and `isolated-egress`. The syncer sets a label
-when a virtual policy selects the Pod for that direction. From then on only the translated policies allow traffic, and each
+when a virtual policy selects the Pod for that direction. It is the first thing that the syncer writes for a running Pod, in
+a request of its own, so no other failure keeps a Pod open. If the host refuses it, the Pod gets an Event
+`NetworkPolicyNotApplied` and the syncer tries again. From then on only the translated policies allow traffic, and each
 of them allows at most what the open rules did:
 
 | Virtual peer | Host |
