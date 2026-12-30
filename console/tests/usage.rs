@@ -286,18 +286,11 @@ async fn a_token_never_has_more_than_its_owner_in_a_team() {
     let r = app.get(&pay, &narrow).await;
     assert_eq!((r.status, &r.body["members"]), (200, &Value::Null));
     assert_eq!(app.get(&path, &narrow).await.status, 404);
-    let (full, _) = app
-        .api_token(&lead, &["clusters:read", "teams:lead", "usage:read"])
-        .await;
-    assert!(app.get(&pay, &full).await.body["members"].is_array());
-    assert_eq!(app.get(&ship, &full).await.status, 404);
-    assert_eq!(app.get(&path, &full).await.status, 200);
-    let r = app.call(Method::DELETE, &path, &full, None).await;
-    assert_eq!(r.status, 403, "{}", r.text);
+    assert_eq!(app.get(&ship, &narrow).await.status, 404);
+    assert_eq!(app.delete(&narrow, &a).await.status, 403);
 
     app.get("/api/v1/me", &app.idp.jwt(&lea, &["dev"])).await;
-    assert_eq!(app.get(&pay, &full).await.status, 404, "the owner left");
-    assert_eq!(app.get(&path, &full).await.status, 404);
+    assert_eq!(app.get(&pay, &narrow).await.status, 404, "the owner left");
 }
 
 #[tokio::test]

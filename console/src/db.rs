@@ -13,6 +13,7 @@ const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
 
 const SCHEMA: &[&str] = &[
     "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
+    "create index if not exists console_token_grants_owner on console_token_grants (owner)",
     "create table if not exists console_cluster_activity (uid text primary key, pods_seen timestamptz not null)",
 ];
 
@@ -122,6 +123,7 @@ impl Db {
             .collect()
     }
 
+    /// Runs at every request of a signed-in person, because any replica may have stored a token since the last one.
     pub async fn narrow_owner_groups(&self, owner: &str, groups: &[String]) -> sqlx::Result<()> {
         sqlx::query(
             "update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where owner = $1 and not groups <@ $2::text[]",

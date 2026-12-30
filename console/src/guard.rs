@@ -57,11 +57,11 @@ impl Buckets {
         }
     }
 
-    pub fn give_back(&self, key: &str) {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(b) = map.get_mut(key) {
-            b.0 = (b.0 + 1.0).min(self.burst);
-        }
+    /// Whether `take` would refuse now.
+    pub fn exhausted(&self, key: &str) -> bool {
+        let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(key)
+            .is_some_and(|(left, at)| left + at.elapsed().as_secs_f64() * self.per_second < 1.0)
     }
 }
 
@@ -199,13 +199,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn buckets_refill_and_refund() {
+    async fn buckets_refill() {
         let b = Buckets::new(1.0, 2);
         assert!(b.take("a").is_ok());
+        assert!(!b.exhausted("a") && !b.exhausted("b"));
         assert!(b.take("a").is_ok());
+        assert!(b.exhausted("a"));
         assert_eq!(b.take("a"), Err(1));
-        b.give_back("a");
-        assert!(b.take("a").is_ok());
         tokio::time::advance(std::time::Duration::from_secs(2)).await;
         assert!(b.take("a").is_ok());
     }

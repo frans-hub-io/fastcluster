@@ -5,7 +5,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::access::{
-    CLUSTERS_CONNECT, Caller, TEAMS_LEAD, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE,
+    CLUSTERS_CONNECT, Caller, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE, token_may_carry,
 };
 use crate::app::AppState;
 use crate::db::Grant;
@@ -26,12 +26,12 @@ pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
         .policy()
         .catalog()
         .permissions()
+        .filter(|p| token_may_carry(p.permission.as_str()))
         .filter(|p| caller.anywhere(p.permission.as_str()))
         .map(|p| model::PermissionChoice {
             name: p.permission.as_str().to_string(),
             description: p.description.clone(),
-            default: !p.global_only
-                && ![CLUSTERS_CONNECT, TOKENS_WRITE, TEAMS_LEAD].contains(&p.permission.as_str()),
+            default: ![CLUSTERS_CONNECT, TOKENS_WRITE].contains(&p.permission.as_str()),
         })
         .collect()
 }
@@ -54,7 +54,12 @@ fn info(grant: &Grant, t: &ApiToken) -> model::Token {
         id: t.id,
         name: grant.name.clone(),
         owner: grant.owner.clone(),
-        permissions: grant.permissions.clone(),
+        permissions: grant
+            .permissions
+            .iter()
+            .filter(|p| token_may_carry(p))
+            .cloned()
+            .collect(),
         description: t.description.clone(),
         created_at: t.created_at,
         expires_at: t.expires_at,
@@ -165,6 +170,14 @@ async fn create_inner(
     {
         return Err(bad(
             "permissions must be a non-empty list of known permissions",
+        ));
+    }
+    if let Some(p) = permissions.iter().find(|p| !token_may_carry(p)) {
+        return Err(error(
+            ErrorCode::Forbidden,
+            format!(
+                "a token cannot carry {p}; for automation an administrator configures a static token"
+            ),
         ));
     }
     if let Some(missing) = permissions.iter().find(|p| !caller.anywhere(p)) {
