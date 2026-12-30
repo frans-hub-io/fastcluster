@@ -64,6 +64,8 @@ func TestMain(m *testing.M) {
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")},
 		ErrorIfCRDPathMissing: true,
 	}
+	// Every cluster of the tests takes addresses, and the default range has room for about 250.
+	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/20")
 	config, err := env.Start()
 	if err != nil {
 		panic(err)
@@ -72,7 +74,6 @@ func TestMain(m *testing.M) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
-	hostConfig = config
 	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
 	if err != nil {
 		panic(err)
