@@ -191,6 +191,18 @@ func TestEndpointSlices(t *testing.T) {
 	if w.onHost("selected-1", &discoveryv1.EndpointSlice{}) {
 		t.Error("the host computes the endpoints of a Service with a selector itself")
 	}
+
+	// A host Service without any selector would keep the slices that the host made for the old one.
+	selected := &corev1.Service{}
+	w.must(w.virtual.Get(t.Context(), client.ObjectKey{Namespace: w.namespace, Name: "selected"}, selected))
+	before := selected.DeepCopy()
+	selected.Spec.Selector = nil
+	w.must(w.virtual.Patch(t.Context(), selected, client.MergeFrom(before)))
+	w.eventually("the slice of the developer is on the host", func() bool { return w.onHost("selected-1", &discoveryv1.EndpointSlice{}) })
+	service := &corev1.Service{}
+	w.eventually("the host Service selects no Pod", func() bool {
+		return w.onHost("selected", service) && service.Spec.Selector[names.Prefix+"no-pods"] != "" && service.Spec.Selector[translate.LabelKey("app")] == ""
+	})
 }
 
 func TestHostEvents(t *testing.T) {

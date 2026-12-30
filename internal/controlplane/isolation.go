@@ -4,8 +4,6 @@
 package controlplane
 
 import (
-	"strings"
-
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -77,26 +75,13 @@ func SystemPods(cluster, uid string) (apiServer, dns translate.SystemPod) {
 	return pod(names.ComponentAPIServer, apiPort), pod(names.ComponentDNS, dnsPort)
 }
 
-// internet is every address outside the closed ranges.
-func internet() []networkingv1.NetworkPolicyPeer {
-	v4, v6 := &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, &networkingv1.IPBlock{CIDR: "::/0"}
-	for _, closed := range translate.ClosedRanges {
-		block := v4
-		if strings.Contains(closed, ":") {
-			block = v6
-		}
-		block.Except = append(block.Except, closed)
-	}
-	return []networkingv1.NetworkPolicyPeer{{IPBlock: v4}, {IPBlock: v6}}
-}
-
 // open selects the developer Pods that no virtual NetworkPolicy closes in this direction.
 func open(label string) metav1.LabelSelector {
 	return metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: label, Operator: metav1.LabelSelectorOpDoesNotExist}}}
 }
 
 // NetworkPolicies closes both namespaces except for the paths in docs/design.md, section 11.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, hostAPIPorts []int) []*networkingv1.NetworkPolicy {
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, hostAPIPorts []int, outside []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
 	system, workload := names.SystemNamespace(vc.Name), names.WorkloadNamespace(vc.Name)
 	component := func(name string) metav1.LabelSelector {
 		return metav1.LabelSelector{MatchLabels: Labels(vc, name)}
@@ -148,8 +133,10 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 			{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
 			toAPI,
 			{To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &dns)}, Ports: dnsPorts},
-			{To: internet()},
 		})
+	for i := range outside {
+		openEgress.Spec.Egress = append(openEgress.Spec.Egress, networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &outside[i]}}})
+	}
 	openEgress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
 	return []*networkingv1.NetworkPolicy{
 		policy(system, "default-deny", metav1.LabelSelector{}, nil, nil),

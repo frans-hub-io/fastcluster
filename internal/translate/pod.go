@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -60,6 +61,8 @@ type Options struct {
 	NodeSelector map[string]string
 	// APIServer and DNS are the servers of the control plane, for network policies.
 	APIServer, DNS SystemPod
+	// Egress is what Pods may reach outside the cluster. A virtual policy can only narrow it.
+	Egress []networkingv1.IPBlock
 	// ServiceLinks is the host ConfigMap with the service link variables of the Pod's namespace.
 	ServiceLinks string
 }

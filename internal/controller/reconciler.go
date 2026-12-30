@@ -42,6 +42,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
 )
 
@@ -187,7 +188,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	}
 
 	// Isolation comes before anything that can run.
-	for _, policy := range controlplane.NetworkPolicies(vc, r.Namespace, r.HostAPIPorts) {
+	for _, policy := range controlplane.NetworkPolicies(vc, r.Namespace, r.HostAPIPorts, translate.DefaultEgress()) {
 		if err := r.apply(ctx, policy); err != nil {
 			return 0, err
 		}
@@ -524,6 +525,33 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster,
 	return nil
 }
 
+// stateKeys are the keys that the operator reads from the record of the syncer. Each check returns a safe form of the
+// value, or nothing. Any other key is ignored.
+var stateKeys = map[string]func(string) string{
+	names.StatePaused: func(v string) string { return printable(v, 500) },
+	names.StateAcceptToken: func(v string) string {
+		if acceptTokenForm.MatchString(v) {
+			return v
+		}
+		return ""
+	},
+	names.StateHeldCount: func(v string) string {
+		if count, err := strconv.ParseUint(v, 10, 31); err == nil && count > 0 {
+			return strconv.FormatUint(count, 10)
+		}
+		return ""
+	},
+	names.StateHeld: func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
+}
+
+func knownState(data map[string]string) map[string]string {
+	out := map[string]string{}
+	for key, check := range stateKeys {
+		out[key] = check(data[key])
+	}
+	return out
+}
+
 // readSyncerState copies the record of the syncer into conditions. The syncer talks to an API that a developer controls,
 // so its record is not trusted: only known keys, only the expected form, and never more than fits into a condition.
 func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
@@ -531,22 +559,21 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCl
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(controlplane.SyncerState(vc)), state); err != nil {
 		return err
 	}
-	paused, reason, message := state.Data[names.StatePaused] != "", "DatabaseKnown", ""
+	known := knownState(state.Data)
+	paused, reason, message := known[names.StatePaused] != "", "DatabaseKnown", ""
 	if paused {
-		reason, message = "DatabaseUnknown", printable(state.Data[names.StatePaused], 500)
-		if token := state.Data[names.StateAcceptToken]; acceptTokenForm.MatchString(token) {
+		reason, message = "DatabaseUnknown", known[names.StatePaused]
+		if token := known[names.StateAcceptToken]; token != "" {
 			message += "; accept token " + token
 		}
 	}
 	setCondition(vc, v1alpha1.ConditionDeletionPaused, paused, reason, message)
 
-	count, err := strconv.ParseUint(state.Data[names.StateHeldCount], 10, 31)
-	held := err == nil && count > 0
+	held := known[names.StateHeldCount] != ""
 	reason, message = "None", ""
 	if held {
 		reason = "VirtualObjectMissing"
-		message = fmt.Sprintf("%d host objects have no virtual object: %s", count,
-			printable(strings.ReplaceAll(state.Data[names.StateHeld], "\n", ", "), 2000))
+		message = fmt.Sprintf("%s host objects have no virtual object: %s", known[names.StateHeldCount], known[names.StateHeld])
 	}
 	setCondition(vc, v1alpha1.ConditionHostObjectsHeld, held, reason, message)
 	return nil

@@ -28,8 +28,22 @@ const (
 	apiPort     = 443
 )
 
-// ClosedRanges are never reachable from developer Pods, except for the Pods and servers of their own cluster.
-var ClosedRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
+// closedRanges are never reachable from developer Pods, except for the Pods and servers of their own cluster.
+var closedRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
+
+// DefaultEgress is what developer Pods may reach outside their cluster: every address that is not in a closed range. The
+// host isolation and the translation of virtual policies both start from it.
+func DefaultEgress() []networkingv1.IPBlock {
+	v4, v6 := networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, networkingv1.IPBlock{CIDR: "::/0"}
+	for _, closed := range closedRanges {
+		if netip.MustParsePrefix(closed).Addr().Is4() {
+			v4.Except = append(v4.Except, closed)
+		} else {
+			v6.Except = append(v6.Except, closed)
+		}
+	}
+	return []networkingv1.IPBlock{v4, v6}
+}
 
 // SystemPod is a server of the control plane that developer Pods may reach.
 type SystemPod struct {
@@ -91,13 +105,13 @@ type policyRule struct {
 
 func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolicyPeer, ports []networkingv1.NetworkPolicyPort, ingress bool) []policyRule {
 	var peers []networkingv1.NetworkPolicyPeer
+	var blocks []policyRule
 	api, dns := false, false
 	if len(in) == 0 {
 		peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: t.pods(nil, nil)})
 		if !ingress {
 			for _, all := range []string{"0.0.0.0/0", "::/0"} {
-				block, _ := t.block(networkingv1.IPBlock{CIDR: all})
-				peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: block})
+				blocks = append(blocks, t.block(networkingv1.IPBlock{CIDR: all}, ports)...)
 			}
 		}
 		api, dns = true, true
@@ -105,17 +119,18 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 	for i, peer := range in {
 		p := path.Index(i)
 		if peer.IPBlock != nil {
-			block, inside := t.block(*peer.IPBlock)
 			toAPI := contains(*peer.IPBlock, t.opts.APIAddress)
 			api = api || toAPI
-			switch {
-			case ingress && !toAPI:
-				t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "nothing outside the cluster can reach its Pods"))
-			case ingress:
-			case block != nil:
-				peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: block})
-			case inside && !(toAPI && single(peer.IPBlock.CIDR)):
-				t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "private and link-local ranges are closed; select Pods by label"))
+			if ingress {
+				if !toAPI {
+					t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "address blocks outside the cluster cannot be opened as a source"))
+				}
+				continue
+			}
+			rules := t.block(*peer.IPBlock, ports)
+			blocks = append(blocks, rules...)
+			if len(rules) == 0 && !(toAPI && single(peer.IPBlock.CIDR)) {
+				t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "Pods of this cluster may not reach these addresses; select Pods by label"))
 			}
 			continue
 		}
@@ -130,6 +145,7 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 	if len(peers) > 0 {
 		out = append(out, policyRule{peers, ports})
 	}
+	out = append(out, blocks...)
 	switch {
 	case ingress && api:
 		out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{t.opts.APIServer.Peer}, ports})
@@ -200,26 +216,44 @@ func matches(in *metav1.LabelSelector, set map[string]string) bool {
 	return err == nil && s.Matches(labels.Set(set))
 }
 
-// block cuts the closed ranges out of an address block. It returns nil and true when nothing is left.
-func (t *policyTranslator) block(in networkingv1.IPBlock) (*networkingv1.IPBlock, bool) {
-	prefix, err := netip.ParsePrefix(in.CIDR)
-	if err != nil {
-		return nil, true
-	}
-	out := &networkingv1.IPBlock{CIDR: in.CIDR, Except: slices.Clone(in.Except)}
-	for _, text := range ClosedRanges {
-		closed := netip.MustParsePrefix(text)
-		if within(prefix, closed) {
-			return nil, true
-		}
-		if within(closed, prefix) && !slices.ContainsFunc(in.Except, func(e string) bool {
-			except, err := netip.ParsePrefix(e)
-			return err == nil && within(closed, except)
-		}) {
-			out.Except = append(out.Except, text)
+// block returns what an address block shares with the allowed ranges, and nothing when it is outside all of them.
+func (t *policyTranslator) block(in networkingv1.IPBlock, ports []networkingv1.NetworkPolicyPort) []policyRule {
+	var out []policyRule
+	for _, allowed := range t.opts.Egress {
+		if shared := intersect(in, allowed); shared != nil {
+			out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{{IPBlock: shared}}, ports})
 		}
 	}
-	return out, false
+	return out
+}
+
+// intersect takes the narrower range and the exceptions of both.
+func intersect(a, b networkingv1.IPBlock) *networkingv1.IPBlock {
+	first, errA := netip.ParsePrefix(a.CIDR)
+	second, errB := netip.ParsePrefix(b.CIDR)
+	if errA != nil || errB != nil || !first.Overlaps(second) {
+		return nil
+	}
+	narrow := first
+	if within(second, first) {
+		narrow = second
+	}
+	var except []netip.Prefix
+	for _, text := range slices.Concat(a.Except, b.Except) {
+		e, err := netip.ParsePrefix(text)
+		if err != nil || within(narrow, e) {
+			return nil
+		}
+		if !within(e, narrow) || slices.ContainsFunc(except, func(known netip.Prefix) bool { return within(e, known) }) {
+			continue
+		}
+		except = append(slices.DeleteFunc(except, func(known netip.Prefix) bool { return within(known, e) }), e)
+	}
+	out := &networkingv1.IPBlock{CIDR: narrow.String()}
+	for _, e := range except {
+		out.Except = append(out.Except, e.String())
+	}
+	return out
 }
 
 // within reports whether every address of inner is in outer.

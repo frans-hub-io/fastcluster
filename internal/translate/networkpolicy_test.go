@@ -4,7 +4,6 @@
 package translate
 
 import (
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +27,7 @@ func policyOptions() Options {
 	}
 	opts := options()
 	opts.OwnerLabels = map[string]string{names.LabelClusterUID: "uid-a"}
+	opts.Egress = DefaultEgress()
 	opts.APIServer, opts.DNS = server("apiserver", 6443), server("coredns", 5353)
 	return opts
 }
@@ -215,14 +215,60 @@ func TestPrivateAPIAddress(t *testing.T) {
 	}
 }
 
-func TestClosedRangesAreCut(t *testing.T) {
-	for _, closed := range ClosedRanges {
-		prefix := netip.MustParsePrefix(closed)
-		wide := netip.PrefixFrom(prefix.Addr(), prefix.Bits()-1).Masked()
-		block, inside := (&policyTranslator{}).block(networkingv1.IPBlock{CIDR: wide.String()})
-		if inside || contains(*block, prefix.Addr().String()) {
-			t.Errorf("%s: %+v", closed, block)
+func TestIntersect(t *testing.T) {
+	block := func(cidr string, except ...string) networkingv1.IPBlock {
+		return networkingv1.IPBlock{CIDR: cidr, Except: except}
+	}
+	for name, c := range map[string]struct {
+		a, b networkingv1.IPBlock
+		want *networkingv1.IPBlock
+	}{
+		"narrower":          {block("203.0.113.0/24"), block("0.0.0.0/0", "10.0.0.0/8"), new(block("203.0.113.0/24"))},
+		"wider":             {block("0.0.0.0/0"), block("203.0.113.0/24", "203.0.113.8/29"), new(block("203.0.113.0/24", "203.0.113.8/29"))},
+		"both exceptions":   {block("0.0.0.0/0", "8.0.0.0/8"), block("0.0.0.0/0", "10.0.0.0/8"), new(block("0.0.0.0/0", "8.0.0.0/8", "10.0.0.0/8"))},
+		"nested exceptions": {block("0.0.0.0/0", "10.1.0.0/16"), block("0.0.0.0/0", "10.0.0.0/8"), new(block("0.0.0.0/0", "10.0.0.0/8"))},
+		"inside exception":  {block("10.1.0.0/16"), block("0.0.0.0/0", "10.0.0.0/8"), nil},
+		"apart":             {block("203.0.113.0/24"), block("198.51.100.0/24"), nil},
+		"other family":      {block("0.0.0.0/0"), block("::/0"), nil},
+	} {
+		for _, got := range []*networkingv1.IPBlock{intersect(c.a, c.b), intersect(c.b, c.a)} {
+			if got != nil {
+				slices.Sort(got.Except)
+			}
+			if c.want != nil {
+				slices.Sort(c.want.Except)
+			}
+			if !equality.Semantic.DeepEqual(got, c.want) {
+				t.Errorf("%s: got %+v, want %+v", name, got, c.want)
+			}
 		}
+	}
+}
+
+// TestEgressIsOneParameter narrows the allowance and expects every translated rule to follow.
+func TestEgressIsOneParameter(t *testing.T) {
+	opts := policyOptions()
+	opts.Egress = []networkingv1.IPBlock{{CIDR: "203.0.113.0/24"}}
+	rule := func(to ...networkingv1.NetworkPolicyPeer) string {
+		p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}, Spec: networkingv1.NetworkPolicySpec{
+			Egress: []networkingv1.NetworkPolicyEgressRule{{To: to, Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(80))}}}},
+		}}
+		host, _ := NetworkPolicy(p, nil, opts)
+		return describe(host.Spec)
+	}
+	if got := rule(networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}); got != "to 203.0.113.0/24" {
+		t.Error(got)
+	}
+	if got := rule(); got != "to pods:all, to 203.0.113.0/24" {
+		t.Error(got)
+	}
+}
+
+func TestServiceWithoutSelectorSelectsNoPod(t *testing.T) {
+	host, _ := Service(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "s"}}, options())
+	virtual := pod(func(p *corev1.Pod) { p.Labels[labelNoPods] = "true" })
+	if _, ok := mustTranslate(t, virtual).Host.Labels[labelNoPods]; ok || host.Spec.Selector[labelNoPods] == "" {
+		t.Errorf("selector %v", host.Spec.Selector)
 	}
 }
 

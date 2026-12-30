@@ -66,7 +66,7 @@ func (c Cluster) options() translate.Options {
 	return translate.Options{
 		Namespace: c.workload(), OwnerLabels: c.labels(),
 		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
-		APIServer: apiServer, DNS: dns,
+		APIServer: apiServer, DNS: dns, Egress: translate.DefaultEgress(),
 	}
 }
 
