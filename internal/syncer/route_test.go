@@ -5,9 +5,12 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -136,16 +140,12 @@ func TestRouteLifecycle(t *testing.T) {
 	w.eventually("the backend is missing", func() bool {
 		return w.says("web", gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
 	})
-	if w.hostRoute("web") != nil {
-		t.Error("a route without a backend is on the host")
-	}
 	w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
-	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
 	w.eventually("the Gateway has not answered", func() bool {
 		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionUnknown, "Pending")
 	})
 	host := w.hostRoute("web")
-	if ref := host.Spec.Rules[0].BackendRefs[0]; string(ref.Name) != translate.HostName(w.namespace, "web") || ref.Namespace != nil {
+	if ref := host.Spec.Rules[0].BackendRefs[0]; string(ref.Name) != w.hostService("web").Name || ref.Namespace != nil {
 		t.Errorf("backend %+v", ref)
 	}
 	if p := host.Spec.ParentRefs; len(p) != 1 || p[0].Name != "public" || *p[0].Namespace != "gateways" || *p[0].SectionName != "https" {
@@ -221,25 +221,14 @@ func TestRefusedRouteLosesItsAddress(t *testing.T) {
 	w.eventually("the status of a route for another Gateway is empty", func() bool { return len(w.virtualRoute("web").Status.Parents) == 0 })
 }
 
-// sliceStaysAway waits long enough for the syncer to copy a slice and to delete it again.
-func (w *world) sliceStaysAway(name string) {
-	w.Helper()
-	for range 30 {
-		if w.onHost(name, &discoveryv1.EndpointSlice{}) {
-			w.Fatalf("the Gateway would use the addresses of the slice %s", name)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// TestTheGatewayNeverUsesCopiedAddresses covers both orders of a route and a Service that loses its selector.
+// TestTheGatewayNeverUsesCopiedAddresses follows a Service whose endpoints come from the developer, then from the host, and
+// from nobody. The host Service that the route names never has a copied slice.
 func TestTheGatewayNeverUsesCopiedAddresses(t *testing.T) {
 	w := routedWorld(t)
 	w.serve()
 	w.routeKind()
 	w.pod("db", nil)
 	w.run("db") // Its address is 198.51.100.77.
-	unselected := func(s *corev1.Service) { s.Spec.Selector = nil }
 	setSelector := func(selector map[string]string) {
 		t.Helper()
 		s := w.virtualService("web")
@@ -247,46 +236,44 @@ func TestTheGatewayNeverUsesCopiedAddresses(t *testing.T) {
 		s.Spec.Selector = selector
 		w.must(w.virtual.Patch(t.Context(), s, client.MergeFrom(before)))
 	}
+	unusable := func(when string) {
+		t.Helper()
+		w.eventually(when+" the route has no backend", func() bool {
+			return w.says("web", gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
+		})
+		backend := string(w.hostRoute("web").Spec.Rules[0].BackendRefs[0].Name)
+		slices := &discoveryv1.EndpointSliceList{}
+		w.must(w.host.List(t.Context(), slices, client.InNamespace(w.workload()), client.MatchingLabels{discoveryv1.LabelServiceName: backend}))
+		if len(slices.Items) != 0 || strings.HasPrefix(backend, translate.UnselectedPrefix) {
+			t.Errorf("%s the Gateway would use %s with %v", when, backend, slices.Items)
+		}
+	}
 
-	// The slice is first.
-	w.must(w.virtual.Create(t.Context(), w.service("web", unselected)))
+	w.must(w.virtual.Create(t.Context(), w.service("web", func(s *corev1.Service) { s.Spec.Selector = nil })))
 	w.confirmed("web")
 	w.must(w.virtual.Create(t.Context(), w.slice("web")))
 	w.eventually("the slice is on the host", func() bool { return len(w.addresses("web-1")) == 1 })
 	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
-	w.eventually("a Service without a selector is no backend", func() bool {
-		return w.says("web", gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
-	})
-	if w.hostRoute("web") != nil {
-		t.Fatal("the route is on the host")
-	}
+	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
+	unusable("without a selector")
 	setSelector(map[string]string{"app": "web"})
-	w.eventually("the route follows the slice", func() bool { return w.hostRoute("web") != nil })
-	if w.onHost("web-1", &discoveryv1.EndpointSlice{}) {
-		t.Fatal("the slice is still on the host")
-	}
+	w.eventually("the slice goes", func() bool { return !w.onHost("web-1", &discoveryv1.EndpointSlice{}) })
+	unusable("with a later selector")
 
-	// The route is first.
-	setSelector(nil)
-	w.eventually("the Service is reported", func() bool { return w.hasEvent(reasonInUse, "keeps its last selector") })
-	w.sliceStaysAway("web-1")
-	if translate.SelectsNoPod(w.hostService("web")) {
-		t.Error("the host Service has lost its selector")
-	}
-	w.eventually("the route is reported", func() bool {
-		return w.says("web", gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
-	})
 	w.must(w.virtual.Delete(t.Context(), w.virtualService("web")))
 	w.eventually("the Service is gone", func() bool { return w.virtualService("web") == nil && w.hostService("web") == nil })
-	w.must(w.virtual.Create(t.Context(), w.service("web", unselected)))
+	w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
 	w.confirmed("web")
+	w.eventually("the route has its backend", func() bool {
+		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionUnknown, "Pending") && !w.says("web", gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
+	})
+	if string(w.hostRoute("web").Spec.Rules[0].BackendRefs[0].Name) != w.hostService("web").Name {
+		t.Error("the route names another Service")
+	}
+	setSelector(nil)
+	w.eventually("the Service is reported", func() bool { return w.hasEvent(reasonSelector, "created with a selector") })
 	w.sliceStaysAway("web-1")
-
-	w.must(w.virtual.Delete(t.Context(), w.virtualRoute("web")))
-	w.eventually("the route is gone", func() bool { return w.hostRoute("web") == nil })
-	w.stop() // The slice waits for its next look otherwise.
-	w.start()
-	w.eventually("the slice is on the host again", func() bool { return len(w.addresses("web-1")) == 1 })
+	unusable("with a lost selector")
 }
 
 func TestBackendsWithoutAnAddress(t *testing.T) {
@@ -306,9 +293,59 @@ func TestBackendsWithoutAnAddress(t *testing.T) {
 		w.eventually(name+" is refused", func() bool {
 			return w.says(name, gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, "BackendNotFound")
 		})
-		if w.hostRoute(name) != nil {
-			t.Errorf("%s: the route is on the host", name)
+		if w.hostService(name) != nil {
+			t.Errorf("%s has a host Service", name)
 		}
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestRoutesThatCannotBeWatched has a kind that answers a small question and neither a whole list nor a watch, as after a
+// change of its definition.
+func TestRoutesThatCannotBeWatched(t *testing.T) {
+	w := routedWorld(t)
+	w.serve()
+	w.routeKind()
+	w.stop()
+	var broken atomic.Bool
+	broken.Store(true)
+	w.syncTimeout = 5 * time.Second
+	w.transport = func(next http.RoundTripper) http.RoundTripper {
+		return roundTripper(func(r *http.Request) (*http.Response, error) {
+			if broken.Load() && strings.HasSuffix(r.URL.Path, "/httproutes") && r.URL.Query().Get("limit") != "1" {
+				return nil, errors.New("the conversion of the kind does not answer")
+			}
+			return next.RoundTrip(r)
+		})
+	}
+	w.start()
+	record := func() string {
+		w.must(w.sweeper.Pods.Guard.report(t.Context()))
+		state := &corev1.ConfigMap{}
+		w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: names.SystemNamespace(w.Name), Name: names.StateConfigMap}, state))
+		return state.Data[names.StateRoutes]
+	}
+	time.Sleep(3 * w.syncTimeout) // A controller without its cache would have ended the syncer by now.
+	w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
+	w.confirmed("web")
+	w.pod("web", nil)
+	w.eventually("Pods are synchronized", func() bool { return w.hostPod("web") != nil })
+	if got := record(); got != names.RoutesUnreadable {
+		t.Errorf("the record says %q", got)
+	}
+	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
+
+	broken.Store(false)
+	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
+	if got := record(); got != "" {
+		t.Errorf("the record still says %q", got)
+	}
+	broken.Store(true)
+	if got := record(); got != names.RoutesUnreadable {
+		t.Errorf("the record does not say that the kind broke later: %q", got)
 	}
 }
 
@@ -320,6 +357,16 @@ func TestTheDefinitionOfRoutesStays(t *testing.T) {
 	crd.SetAPIVersion("apiextensions.k8s.io/v1")
 	crd.SetKind("CustomResourceDefinition")
 	w.must(virtualAPI.Get(t.Context(), client.ObjectKey{Name: routeCRD}, crd))
+	redirect := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService", "metadata": map[string]any{"name": "v9." + routeKind.Group},
+		"spec": map[string]any{
+			"group": routeKind.Group, "version": "v9", "groupPriorityMinimum": int64(100), "versionPriority": int64(10), "insecureSkipTLSVerify": true,
+			"service": map[string]any{"namespace": "default", "name": "x"},
+		},
+	}}
+	if err := virtualAPI.Create(t.Context(), redirect, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "built-in API groups") {
+		t.Errorf("another server for the group of routes: %v", err)
+	}
 	stopped := crd.DeepCopy()
 	versions, _, _ := unstructured.NestedSlice(stopped.Object, "spec", "versions")
 	for _, v := range versions {
@@ -355,8 +402,12 @@ func (w *world) routeSpecForHost() gatewayv1.HTTPRouteSpec {
 	}
 }
 
+func (w *world) routeForHost(spec gatewayv1.HTTPRouteSpec) *gatewayv1.HTTPRoute {
+	return &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "r", Labels: w.labels()}, Spec: spec}
+}
+
 func onHostDirectly(config *rest.Config, w *world, spec gatewayv1.HTTPRouteSpec) error {
-	return mustClient(config).Create(w.Context(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "r"}, Spec: spec}, client.DryRunAll)
+	return mustClient(config).Create(w.Context(), w.routeForHost(spec), client.DryRunAll)
 }
 
 // TestHostPolicyForRoutes goes past the translator, as a syncer that a developer has taken over could.
@@ -364,6 +415,7 @@ func TestHostPolicyForRoutes(t *testing.T) {
 	w := routedWorld(t)
 	const (
 		name, parent, backend, filter = "a host name must be", "the only parent is", "a backend must be", "the filter is not allowed"
+		pattern, size                 = "regular expressions", "at most 64 KiB"
 	)
 	hostname := func(text string) func(*gatewayv1.HTTPRouteSpec) {
 		return func(s *gatewayv1.HTTPRouteSpec) { s.Hostnames = []gatewayv1.Hostname{gatewayv1.Hostname(text)} }
@@ -380,6 +432,14 @@ func TestHostPolicyForRoutes(t *testing.T) {
 	}
 	filters := func(f gatewayv1.HTTPRouteFilter) func(*gatewayv1.HTTPRouteSpec) {
 		return func(s *gatewayv1.HTTPRouteSpec) { s.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{f} }
+	}
+	match := func(m gatewayv1.HTTPRouteMatch) func(*gatewayv1.HTTPRouteSpec) {
+		// The second match, for the same reason.
+		return func(s *gatewayv1.HTTPRouteSpec) { s.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{}, m} }
+	}
+	var headers []gatewayv1.HTTPHeader
+	for i := range 16 {
+		headers = append(headers, gatewayv1.HTTPHeader{Name: gatewayv1.HTTPHeaderName(fmt.Sprintf("x-%d", i)), Value: strings.Repeat("v", 4096)})
 	}
 	target := gatewayv1.BackendObjectReference{Name: "web", Port: new(gatewayv1.PortNumber(80))}
 	// The largest route that the API takes must not cost too much.
@@ -432,6 +492,16 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		"a mirror": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestMirror, RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{BackendRef: target}}), filter},
 		"an extension": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterExtensionRef,
 			ExtensionRef: &gatewayv1.LocalObjectReference{Group: "traefik.io", Kind: "Middleware", Name: "x"}}), filter},
+		"a Service with endpoints of the developer": {backends(func(b *gatewayv1.HTTPBackendRef) { b.Name = translate.UnselectedPrefix + "x" }), backend},
+		"an exact match": {match(gatewayv1.HTTPRouteMatch{Path: &gatewayv1.HTTPPathMatch{Type: new(gatewayv1.PathMatchExact), Value: new("/a")},
+			Headers: []gatewayv1.HTTPHeaderMatch{{Name: "x", Value: "y"}}, QueryParams: []gatewayv1.HTTPQueryParamMatch{{Name: "x", Value: "y"}}}), ""},
+		"a pattern for the path": {match(gatewayv1.HTTPRouteMatch{Path: &gatewayv1.HTTPPathMatch{Type: new(gatewayv1.PathMatchRegularExpression), Value: new("/(a+)+$")}}), pattern},
+		"a pattern for a header": {match(gatewayv1.HTTPRouteMatch{Headers: []gatewayv1.HTTPHeaderMatch{{Type: new(gatewayv1.HeaderMatchRegularExpression), Name: "x", Value: "(a+)+$"}}}), pattern},
+		"a pattern in the query": {match(gatewayv1.HTTPRouteMatch{QueryParams: []gatewayv1.HTTPQueryParamMatch{{Type: new(gatewayv1.QueryParamMatchRegularExpression), Name: "x", Value: "(a+)+$"}}}), pattern},
+		"timeouts": {func(s *gatewayv1.HTTPRouteSpec) {
+			s.Rules[0].Timeouts = &gatewayv1.HTTPRouteTimeouts{Request: new(gatewayv1.Duration("10s"))}
+		}, ""},
+		"many large header fields": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{Set: headers}}), size},
 	}
 	w.eventually("the policy is active", func() bool {
 		return onHostDirectly(hostConfig, w, gatewayv1.HTTPRouteSpec{}) != nil
@@ -444,6 +514,35 @@ func TestHostPolicyForRoutes(t *testing.T) {
 			if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
 				t.Errorf("%s: %s: %v", user, what, err)
 			}
+		}
+	}
+
+	for what, c := range map[string]struct {
+		change func(*unstructured.Unstructured)
+		reason string
+	}{
+		"as it is":  {func(*unstructured.Unstructured) {}, ""},
+		"no labels": {func(r *unstructured.Unstructured) { r.SetLabels(nil) }, "labels of its cluster"},
+		"the labels of another cluster": {func(r *unstructured.Unstructured) {
+			r.SetLabels(map[string]string{names.LabelCluster: "other", names.LabelClusterUID: "other"})
+		}, "labels of its cluster"},
+		"another label": {func(r *unstructured.Unstructured) {
+			labels := r.GetLabels()
+			labels["example.com/x"] = "y"
+			r.SetLabels(labels)
+		}, "no other labels and annotations"},
+		"an annotation of the translator": {func(r *unstructured.Unstructured) { r.SetAnnotations(map[string]string{translate.AnnotationUID: "u"}) }, ""},
+		"an annotation for another program": {func(r *unstructured.Unstructured) {
+			r.SetAnnotations(map[string]string{"external-dns.alpha.kubernetes.io/target": "203.0.113.12"})
+		}, "no other labels and annotations"},
+	} {
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(w.routeForHost(w.routeSpecForHost()))
+		w.must(err)
+		r := &unstructured.Unstructured{Object: object}
+		r.SetGroupVersionKind(routeKind)
+		c.change(r)
+		if err := hostAPI.Create(t.Context(), r, client.DryRunAll); c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%s: %v", what, err)
 		}
 	}
 
@@ -465,8 +564,13 @@ func TestHostPolicyForRoutes(t *testing.T) {
 	}
 
 	// The feature is switched off while a route exists.
-	existing := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "old", Finalizers: []string{"example.com/gateway"}}, Spec: w.routeSpecForHost()}
+	existing := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "old", Labels: w.labels(), Finalizers: []string{"example.com/gateway"}}, Spec: w.routeSpecForHost()}
 	w.must(hostAPI.Create(t.Context(), existing))
+	bare := existing.DeepCopy()
+	bare.Labels = nil
+	if err := hostAPI.Update(t.Context(), bare); err == nil || !strings.Contains(err.Error(), "labels of its cluster") {
+		t.Errorf("a route loses its labels: %v", err)
+	}
 	w.annotate(map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: ""})
 	w.eventually("a cluster without the feature gets no route", func() bool {
 		err := onHostDirectly(hostConfig, w, w.routeSpecForHost())
@@ -495,7 +599,7 @@ func TestHostPolicyAndTranslatorAgreeOnNames(t *testing.T) {
 	send := func(hostname string) error {
 		spec := w.routeSpecForHost()
 		spec.Hostnames = []gatewayv1.Hostname{gatewayv1.Hostname(hostname)}
-		return c.Create(t.Context(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "r"}, Spec: spec}, client.DryRunAll)
+		return c.Create(t.Context(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "r", Labels: map[string]string{names.LabelCluster: "a", names.LabelClusterUID: w.UID}}, Spec: spec}, client.DryRunAll)
 	}
 	w.eventually("the policy is active and knows the new name", func() bool {
 		return send("a."+routeDomain) == nil && send("other."+routeDomain) != nil

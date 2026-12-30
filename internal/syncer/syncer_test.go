@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -201,6 +202,9 @@ type world struct {
 	budget atomic.Int64
 	// fault refuses single requests.
 	fault atomic.Pointer[func(verb string, obj client.Object, host bool) error]
+	// transport changes the answers of the virtual API server to the syncer.
+	transport   func(http.RoundTripper) http.RoundTripper
+	syncTimeout time.Duration
 }
 
 // internet is what a cluster without spec.egress gets.
@@ -305,9 +309,13 @@ func (w *world) start() {
 		o.Cache = HostCache(w.Cluster)
 	})
 	w.must(err)
-	mgr, err := ctrl.NewManager(asSyncer(virtualConfig), ctrl.Options{
+	virtual := asSyncer(virtualConfig)
+	if w.transport != nil {
+		virtual.Wrap(w.transport)
+	}
+	mgr, err := ctrl.NewManager(virtual, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
-		Controller: config.Controller{SkipNameValidation: new(true)},
+		Controller: config.Controller{SkipNameValidation: new(true), CacheSyncTimeout: w.syncTimeout},
 	})
 	w.must(err)
 	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress, KeysAddress: keysAddress}, func(h, v Side) (Side, Side) {

@@ -8,13 +8,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,7 +28,6 @@ import (
 
 const (
 	reasonRoute = "HTTPRouteRejected"
-	reasonInUse = "ServiceInUseByRoute"
 
 	// RouteController names the one status entry that belongs to the syncer.
 	RouteController = names.Prefix + "gateway"
@@ -58,58 +54,11 @@ var routeTexts = map[gatewayv1.RouteConditionReason]string{
 	gatewayv1.RouteReasonUnsupportedProtocol:        "the host Gateway does not support the protocol of a backend",
 }
 
-// Routes keeps copied EndpointSlices away from the shared Gateway, which may reach the Pods of every cluster. A copied
-// address can go to another cluster while the syncer is down. So a host Service has either a copied slice or a route.
-// Whoever adds one of them holds the lock from its check to its write.
-type Routes struct {
-	sync.Mutex
-	Cluster Cluster
-	Host    Side
-}
-
-// uses reports whether a host route names this host Service.
-func (r *Routes) uses(ctx context.Context, service string) (bool, error) {
-	if r.Cluster.AppGateway == nil {
-		return false, nil
-	}
-	routes := &gatewayv1.HTTPRouteList{}
-	if err := r.Host.Live.List(ctx, routes, client.InNamespace(r.Cluster.workload())); err != nil {
-		return false, ignoreMissingKind(err)
-	}
-	return slices.ContainsFunc(routes.Items, func(route gatewayv1.HTTPRoute) bool { return slices.Contains(backendsOf(&route), service) }), nil
-}
-
-// copied reports whether a host Service has EndpointSlices of the syncer.
-func (r *Routes) copied(ctx context.Context, service string) (bool, error) {
-	list := &discoveryv1.EndpointSliceList{}
-	err := r.Host.Live.List(ctx, list, client.InNamespace(r.Cluster.workload()),
-		client.MatchingLabels{discoveryv1.LabelServiceName: service, discoveryv1.LabelManagedBy: translate.SliceManager})
-	return len(list.Items) > 0, err
-}
-
-func ignoreMissingKind(err error) error {
-	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
-}
-
-func backendsOf(host *gatewayv1.HTTPRoute) []string {
-	var out []string
-	for _, rule := range host.Spec.Rules {
-		for _, ref := range rule.BackendRefs {
-			out = append(out, string(ref.Name))
-		}
-	}
-	return out
-}
-
 // RouteReconciler gives applications their addresses.
 type RouteReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
-	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 
@@ -171,7 +120,11 @@ func (r *RouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return again(host, r.Cluster, func() error { return r.Guard.removeDerived(ctx, host) })
 	}
 
-	missing, live, err := r.write(ctx, req.Namespace, desired, host, found, backends)
+	missing, err := r.missing(ctx, req.Namespace, backends)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	live, err := r.write(ctx, desired, host, found)
 	if err != nil {
 		result, err := refusedObject(ctx, r.Events, virtual, err)
 		if err != nil {
@@ -185,60 +138,45 @@ func (r *RouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	result := ctrl.Result{}
 	if len(missing) > 0 {
 		markUnsynced(ctx)
-		// A copied slice disappears without an event for the route.
 		result.RequeueAfter = budgetRetry
 		conditions = append(conditions[:1], routeCondition(gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, string(gatewayv1.RouteReasonBackendNotFound),
-			shorten("a backend must be a Service of this namespace with an address and a selector; not usable: "+strings.Join(missing, ", "), 1000)))
+			shorten("a backend must be a Service of this namespace that has an address and was created with a selector; not usable: "+strings.Join(missing, ", "), 1000)))
 	}
 	return result, r.report(ctx, virtual, conditions)
 }
 
-// write brings the host route up to date and returns it with the backends that cannot be used. A backend that the host
-// route does not name yet must be usable first. One that went away later stays, and the Gateway answers with an error for
-// its share of the requests.
-func (r *RouteReconciler) write(ctx context.Context, namespace string, desired, host *gatewayv1.HTTPRoute, found bool, backends []string) (missing []string, live *gatewayv1.HTTPRoute, err error) {
-	r.Routes.Lock()
-	defer r.Routes.Unlock()
-	named, wait := backendsOf(host), false
-	for _, name := range backends {
-		ok, err := r.usable(ctx, namespace, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !ok {
-			missing = append(missing, name)
-			wait = wait || !slices.Contains(named, translate.HostName(namespace, name))
-		}
-	}
-	switch {
-	case wait && found:
-		return missing, host, nil
-	case wait:
-		return missing, nil, nil
-	case !found:
-		return missing, desired, r.Host.Create(ctx, desired)
+// write brings the host route up to date and returns it. The Gateway answers with an error for a backend that is missing.
+func (r *RouteReconciler) write(ctx context.Context, desired, host *gatewayv1.HTTPRoute, found bool) (*gatewayv1.HTTPRoute, error) {
+	if !found {
+		return desired, r.Host.Create(ctx, desired)
 	}
 	updated := host.DeepCopy()
 	updated.Spec = desired.Spec
 	if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
-		return missing, host, nil
+		return host, nil
 	}
-	return missing, updated, r.Host.Patch(ctx, updated, client.MergeFrom(host))
+	return updated, r.Host.Patch(ctx, updated, client.MergeFrom(host))
 }
 
-// usable reports whether the host itself computes the endpoints of a Service, on both sides and by live reads.
-func (r *RouteReconciler) usable(ctx context.Context, namespace, name string) (bool, error) {
-	virtual, host := &corev1.Service{}, &corev1.Service{}
-	exists, found, err := pair(ctx, r.Cluster, r.Virtual, r.Host, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: name}}, virtual, host)
-	if err != nil || !exists || !found {
-		return false, err
+// missing returns the backends without a host Service that a route may name. A Service that was created without a selector
+// has another name there.
+func (r *RouteReconciler) missing(ctx context.Context, namespace string, backends []string) (out []string, err error) {
+	for _, name := range backends {
+		virtual, host := &corev1.Service{}, &corev1.Service{}
+		exists, err := live(ctx, r.Virtual.Live, namespace, name, virtual)
+		if err != nil {
+			return nil, err
+		}
+		found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.ServiceName(namespace, name, true), host)
+		if err != nil {
+			return nil, err
+		}
+		if !exists || !found || !r.Cluster.matches(host, virtual) || !virtual.DeletionTimestamp.IsZero() || !host.DeletionTimestamp.IsZero() ||
+			!translate.NeedsHostService(virtual) || len(virtual.Spec.Selector) == 0 {
+			out = append(out, name)
+		}
 	}
-	if !translate.NeedsHostService(virtual) || len(virtual.Spec.Selector) == 0 || !virtual.DeletionTimestamp.IsZero() ||
-		!r.Cluster.matches(host, virtual) || !host.DeletionTimestamp.IsZero() || translate.SelectsNoPod(host) {
-		return false, nil
-	}
-	copied, err := r.Routes.copied(ctx, host.Name)
-	return !copied, err
+	return out, nil
 }
 
 func routeCondition(kind gatewayv1.RouteConditionType, status metav1.ConditionStatus, reason, message string) metav1.Condition {

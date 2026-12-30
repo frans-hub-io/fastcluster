@@ -31,6 +31,11 @@ const (
 
 	hashLength = 16
 	slugLength = 63 - 1 - hashLength
+
+	// UnselectedPrefix starts the name of a host Service whose endpoints come from the developer. The host admission
+	// policies know such a Service by this name alone: only there may the syncer write EndpointSlices, and no route may
+	// name one, because the shared Gateway may connect to any address.
+	UnselectedPrefix = "unselected-"
 )
 
 func hash(s string) string {
@@ -40,12 +45,26 @@ func hash(s string) string {
 
 // HostName returns the host name of a virtual object. The hash covers namespace and name; a slash cannot occur
 // in either, so different objects have different inputs.
-func HostName(namespace, name string) string {
-	slug := strings.ReplaceAll(name, ".", "-")
-	if len(slug) > slugLength {
-		slug = slug[:slugLength]
+func HostName(namespace, name string) string { return hostName("", namespace, name) }
+
+func hostName(prefix, namespace, name string) string {
+	slug, limit := strings.ReplaceAll(name, ".", "-"), slugLength-len(prefix)
+	if len(slug) > limit {
+		slug = slug[:limit]
 	}
-	return strings.TrimRight(slug, "-") + "-" + hash(namespace+"/"+name)
+	return prefix + strings.TrimRight(slug, "-") + "-" + hash(namespace+"/"+name)
+}
+
+// ServiceName is HostName for a Service. A Service keeps the name that it was created with, because the address belongs to
+// the host Service.
+func ServiceName(namespace, name string, selector bool) string {
+	if !selector {
+		return hostName(UnselectedPrefix, namespace, name)
+	}
+	if out := HostName(namespace, name); !strings.HasPrefix(out, UnselectedPrefix) {
+		return out
+	}
+	return hostName("s-", namespace, name)
 }
 
 // NamespaceHash is the value of LabelNamespace.

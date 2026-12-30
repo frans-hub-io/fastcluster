@@ -177,10 +177,19 @@ spec:
       expression: "request.operation == 'DELETE' ? [] : object.spec.?ingress.orValue([])"
     - name: egress
       expression: "request.operation == 'DELETE' ? [] : object.spec.?egress.orValue([])"
+    - name: selected
+      expression: "request.operation == 'DELETE' ? {} : {'podSelector': object.spec.?podSelector.orValue({})}"
+    - name: peers
+      expression: "variables.ingress.map(r, r.?from.orValue([])) + variables.egress.map(r, r.?to.orValue([])) + [[variables.selected]]"
+    - name: size
+      expression: >-
+        (variables.ingress + variables.egress).map(r, 10 + 10 * r.?ports.orValue([]).size()).sum() + variables.peers.map(l, l.map(p, 18 + p.?ipBlock.?cidr.orValue('').size() + p.?ipBlock.?except.orValue([]).map(e, 3 + e.size()).sum() + [p.?podSelector.orValue({}), p.?namespaceSelector.orValue({})].map(s, s.?matchLabels.orValue({}).map(k, 6 + k.size() + s.matchLabels[k].size()).sum() + s.?matchExpressions.orValue([]).map(e, 20 + e.key.size() + e.?values.orValue([]).map(v, 3 + v.size()).sum()).sum()).sum()).sum()).sum()
   validations:
     - expression: >-
-        (request.operation == 'CREATE' || 'fastcluster.franshub.io/virtual-uid' in oldObject.metadata.?annotations.orValue({})) && (request.operation == 'DELETE' || 'fastcluster.franshub.io/virtual-uid' in object.metadata.?annotations.orValue({}))
+        (request.operation == 'CREATE' || oldObject.metadata.?annotations[?'fastcluster.franshub.io/virtual-uid'].orValue('') != '') && (request.operation == 'DELETE' || object.metadata.?annotations[?'fastcluster.franshub.io/virtual-uid'].orValue('') != '')
       message: the syncer manages only translated NetworkPolicies
+    - expression: variables.size <= 65536
+      message: a translated NetworkPolicy has at most 64 KiB
     - expression: >-
         request.operation == 'DELETE' || ['fastcluster.franshub.io/cluster', 'fastcluster.franshub.io/cluster-uid'].all(l, object.metadata.?labels[?l].orValue('') == namespaceObject.metadata.?labels[?l].orValue('-'))
       message: a translated NetworkPolicy carries the labels of its cluster
@@ -234,8 +243,8 @@ spec:
         resources: ["*"]
         scope: Namespaced
   matchConditions:
-    - name: new-spec
-      expression: request.operation == 'CREATE' || object.?spec != oldObject.?spec
+    - name: changed
+      expression: request.operation == 'CREATE' || object.?spec != oldObject.?spec || object.metadata.?labels != oldObject.metadata.?labels || object.metadata.?annotations != oldObject.metadata.?annotations
   variables:
     - name: route
       expression: request.resource.group == 'gateway.networking.k8s.io' && request.resource.resource == 'httproutes'
@@ -253,11 +262,28 @@ spec:
       expression: "variables.hostnames.map(h, h.endsWith('.' + variables.domain) ? h.substring(0, h.size() - variables.domain.size() - 1) : '')"
     - name: rules
       expression: "variables.route ? object.spec.?rules.orValue([]) : []"
+    - name: size
+      expression: >-
+        variables.rules.map(r, 20 * r.?backendRefs.orValue([]).size() + r.?matches.orValue([]).map(m, 10 + m.?path.?value.orValue('').size() + (m.?headers.orValue([]) + m.?queryParams.orValue([])).map(h, 20 + h.name.size() + h.value.size()).sum()).sum() + r.?filters.orValue([]).map(f, 10 + [f.?requestHeaderModifier.orValue({}), f.?responseHeaderModifier.orValue({})].map(h, (h.?set.orValue([]) + h.?add.orValue([])).map(v, 20 + v.name.size() + v.value.size()).sum() + h.?remove.orValue([]).map(n, 3 + n.size()).sum()).sum()).sum()).sum()
   validations:
     - expression: variables.route
       message: HTTPRoute is the only kind of the Gateway API here
     - expression: variables.open
       message: this cluster has no addresses for applications
+    - expression: >-
+        ['fastcluster.franshub.io/cluster', 'fastcluster.franshub.io/cluster-uid'].all(l, object.metadata.?labels[?l].orValue('') == namespaceObject.metadata.?labels[?l].orValue('-'))
+      message: a route carries the labels of its cluster
+    - expression: >-
+        object.metadata.?labels.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/')) && object.metadata.?annotations.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/'))
+      message: a route has no other labels and annotations than those of FastCluster
+    - expression: >-
+        !variables.route || (object.spec.all(k, k in ['parentRefs', 'hostnames', 'rules']) && variables.rules.all(r, r.all(k, k in ['name', 'matches', 'filters', 'backendRefs', 'timeouts'])))
+      message: the route has a field that is not allowed
+    - expression: variables.size <= 65536
+      message: a route has at most 64 KiB
+    - expression: >-
+        variables.rules.all(r, r.?matches.orValue([]).all(m, m.?path.?type.orValue('PathPrefix') in ['PathPrefix', 'Exact'] && (m.?headers.orValue([]) + m.?queryParams.orValue([])).all(h, h.?type.orValue('Exact') == 'Exact')))
+      message: regular expressions are not allowed in a route
     - expression: >-
         !variables.open || (variables.hostnames.size() > 0 && variables.hostnames.all(h, h.size() <= 253) && variables.firstLabels.all(l, l.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') && !l.startsWith('xn--') && (l == variables.cluster || (l.endsWith('--' + variables.cluster) && l.substring(0, l.size() - variables.cluster.size() - 2).matches('[a-z0-9]$')))))
       message: a host name must be <cluster>.<domain> or <label>--<cluster>.<domain>
@@ -265,8 +291,8 @@ spec:
         !variables.open || (object.spec.?parentRefs.orValue([]).size() == 1 && object.spec.parentRefs.all(p, p.?group.orValue('gateway.networking.k8s.io') == 'gateway.networking.k8s.io' && p.?kind.orValue('Gateway') == 'Gateway' && !has(p.port) && p.?namespace.orValue('') + '/' + p.name + '/' + p.?sectionName.orValue('') == variables.parent))
       message: the only parent is the listener of the shared Gateway
     - expression: >-
-        variables.rules.all(r, r.?backendRefs.orValue([]).all(b, b.?group.orValue('') == '' && b.?kind.orValue('Service') == 'Service' && b.?namespace.orValue(request.namespace) == request.namespace && b.?filters.orValue([]).size() == 0))
-      message: a backend must be a Service of the same namespace without filters
+        variables.rules.all(r, r.?backendRefs.orValue([]).all(b, b.?group.orValue('') == '' && b.?kind.orValue('Service') == 'Service' && b.?namespace.orValue(request.namespace) == request.namespace && b.?filters.orValue([]).size() == 0 && !b.name.startsWith('unselected-')))
+      message: a backend must be a Service of the same namespace whose endpoints the host computes, without filters
     - expression: >-
         variables.rules.all(r, r.?filters.orValue([]).all(f, f.type in ['RequestHeaderModifier', 'ResponseHeaderModifier', 'RequestRedirect', 'URLRewrite']))
       message: the filter is not allowed
@@ -279,4 +305,66 @@ metadata:
     {{- include "fastcluster.labels" . | nindent 4 }}
 spec:
   policyName: fastcluster-workload-routes
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-syncer-objects
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/workload
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services", "persistentvolumeclaims"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["networkpolicies"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes"]
+      - apiGroups: ["discovery.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["endpointslices"]
+  matchConditions:
+    - name: syncer
+      expression: request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer')
+  variables:
+    - name: slices
+      expression: "request.resource.resource != 'endpointslices' ? [] : request.operation == 'CREATE' ? [object] : request.operation == 'DELETE' ? [oldObject] : [object, oldObject]"
+    - name: read
+      expression: request.resource.resource in ['networkpolicies', 'httproutes']
+  validations:
+    - expression: >-
+        variables.slices.all(s, s.metadata.?labels[?'endpointslice.kubernetes.io/managed-by'].orValue('') == 'syncer.fastcluster.franshub.io' && s.metadata.?labels[?'kubernetes.io/service-name'].orValue('').startsWith('unselected-'))
+      message: the syncer writes EndpointSlices only for Services that were created without a selector
+    - expression: >-
+        request.operation == 'DELETE' || !('fastcluster.franshub.io/component' in object.metadata.?labels.orValue({}))
+      message: only the operator marks objects as a component
+    - expression: >-
+        !variables.read || (object.metadata.?labels.orValue({}).size() <= 8 && object.metadata.?annotations.orValue({}).size() <= 8 && object.metadata.?annotations.orValue({}).all(k, object.metadata.annotations[k].size() <= 253))
+      message: the metadata of the object is too large
+    - expression: >-
+        !variables.read || (object.metadata.?finalizers.orValue([]).size() == 0 && object.metadata.?ownerReferences.orValue([]).size() == 0 && object.metadata.?managedFields.orValue([]).size() <= 16)
+      message: the object has finalizers, owners or too many field managers
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-syncer-objects
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-syncer-objects
   validationActions: ["Deny"]

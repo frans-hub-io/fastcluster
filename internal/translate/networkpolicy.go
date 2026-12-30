@@ -4,6 +4,7 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -197,7 +198,24 @@ func NetworkPolicy(virtual *networkingv1.NetworkPolicy, namespaces []corev1.Name
 			host.Spec.Egress = append(host.Spec.Egress, networkingv1.NetworkPolicyEgressRule{To: r.peers, Ports: r.ports})
 		}
 	}
+	if tooLarge(host.Spec) {
+		// Without rules the policy opens nothing, and the marks of the Pods close them.
+		host.Spec.PodSelector, host.Spec.Ingress, host.Spec.Egress = *t.pods(nil, []string{virtual.Namespace}), nil, nil
+		t.refused = field.ErrorList{field.Forbidden(path, tooLargeText)}
+	}
 	return host, t.refused
+}
+
+// maxSpec limits what the operator has to read of one NetworkPolicy or HTTPRoute, as JSON. The host admission policies have
+// the same limit.
+const (
+	maxSpec      = 64 << 10
+	tooLargeText = "larger than 64 KiB on the host"
+)
+
+func tooLarge(spec any) bool {
+	data, err := json.Marshal(spec)
+	return err != nil || len(data) > maxSpec
 }
 
 type policyTranslator struct {

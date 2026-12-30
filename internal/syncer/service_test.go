@@ -56,11 +56,11 @@ func (w *world) virtualService(name string) *corev1.Service {
 }
 
 func (w *world) hostService(name string) *corev1.Service {
-	s := &corev1.Service{}
-	if w.host.Get(context.Background(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName(w.namespace, name)}, s) != nil {
+	hosts, err := hostServices(context.Background(), w.host, w.Cluster, w.namespace, name)
+	if err != nil || len(hosts) == 0 {
 		return nil
 	}
-	return s
+	return hosts[0]
 }
 
 // serve waits until the webhook answers.
@@ -222,6 +222,32 @@ func TestServiceStoredDuringTheReview(t *testing.T) {
 	}
 }
 
+// TestReservationUnderTheOtherName leaves a reservation of a Service with a selector and creates one without.
+func TestReservationUnderTheOtherName(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	w.stop()
+	left, _ := translate.Service(w.service("web", nil), w.options())
+	delete(left.Annotations, translate.AnnotationUID)
+	left.Annotations[AnnotationPending] = time.Now().Add(-pendingLimit + 10*time.Second).UTC().Format(time.RFC3339)
+	w.must(w.host.Create(t.Context(), left))
+	w.start()
+	w.eventually("the Service is created", func() bool {
+		err := w.virtual.Create(context.Background(), w.service("web", func(s *corev1.Service) { s.Spec.Selector = nil }))
+		return err == nil || apierrors.IsAlreadyExists(err)
+	})
+	w.eventually("only the right host Service is left", func() bool {
+		hosts, err := hostServices(context.Background(), w.host, w.Cluster, w.namespace, "web")
+		return err == nil && len(hosts) == 1 && translate.TakesSlices(hosts[0]) && hosts[0].Spec.ClusterIP == w.virtualService("web").Spec.ClusterIP && !pending(hosts[0])
+	})
+	if err := w.virtual.Create(t.Context(), w.service("web", nil)); !apierrors.IsAlreadyExists(err) {
+		t.Errorf("a second create with a selector: %v", err)
+	}
+	if hosts, _ := hostServices(t.Context(), w.host, w.Cluster, w.namespace, "web"); len(hosts) != 1 {
+		t.Errorf("%d host Services after a refused create", len(hosts))
+	}
+}
+
 func TestAddressChangedByAnotherWebhookAndLostHostService(t *testing.T) {
 	w := newWorld(t)
 	w.serve()
@@ -378,7 +404,7 @@ func TestServicesInDefault(t *testing.T) {
 	generated := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", GenerateName: "kubernetes-"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
 	w.must(w.virtual.Create(t.Context(), generated))
 	host := &corev1.Service{}
-	w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName("default", generated.Name)}, host))
+	w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.ServiceName("default", generated.Name, false)}, host))
 	if host.Spec.ClusterIP != generated.Spec.ClusterIP {
 		t.Error("addresses differ")
 	}
@@ -386,7 +412,7 @@ func TestServicesInDefault(t *testing.T) {
 	w.eventually("it is gone", func() bool {
 		return apierrors.IsNotFound(w.virtual.Get(context.Background(), client.ObjectKeyFromObject(generated), &corev1.Service{}))
 	})
-	if w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName("default", "kubernetes")}, host) == nil {
+	if w.host.Get(t.Context(), client.ObjectKey{Namespace: w.workload(), Name: translate.ServiceName("default", "kubernetes", false)}, host) == nil {
 		t.Error("default/kubernetes has a host Service")
 	}
 }

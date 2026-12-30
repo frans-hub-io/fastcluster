@@ -18,6 +18,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -85,7 +86,7 @@ func (c Cluster) inspect(object runtime.Object) review {
 		r.refused = findings("spec", problems, noVolume)
 	case *networkingv1.NetworkPolicy:
 		_, problems := translate.NetworkPolicy(o, nil, c.options())
-		r.refused = findings("spec", problems, "the Pods stay closed for this peer")
+		r.refused = findings("spec", problems, "the Pods stay closed for it")
 	case *unstructured.Unstructured:
 		if c.AppGateway != nil && o.GroupVersionKind() == routeKind {
 			r.object = &gatewayv1.HTTPRoute{}
@@ -274,20 +275,21 @@ func waiting(object runtime.Object) bool {
 	return !ok || !prebound(pod.Spec) && len(pod.Spec.SchedulingGates) == 0
 }
 
-// refusedFields lists the fields that are refused now, one in a line, with their kind and the number of objects.
-func (g *Guard) refusedFields(ctx context.Context) (string, error) {
+// refusedFields lists the fields that are refused now, one in a line, with their kind and the number of objects. It also
+// reports whether the cluster has routes that the syncer cannot read.
+func (g *Guard) refusedFields(ctx context.Context) (refused string, unreadable bool, err error) {
 	type entry struct{ kind, path string }
 	counts := map[entry]int{}
 	cluster, err := g.Cluster.withEgress(ctx, g.Host)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	lists := map[string]client.ObjectList{
 		"Pod": &corev1.PodList{}, "PersistentVolumeClaim": &corev1.PersistentVolumeClaimList{}, "NetworkPolicy": &networkingv1.NetworkPolicyList{},
 	}
 	for _, list := range lists {
 		if err := g.Virtual.List(ctx, list); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if g.Cluster.AppGateway != nil {
@@ -296,9 +298,12 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 		routes.SetGroupVersionKind(routeKind.GroupVersion().WithKind("HTTPRouteList"))
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if g.Virtual.Live.List(ctx, routes) == nil {
+		err := g.Virtual.Live.List(ctx, routes)
+		if err == nil {
 			lists[routeKind.Kind] = routes
 		}
+		// The operator itself reports a kind that is missing.
+		unreadable = g.routesBlocked.Load() || err != nil && !meta.IsNoMatchError(err) && !apierrors.IsNotFound(err)
 	}
 	for kind, list := range lists {
 		if err := meta.EachListItem(list, func(object runtime.Object) error {
@@ -315,7 +320,7 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 			}
 			return nil
 		}); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	entries := make([]entry, 0, len(counts))
@@ -329,5 +334,5 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 	for _, e := range entries[:min(len(entries), names.MaxRefused)] {
 		lines = append(lines, fmt.Sprintf("%s %d %s", e.kind, counts[e], e.path))
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), unreadable, nil
 }

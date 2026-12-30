@@ -43,7 +43,9 @@ type Guard struct {
 	Host, Virtual Side
 
 	checked, healthy atomic.Bool
-	paused           atomic.Pointer[string]
+	// routesBlocked says that the routes of the virtual cluster cannot be watched.
+	routesBlocked atomic.Bool
+	paused        atomic.Pointer[string]
 }
 
 // Writable reports whether host writes are allowed, from memory.

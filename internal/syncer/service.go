@@ -24,14 +24,16 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
-const reasonAddress = "ServiceAddressConflict"
+const (
+	reasonAddress  = "ServiceAddressConflict"
+	reasonSelector = "ServiceSelectorRemoved"
+)
 
 // ServiceReconciler confirms what the webhook reserved and follows later changes.
 type ServiceReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
-	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 }
@@ -46,20 +48,66 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	host := &corev1.Service{}
-	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.HostName(req.Namespace, req.Name), host)
+	hosts, err := hostServices(ctx, r.Host.Live, r.Cluster, req.Namespace, req.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !exists {
-		if !found || !r.Cluster.owns(host) {
+	host := &corev1.Service{}
+	if exists {
+		if !validIdentity(virtual) {
 			return ctrl.Result{}, nil
 		}
-		return r.expire(ctx, req, host)
+		// Two requests at one time, or a request after a failed one, can leave a reservation under the other name.
+		i := slices.IndexFunc(hosts, func(h *corev1.Service) bool {
+			return r.Cluster.matches(h, virtual) || pending(h) && h.Spec.ClusterIP == virtual.Spec.ClusterIP
+		})
+		if len(hosts) > 0 {
+			host = hosts[max(i, 0)]
+			hosts = slices.Delete(hosts, max(i, 0), max(i, 0)+1)
+		}
 	}
-	if !validIdentity(virtual) {
-		return ctrl.Result{}, nil
+	result := ctrl.Result{}
+	for _, other := range hosts {
+		if !r.Cluster.owns(other) {
+			continue
+		}
+		later, err := r.expire(ctx, other)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		result = sooner(result, later)
 	}
+	if !exists {
+		return result, nil
+	}
+	later, err := r.follow(ctx, virtual, host, host.Name != "")
+	return sooner(result, later), err
+}
+
+func sooner(a, b ctrl.Result) ctrl.Result {
+	if a.RequeueAfter == 0 || b.RequeueAfter > 0 && b.RequeueAfter < a.RequeueAfter {
+		return b
+	}
+	return a
+}
+
+// hostServices reads the host Services that a virtual one can have. There is one at most, except for reservations.
+func hostServices(ctx context.Context, reader client.Reader, c Cluster, namespace, name string) (out []*corev1.Service, err error) {
+	for _, selector := range []bool{true, false} {
+		host := &corev1.Service{}
+		found, err := live(ctx, reader, c.workload(), translate.ServiceName(namespace, name, selector), host)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			out = append(out, host)
+		}
+	}
+	return out, nil
+}
+
+// follow brings the host Service in line with the virtual one.
+func (r *ServiceReconciler) follow(ctx context.Context, virtual, host *corev1.Service, found bool) (ctrl.Result, error) {
 	if found && !r.Cluster.owns(host) {
 		r.event(ctx, virtual, reasonConflict, "the name is taken on the host")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
@@ -87,7 +135,7 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	case !matches:
 		if pending(host) {
 			r.event(ctx, virtual, reasonAddress, "a webhook changed the address that the cluster chose; delete the Service and fix the webhook")
-			return r.expire(ctx, req, host)
+			return r.expire(ctx, host)
 		}
 		r.event(ctx, virtual, reasonConflict, "the host keeps a Service of this name from an earlier state of the cluster")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
@@ -102,18 +150,9 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	updated := host.DeepCopy()
 	copyService(updated, desired)
 	result := ctrl.Result{}
-	if translate.SelectsNoPod(updated) && !translate.SelectsNoPod(host) {
-		// Without the selector the addresses would come from the developer, and the shared Gateway would use them.
-		r.Routes.Lock()
-		defer r.Routes.Unlock()
-		used, err := r.Routes.uses(ctx, host.Name)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if used {
-			r.event(ctx, virtual, reasonInUse, "an HTTPRoute uses this Service, so it keeps its last selector; delete the route or set a selector")
-			updated.Spec.Selector, result.RequeueAfter = host.Spec.Selector, budgetRetry
-		}
+	if len(virtual.Spec.Selector) == 0 && !translate.TakesSlices(updated) {
+		r.event(ctx, virtual, reasonSelector, "a Service that was created with a selector gets no endpoints without one; set a selector or create the Service again")
+		result.RequeueAfter = budgetRetry
 	}
 	if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
 		return result, nil
@@ -141,7 +180,7 @@ func (r *ServiceReconciler) confirm(ctx context.Context, virtual, host *corev1.S
 }
 
 // expire removes a reservation whose Service was never stored. It holds no data. Anything else is held.
-func (r *ServiceReconciler) expire(ctx context.Context, req ctrl.Request, host *corev1.Service) (ctrl.Result, error) {
+func (r *ServiceReconciler) expire(ctx context.Context, host *corev1.Service) (ctrl.Result, error) {
 	if !pending(host) {
 		log.FromContext(ctx).Info("Holding a host Service without a virtual Service", "hostService", host.Name)
 		return ctrl.Result{}, nil

@@ -514,3 +514,18 @@ func TestHostName(t *testing.T) {
 		seen[got] = fmt.Sprint(in)
 	}
 }
+
+// TestServiceNamesTellWhereTheEndpointsComeFrom looks for a Service with a selector whose name says the opposite.
+func TestServiceNamesTellWhereTheEndpointsComeFrom(t *testing.T) {
+	for _, name := range []string{"web", "unselected", "unselected-", "unselected-web", "unselected.web", UnselectedPrefix + strings.Repeat("x", 60), strings.Repeat("x", 63)} {
+		selected, unselected := ServiceName("shop", name, true), ServiceName("shop", name, false)
+		if strings.HasPrefix(selected, UnselectedPrefix) || !strings.HasPrefix(unselected, UnselectedPrefix) || selected == ServiceName("bank", name, true) {
+			t.Errorf("%s: %s and %s", name, selected, unselected)
+		}
+		for _, got := range []string{selected, unselected} {
+			if errs := validation.IsDNS1123Label(got); len(errs) > 0 {
+				t.Errorf("%s: %s %v", name, got, errs)
+			}
+		}
+	}
+}

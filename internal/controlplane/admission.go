@@ -214,8 +214,12 @@ webhooks:
 
 // builtinPolicies guard the API groups of Kubernetes, the resources of running Pods, our finalizer and HTTPRoute.
 func builtinPolicies(in staticInput) []byte {
-	quoted := make([]string, len(BuiltinGroups))
-	for i, group := range BuiltinGroups {
+	groups := BuiltinGroups
+	if in.routes {
+		groups = append(slices.Clone(groups), "gateway.networking.k8s.io")
+	}
+	quoted := make([]string, len(groups))
+	for i, group := range groups {
 		quoted[i] = "'" + group + "'"
 	}
 	out := fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1

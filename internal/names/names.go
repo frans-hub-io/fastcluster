@@ -83,6 +83,9 @@ const (
 	StateHeldCount   = "heldCount"
 	StateAcceptToken = "acceptToken"
 	StateRefused     = "refused"
+	StateRoutes      = "routes"
+	// RoutesUnreadable is the only value of StateRoutes.
+	RoutesUnreadable = "unreadable"
 	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
 	MaxRefused = 20
 	// GatewayPolicy is the NetworkPolicy that lets the shared Gateway reach the Pods of a cluster.

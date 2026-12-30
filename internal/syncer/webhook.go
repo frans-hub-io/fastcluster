@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -233,12 +234,16 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 		desired.Annotations[AnnotationPending] = w.Now().UTC().Format(time.RFC3339)
 	}
 	for range 3 {
-		current := &corev1.Service{}
-		found, err := live(ctx, w.Host.Live, desired.Namespace, desired.Name, current)
+		hosts, err := hostServices(ctx, w.Host.Live, w.Cluster, virtual.Namespace, virtual.Name)
 		if err != nil {
 			return refuse(w.failed(ctx, err))
 		}
-		if !found {
+		// A Service that is stored keeps its host name. A reservation counts only for the name that this one needs.
+		i := slices.IndexFunc(hosts, func(h *corev1.Service) bool { return h.Annotations[translate.AnnotationUID] != "" })
+		if i < 0 {
+			i = slices.IndexFunc(hosts, func(h *corev1.Service) bool { return h.Name == desired.Name })
+		}
+		if i < 0 {
 			if virtual.Spec.ClusterIP != "" {
 				return refuse(deny(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid, "spec.clusterIP: the address is chosen by the cluster and cannot be set"))
 			}
@@ -258,6 +263,7 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 				return refuse(w.failed(ctx, err))
 			}
 		}
+		current := hosts[i]
 		owner := current.Annotations[translate.AnnotationUID]
 		switch {
 		case !w.Cluster.owns(current):

@@ -37,7 +37,6 @@ type EndpointSliceReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
-	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 
@@ -55,8 +54,6 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		r.notices.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
-	r.Routes.Lock()
-	defer r.Routes.Unlock()
 	virtual, host := &discoveryv1.EndpointSlice{}, &discoveryv1.EndpointSlice{}
 	exists, found, err := pair(ctx, r.Cluster, r.Virtual, r.Host, req, virtual, host)
 	if err != nil {
@@ -68,23 +65,12 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 	}
-	later := ctrl.Result{}
-	if wanted {
-		used, err := r.Routes.uses(ctx, translate.HostName(req.Namespace, service))
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if used {
-			markUnsynced(ctx)
-			wanted, later.RequeueAfter = false, budgetRetry
-		}
-	}
 	if !wanted {
 		r.notices.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
-			return later, nil
+			return ctrl.Result{}, nil
 		}
-		return later, r.Guard.removeDerived(ctx, host)
+		return ctrl.Result{}, r.Guard.removeDerived(ctx, host)
 	}
 	if found && (!r.Cluster.matches(host, virtual) || host.AddressType != virtual.AddressType) {
 		return again(host, r.Cluster, func() error { return r.Guard.removeDerived(ctx, host) })
@@ -145,7 +131,7 @@ func (r *EndpointSliceReconciler) idle(ctx context.Context, req ctrl.Request) (b
 }
 
 // withoutSelector asks both sides. While the host Service still selects Pods, the host keeps its own slices for it, and a
-// copy would add to them.
+// copy would add to them. The host takes copies only for a Service that was created without a selector.
 func (r *EndpointSliceReconciler) withoutSelector(ctx context.Context, namespace, name string) (bool, error) {
 	service, host := &corev1.Service{}, &corev1.Service{}
 	if err := r.Virtual.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, service); err != nil {
@@ -154,8 +140,8 @@ func (r *EndpointSliceReconciler) withoutSelector(ctx context.Context, namespace
 	if !translate.NeedsHostService(service) || len(service.Spec.Selector) > 0 || !service.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
-	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.HostName(namespace, name), host)
-	return found && r.Cluster.matches(host, service) && translate.SelectsNoPod(host), err
+	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.ServiceName(namespace, name, false), host)
+	return found && r.Cluster.matches(host, service) && translate.TakesSlices(host), err
 }
 
 // podOf finds the running Pod of this cluster that has an address now. Another cluster can get the address next.
@@ -217,7 +203,7 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if len(problems) > 0 {
 		markUnsynced(ctx)
 		result.RequeueAfter = noticePeriod
-		note := "these peers allow nothing: " + problems.ToAggregate().Error()
+		note := "these parts allow nothing: " + problems.ToAggregate().Error()
 		if r.notices.first(virtual, note, r.Now()) {
 			r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reasonPolicy, "Sync", "%s", shorten(note, 1000))
 		}
