@@ -145,28 +145,33 @@ echo "== the second cluster"
 check "it has an application too" eventually apply_to vb "$WORK/other.yaml"
 check "which runs" eventually vb wait pod other --for=condition=Ready --timeout=60s
 route thief "web--$A.$DOMAIN" "{name: other, port: 80}" > "$WORK/thief.yaml"
+route foreign "foreign--$B.$DOMAIN" "{name: other, port: 80}" > "$WORK/own.yaml"
 route foreign "foreign--$B.$DOMAIN" "{name: web, namespace: vc-$A, port: 80}" > "$WORK/foreign.yaml"
 route good "good--$B.$DOMAIN" "{name: other, port: 80}" > "$WORK/good.yaml"
 check "the name of the first cluster gets a warning" eventually value_has "Warning: spec.hostnames[0]" apply_to vb "$WORK/thief.yaml"
 check "and is refused" eventually value_is UnsupportedValue reason vb thief Accepted
+check "a route with a backend of its own is taken" eventually apply_to vb "$WORK/own.yaml"
+check "and serves it" eventually value_is other get "foreign--$B.$DOMAIN" hostname
 check "a backend of the first cluster is sent" eventually apply_to vb "$WORK/foreign.yaml"
 check "and is refused too" eventually value_is UnsupportedValue reason vb foreign Accepted
 check "its own name is taken" eventually apply_to vb "$WORK/good.yaml"
 check "and answers" eventually value_is other get "good--$B.$DOMAIN" hostname
 check "the first cluster keeps its name" eventually value_is web get "web--$A.$DOMAIN" hostname
-check "the refused backend serves nothing" eventually value_is 404 code "foreign--$B.$DOMAIN"
+check "the refused route has lost its address" eventually value_is 404 code "foreign--$B.$DOMAIN"
 check "one route of the second cluster is on the host" value_is 1 host_routes "$B"
 
 echo "== past the syncer"
 route direct "web--$A.$DOMAIN" "{name: web, port: 80}" | sed 's/{name: shared, namespace: fastcluster}/{name: shared, namespace: gateway, sectionName: apps}/' > "$WORK/direct.yaml"
 check "the host refuses the name of another cluster" fails_with "a host name must be" kubectl -n "vc-$B" create -f "$WORK/direct.yaml"
-kubectl -n default create -f "$WORK/direct.yaml" > /dev/null
-check "the listener takes no route from another namespace" eventually value_is NotAllowedByListeners kubectl -n default get httproute direct \
-  -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].reason}'
-kubectl -n default delete httproute direct > /dev/null
+for namespace in "vc-$B-system" default; do
+  kubectl -n "$namespace" create -f "$WORK/direct.yaml" > /dev/null
+  check "the listener takes no route from $namespace" eventually value_is NotAllowedByListeners kubectl -n "$namespace" get httproute direct \
+    -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].reason}'
+  kubectl -n "$namespace" delete httproute direct > /dev/null
+done
 
 echo "== Services without Pods of their own"
-address=$(kubectl -n "vc-$A" get pods -o jsonpath='{.items[0].status.podIP}')
+address=$(kubectl -n "vc-$B" get pods -o jsonpath='{.items[0].status.podIP}')
 cat > "$WORK/services.yaml" <<YAML
 apiVersion: v1
 kind: Service
@@ -191,12 +196,37 @@ metadata: {name: external}
 spec: {type: ExternalName, externalName: web.vc-$A.svc.cluster.local, ports: [{port: 80}]}
 YAML
 check "the Services are created" eventually apply_to vb "$WORK/services.yaml"
+copied() { kubectl -n "vc-$B" get endpointslices -l endpointslice.kubernetes.io/managed-by=syncer.fastcluster.franshub.io -o jsonpath="{.items[*]$1}"; }
+check "the endpoints of the developer are on the host" eventually value_is "$address" copied '.endpoints[*].addresses[*]'
+check "and serve the cluster itself" eventually vb exec other -- /agnhost connect --timeout=3s manual.default.svc.cluster.local:80
 for name in manual headless external; do
   route "$name" "$name--$B.$DOMAIN" "{name: $name, port: 80}" > "$WORK/$name.yaml"
   check "a route to $name is sent" eventually apply_to vb "$WORK/$name.yaml"
   check "$name is no backend" eventually value_is BackendNotFound reason vb "$name" ResolvedRefs
-  check "$name serves nothing" eventually value_is 404 code "$name--$B.$DOMAIN"
+  check "the Gateway knows the route to $name and has nothing behind it" eventually value_is 500 code "$name--$B.$DOMAIN"
 done
+unselected=$(copied '.metadata.labels.kubernetes\.io/service-name')
+selected=$(kubectl -n "vc-$B" get svc -o json | jq -r '.items[].metadata | select(.annotations["fastcluster.franshub.io/virtual-name"] == "other") | .name')
+UID_B=$(kubectl get vc "$B" -o jsonpath='{.metadata.uid}')
+labels="fastcluster.franshub.io/cluster: $B, fastcluster.franshub.io/cluster-uid: $UID_B"
+as_syncer() { kubectl --as="system:serviceaccount:vc-$B-system:syncer" -n "vc-$B" create --dry-run=server -f -; }
+to_service() {
+  route direct "direct--$B.$DOMAIN" "{name: $1, port: 80}" | sed -e 's/{name: shared, namespace: fastcluster}/{name: shared, namespace: gateway, sectionName: apps}/' \
+    -e "s|{name: direct}|{name: direct, labels: {$labels}}|" | as_syncer
+}
+slice_for() {
+  as_syncer <<YAML
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: direct, labels: {$labels, kubernetes.io/service-name: $1, endpointslice.kubernetes.io/managed-by: syncer.fastcluster.franshub.io}}
+addressType: IPv4
+endpoints: [{addresses: ["203.0.113.10"]}]
+YAML
+}
+check "the host takes a route to a Service with a selector" to_service "$selected"
+check "and none to one without" fails_with "a backend must be a Service" to_service "$unselected"
+check "the host takes endpoints for a Service without a selector" slice_for "$unselected"
+check "and none for one with a selector" fails_with "only for Services that were created without a selector" slice_for "$selected"
 
 echo "== NetworkPolicies"
 cat > "$WORK/closed.yaml" <<YAML
@@ -224,10 +254,16 @@ check "the operator lists the address" long_wait value_is "[\"web--$A.$DOMAIN\"]
 check "the route is deleted" eventually va -n default delete httproute web --ignore-not-found
 check "the address is gone" eventually value_is 404 code "web--$A.$DOMAIN"
 check "nothing is left on the host" eventually value_is 0 host_routes "$A"
+kubectl -n gateway run twin --image="$TOOLS" --labels=app.kubernetes.io/name=traefik -- pause > /dev/null
+kubectl -n gateway wait pod twin --for=condition=Ready --timeout=180s > /dev/null
+from_gateway() { kubectl -n gateway exec twin -- /agnhost connect --timeout=3s "$address:8080"; }
+check "a Pod with the labels of the Gateway reaches the second cluster" eventually from_gateway
 kubectl patch vc "$B" --type merge -p '{"spec":{"routing":{"gateway":"None"}}}' > /dev/null
 check "the feature is switched off" eventually value_is 0 host_routes "$B"
 check "the address of the second cluster is gone" eventually value_is 404 code "good--$B.$DOMAIN"
 check "and the way from the Gateway is closed" eventually fails_with NotFound kubectl -n "vc-$B" get networkpolicy workload-gateway
+check "the Gateway cannot connect any more" eventually value_has TIMEOUT from_gateway
+kubectl -n gateway delete pod twin --now > /dev/null
 
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 upgrade --set appGateway.listener=,appGateway.domain=,appGateway.pods= > /dev/null

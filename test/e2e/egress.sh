@@ -92,6 +92,15 @@ spec:
 YAML
 kubectl -n "vc-$B" wait pod probe --for=condition=Ready --timeout=120s > /dev/null
 FOREIGN=$(kubectl -n "vc-$B" get pod probe -o jsonpath='{.status.podIP}')
+kubectl -n "vc-$B" apply -f - > /dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: e2e-open}
+spec: {podSelector: {}, policyTypes: [Ingress], ingress: [{}]}
+YAML
+kubectl -n default run e2e-visitor --image="$TOOLS" -- pause > /dev/null
+kubectl -n default wait pod e2e-visitor --for=condition=Ready --timeout=120s > /dev/null
+check "a Pod of another cluster lets everybody in" eventually kubectl -n default exec e2e-visitor -- /agnhost connect --timeout=3s "$FOREIGN:8080"
 HOST_POD=$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[0].status.podIP}')
 reach() { va exec client -- /agnhost connect --timeout=3s "$@"; }
 blocked() { value_has TIMEOUT reach "$@"; }
@@ -101,9 +110,10 @@ opens() {
   "$1" | python3 -c '
 import ipaddress, json, sys
 address = ipaddress.ip_address(sys.argv[1])
-blocks = [p["ipBlock"] for r in json.load(sys.stdin)["spec"].get("egress", []) for p in r.get("to", []) if "ipBlock" in p]
+rules = json.load(sys.stdin)["spec"].get("egress") or []
+blocks = [p["ipBlock"] for r in rules for p in r.get("to") or [] if "ipBlock" in p]
 within = lambda cidr: address in ipaddress.ip_network(cidr)
-print(any(within(b["cidr"]) and not any(map(within, b.get("except", []))) for b in blocks))' "$2"
+print(any(not r.get("to") for r in rules) or any(within(b["cidr"]) and not any(map(within, b.get("except", []))) for b in blocks))' "$2"
 }
 platform_closed() {
   local node policy address
@@ -168,7 +178,10 @@ check "the host refuses another address" value_has "that spec.egress of the clus
 
 echo "== change"
 syncer_pod() { kubectl -n "vc-$A-system" get pods -l fastcluster.franshub.io/component=syncer -o jsonpath='{.items[*].metadata.uid}'; }
-applied() { value_is "$1" kubectl get vc "$A" -o jsonpath='{.status.conditions[?(@.type=="EgressApplied")].status}'; }
+applied_now() {
+  kubectl get vc "$A" -o json | jq -r '.metadata.generation as $now | .status.conditions[] | select(.type == "EgressApplied") | .status + (if .observedGeneration == $now then "" else " for an older spec" end)'
+}
+applied() { value_is "$1" applied_now; }
 SYNCER=$(syncer_pod)
 kubectl patch vc "$A" --type merge -p "{\"spec\":{\"egress\":{\"internet\":true,\"allow\":[{\"cidr\":\"$OTHER/32\"},{\"cidr\":\"$KIND\",\"ports\":[{\"protocol\":\"TCP\",\"port\":10250}]}]}}}" > /dev/null
 check "a running Pod reaches the new address" long_wait reach "$OTHER:8080"
@@ -200,5 +213,8 @@ check "the allowance is applied without a syncer" eventually applied True
 check "still no syncer runs" value_is "" syncer_pod
 kubectl -n "vc-$A-system" delete quota no-pods > /dev/null
 
+check "the other Pod still lets everybody in" eventually kubectl -n default exec e2e-visitor -- /agnhost connect --timeout=3s "$FOREIGN:8080"
+
+kubectl -n default delete pod e2e-visitor --now > /dev/null
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 exit "$FAILED"
