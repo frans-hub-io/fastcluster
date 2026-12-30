@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use axum::http::{Method, header};
@@ -742,6 +743,19 @@ async fn a_request_from_before_the_end_creates_no_token() {
         app.sql("update platform_api_tokens set revoked_at = now()")
             .await;
     }
+    // The record of a token comes before the token. A refusal after it names the same id.
+    let ids = async |action: &str| -> BTreeSet<String> {
+        let events = app.audit_events(action).await;
+        let ids: BTreeSet<_> = events
+            .iter()
+            .map(|e| e["detail"]["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids.len(), events.len());
+        ids
+    };
+    let (created, denied) = (ids("token.create").await, ids("token.create.denied").await);
+    assert_eq!((created.len(), denied.len()), (16, 14));
+    assert!(denied.is_subset(&created));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

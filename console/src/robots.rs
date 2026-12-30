@@ -205,13 +205,14 @@ pub async fn create_token(
     request: Result<model::CreateToken, ApiError>,
 ) -> Result<model::CreatedToken, ApiError> {
     detached(async move {
+        let mut recorded = None;
         let result = async {
             require_sign_in(&caller)?;
             let robot = found(&s, &caller, &name).await?;
-            tokens::issue(&s, &caller, Holder::Robot(&robot), request?).await
+            tokens::issue(&s, &caller, Holder::Robot(&robot), request?, &mut recorded).await
         }
         .await;
-        refused(&s, &caller, "token.create", Some(&name.to_string()), result).await
+        tokens::not_created(&s, &caller, Some(&name.to_string()), recorded, result).await
     })
     .await
 }

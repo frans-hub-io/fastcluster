@@ -13,7 +13,7 @@ use crate::db::{Grant, Robot};
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::model::{self, Sensitive};
 use crate::robots;
-use crate::service::{detached, refused};
+use crate::service::{detached, refused, refused_with};
 
 pub const PREFIX: &str = "fc_";
 const DEFAULT_DAYS: u32 = 30;
@@ -146,16 +146,30 @@ pub async fn create(
     request: Result<model::CreateToken, ApiError>,
 ) -> Result<model::CreatedToken, ApiError> {
     detached(async move {
-        let result = create_inner(&s, &caller, request).await;
-        refused(&s, &caller, "token.create", None, result).await
+        let mut recorded = None;
+        let result = create_inner(&s, &caller, request, &mut recorded).await;
+        not_created(&s, &caller, None, recorded, result).await
     })
     .await
+}
+
+/// The audit log has a token before it exists. When there is none in the end, the refusal names the same id.
+pub async fn not_created<T>(
+    s: &AppState,
+    caller: &Caller,
+    robot: Option<&str>,
+    recorded: Option<Uuid>,
+    result: Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let more = recorded.map_or(json!({}), |id| json!({"id": id}));
+    refused_with(s, caller, "token.create", robot, more, result).await
 }
 
 async fn create_inner(
     s: &AppState,
     caller: &Caller,
     request: Result<model::CreateToken, ApiError>,
+    recorded: &mut Option<Uuid>,
 ) -> Result<model::CreatedToken, ApiError> {
     caller.require_anywhere(TOKENS_WRITE)?;
     let owner = caller.person.clone().filter(|_| caller.signed_in());
@@ -167,7 +181,7 @@ async fn create_inner(
     })?;
     let req = request?;
     let holder = Holder::Person(&owner);
-    issue(s, caller, holder, req).await
+    issue(s, caller, holder, req, recorded).await
 }
 
 /// Whom a new token acts for.
@@ -190,12 +204,14 @@ pub fn description(text: Option<String>) -> Result<Option<String>, ApiError> {
     Ok(text)
 }
 
-/// The caller has been checked: a signed-in person for themselves, or somebody who manages the robot.
+/// The caller has been checked: a signed-in person for themselves, or somebody who manages the robot. `recorded` gets the
+/// id as soon as the audit log has it.
 pub async fn issue(
     s: &AppState,
     caller: &Caller,
     holder: Holder<'_>,
     req: model::CreateToken,
+    recorded: &mut Option<Uuid>,
 ) -> Result<model::CreatedToken, ApiError> {
     let bad = |m: &str| error(ErrorCode::BadRequest, m);
     let creator = caller.person_id.ok_or_else(ApiError::unauthorized)?;
@@ -336,6 +352,7 @@ pub async fn issue(
         )
         .await
         .map_err(|_| unavailable("the audit log"))?;
+    *recorded = Some(id);
     // The token comes before its grant: it does nothing without one, and whoever finds the grant also finds the token.
     if !svc.store().create(&token, now).await.map_err(store_error)? {
         return Err(ApiError::internal());

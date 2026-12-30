@@ -54,8 +54,21 @@ pub async fn refused<T>(
     target: Option<&str>,
     result: Result<T, ApiError>,
 ) -> Result<T, ApiError> {
+    refused_with(s, caller, action, target, json!({}), result).await
+}
+
+/// Records a refusal with more detail than its reason.
+pub async fn refused_with<T>(
+    s: &AppState,
+    caller: &Caller,
+    action: &str,
+    target: Option<&str>,
+    mut detail: Value,
+    result: Result<T, ApiError>,
+) -> Result<T, ApiError> {
     if let Err(e) = &result {
-        let mut detail = json!({"reason": e.body().code, "status": e.status().as_u16()});
+        detail["reason"] = json!(e.body().code);
+        detail["status"] = json!(e.status().as_u16());
         let mut cluster = target;
         if !(action.starts_with("cluster.") || action == "credential.issue") {
             detail["target"] = json!(cluster.take().map(|t| bounded(t, 64)));
@@ -495,13 +508,14 @@ async fn create_inner(
         let _ = lock.commit().await;
         created?
     };
-    if !foreign {
-        detail["uid"] = json!(uid_of(&created));
-        let _ = s
-            .audit
-            .record(caller, "cluster.create", Some(name), detail)
-            .await;
-    }
+    // The record of a cluster for somebody else is older than its UID, so a second one has it.
+    let action = if foreign {
+        "cluster.created"
+    } else {
+        "cluster.create"
+    };
+    detail["uid"] = json!(uid_of(&created));
+    let _ = s.audit.record(caller, action, Some(name), detail).await;
     Ok(view(s, caller, &created))
 }
 

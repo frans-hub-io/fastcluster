@@ -192,7 +192,8 @@ virtual cluster is returned as data, shortened and marked as untrusted.
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
   The record comes before the change for a new token, for a cluster that is created for another owner, and for every change
-  to a cluster of somebody else. Without the record nothing happens.
+  to a cluster of somebody else. Without the record nothing happens. When a token is then not created, `token.create.denied`
+  has the same `id`. When the cluster exists, `cluster.created` adds its `uid`.
 - **Virtual API events**: the API server of each virtual cluster writes Kubernetes audit events at level `Metadata` to standard output,
   so the host log pipeline collects who did what inside. Request bodies are never recorded, because they can hold Secrets.
 

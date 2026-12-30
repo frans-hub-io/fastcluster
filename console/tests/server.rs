@@ -132,7 +132,13 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
     let created = app.audit_events("cluster.create").await;
     assert_eq!(created[0]["detail"]["createdBy"], admin_name);
     assert_eq!(created[0]["detail"]["owner"], owner);
-    app.operator(&name).await;
+    let (uid, _) = app.operator(&name).await;
+    let done = app.audit_events("cluster.created").await;
+    assert_eq!((created.len(), done.len()), (1, 1));
+    assert_eq!(
+        (&done[0]["scope"], &done[0]["detail"]["uid"]),
+        (&json!(name), &json!(uid))
+    );
     assert_eq!(
         app.get(&format!("/api/v1/clusters/{name}"), &admin)
             .await
