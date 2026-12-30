@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
@@ -60,12 +61,20 @@ var (
 func TestMain(m *testing.M) {
 	ctrl.SetLogger(zap.New(zap.WriteTo(os.Stderr)))
 	_ = clientgoscheme.AddToScheme(scheme)
+	_ = gatewayv1.Install(scheme)
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		fmt.Println("KUBEBUILDER_ASSETS is not set, only unit tests run; run make test")
 		os.Exit(m.Run())
 	}
 	haveServers = true
 	hostEnv, virtualEnv := &envtest.Environment{}, &envtest.Environment{}
+	for _, resource := range []string{"httproutes", "referencegrants"} {
+		path, err := testenv.GatewayCRD(resource)
+		if err != nil {
+			panic(err)
+		}
+		hostEnv.CRDDirectoryPaths = append(hostEnv.CRDDirectoryPaths, path)
+	}
 	dir, err := os.MkdirTemp("", "syncer")
 	if err != nil {
 		panic(err)
@@ -142,7 +151,7 @@ func writeFiles(dir string) error {
 		return err
 	}
 	files := map[string][]byte{}
-	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}) {
+	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}, true) {
 		files[controlplane.AdmissionPaths()[key]] = data
 	}
 	syncer, err := controlplane.SyncerSecret(vc, addresses, root, nil, now)

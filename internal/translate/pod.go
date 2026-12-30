@@ -63,6 +63,8 @@ type Options struct {
 	APIServer, DNS SystemPod
 	// Egress is what Pods may reach outside the cluster. A virtual policy can only narrow it.
 	Egress []networkingv1.IPBlock
+	// Addresses are for the routes of applications.
+	Addresses Addresses
 	// ServiceLinks is the host ConfigMap with the service link variables of the Pod's namespace.
 	ServiceLinks string
 }

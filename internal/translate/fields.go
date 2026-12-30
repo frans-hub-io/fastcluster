@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // reported are the kinds whose refused fields reach the status of the VirtualCluster.
@@ -17,6 +18,7 @@ var reported = map[string]reflect.Type{
 	"Pod":                   reflect.TypeFor[corev1.Pod](),
 	"PersistentVolumeClaim": reflect.TypeFor[corev1.PersistentVolumeClaim](),
 	"NetworkPolicy":         reflect.TypeFor[networkingv1.NetworkPolicy](),
+	"HTTPRoute":             reflect.TypeFor[gatewayv1.HTTPRoute](),
 }
 
 var (

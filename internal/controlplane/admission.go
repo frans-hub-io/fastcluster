@@ -58,6 +58,8 @@ type staticInput struct {
 	dir, host string
 	servingCA []byte
 	client    pki.KeyPair
+	// routes says whether the syncer needs the HTTPRoute kind.
+	routes bool
 }
 
 // staticFiles are the files of the admission configuration: the key in the Secret, the path below the directory and the
@@ -75,11 +77,11 @@ var staticFiles = []struct {
 
 // AdmissionFiles returns the admission configuration of the virtual API server, by the key in its Secret. The objects in
 // it are loaded from files, so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
-// is the address and port of the webhook.
-func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair) map[string][]byte {
+// is the address and port of the webhook. routes adds what a cluster with application addresses needs.
+func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair, routes bool) map[string][]byte {
 	out := map[string][]byte{}
 	for _, file := range staticFiles {
-		out[file.key] = file.build(staticInput{dir, host, servingCA, client})
+		out[file.key] = file.build(staticInput{dir, host, servingCA, client, routes})
 	}
 	return out
 }
@@ -203,16 +205,20 @@ webhooks:
     apiVersions: [v1]
     operations: [CREATE, UPDATE]
     resources: [networkpolicies, ingresses]
+  - apiGroups: [gateway.networking.k8s.io]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [httproutes]
 `, in.host, base64.StdEncoding.EncodeToString(in.servingCA), SyncerUser)
 }
 
-// builtinPolicies guard the API groups of Kubernetes, the resources of running Pods and our finalizer.
-func builtinPolicies(staticInput) []byte {
+// builtinPolicies guard the API groups of Kubernetes, the resources of running Pods, our finalizer and HTTPRoute.
+func builtinPolicies(in staticInput) []byte {
 	quoted := make([]string, len(BuiltinGroups))
 	for i, group := range BuiltinGroups {
 		quoted[i] = "'" + group + "'"
 	}
-	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+	out := fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: builtin-apis.static.k8s.io
@@ -290,4 +296,8 @@ spec:
   policyName: finalizer.static.k8s.io
   validationActions: [Deny]
 `, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer)
+	if in.routes {
+		out = append(out, routePolicy...)
+	}
+	return out
 }

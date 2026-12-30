@@ -24,6 +24,10 @@ const (
 	AnnotationOwner = Prefix + "owner"
 	// AnnotationLastActivity is when somebody last used a VirtualCluster. The console or an administrator writes it.
 	AnnotationLastActivity = Prefix + "last-activity"
+	// AnnotationRouteDomain and AnnotationRouteParent, as <namespace>/<name>/<listener>, are on the namespace of a cluster with
+	// application addresses. The host admission policy compares routes with them.
+	AnnotationRouteDomain = Prefix + "route-domain"
+	AnnotationRouteParent = Prefix + "route-parent"
 	// AnnotationSpecHash records the hash of the desired object.
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
@@ -64,6 +68,8 @@ const (
 	StateRefused     = "refused"
 	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
 	MaxRefused = 20
+	// GatewayPolicy is the NetworkPolicy that lets the shared Gateway reach the Pods of a cluster.
+	GatewayPolicy = "workload-gateway"
 	// DNSService is the Service of the virtual DNS server.
 	DNSService = "kube-dns"
 

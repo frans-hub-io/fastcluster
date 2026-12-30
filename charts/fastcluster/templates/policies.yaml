@@ -202,3 +202,69 @@ metadata:
 spec:
   policyName: fastcluster-workload-networkpolicies
   validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-workload-routes
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/workload
+          operator: Exists
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*"]
+  matchConditions:
+    - name: new-spec
+      expression: request.operation == 'CREATE' || object.?spec != oldObject.?spec
+  variables:
+    - name: route
+      expression: request.resource.group == 'gateway.networking.k8s.io' && request.resource.resource == 'httproutes'
+    - name: cluster
+      expression: namespaceObject.metadata.?labels[?'fastcluster.franshub.io/cluster'].orValue('')
+    - name: domain
+      expression: namespaceObject.metadata.?annotations[?'fastcluster.franshub.io/route-domain'].orValue('')
+    - name: parent
+      expression: namespaceObject.metadata.?annotations[?'fastcluster.franshub.io/route-parent'].orValue('')
+    - name: open
+      expression: variables.route && variables.cluster != '' && variables.domain != '' && variables.parent != ''
+    - name: hostnames
+      expression: "variables.route ? object.spec.?hostnames.orValue([]) : []"
+    - name: firstLabels
+      expression: "variables.hostnames.map(h, h.endsWith('.' + variables.domain) ? h.substring(0, h.size() - variables.domain.size() - 1) : '')"
+    - name: rules
+      expression: "variables.route ? object.spec.?rules.orValue([]) : []"
+  validations:
+    - expression: variables.route
+      message: HTTPRoute is the only kind of the Gateway API here
+    - expression: variables.open
+      message: this cluster has no addresses for applications
+    - expression: >-
+        !variables.open || (variables.hostnames.size() > 0 && variables.hostnames.all(h, h.size() <= 253) && variables.firstLabels.all(l, l.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') && !l.startsWith('xn--') && (l == variables.cluster || (l.endsWith('--' + variables.cluster) && l.substring(0, l.size() - variables.cluster.size() - 2).matches('[a-z0-9]$')))))
+      message: a host name must be <cluster>.<domain> or <label>--<cluster>.<domain>
+    - expression: >-
+        !variables.open || (object.spec.?parentRefs.orValue([]).size() == 1 && object.spec.parentRefs.all(p, p.?group.orValue('gateway.networking.k8s.io') == 'gateway.networking.k8s.io' && p.?kind.orValue('Gateway') == 'Gateway' && !has(p.port) && p.?namespace.orValue('') + '/' + p.name + '/' + p.?sectionName.orValue('') == variables.parent))
+      message: the only parent is the listener of the shared Gateway
+    - expression: >-
+        variables.rules.all(r, r.?backendRefs.orValue([]).all(b, b.?group.orValue('') == '' && b.?kind.orValue('Service') == 'Service' && b.?namespace.orValue(request.namespace) == request.namespace && b.?filters.orValue([]).size() == 0))
+      message: a backend must be a Service of the same namespace without filters
+    - expression: >-
+        variables.rules.all(r, r.?filters.orValue([]).all(f, f.type in ['RequestHeaderModifier', 'ResponseHeaderModifier', 'RequestRedirect', 'URLRewrite']))
+      message: the filter is not allowed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-workload-routes
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-workload-routes
+  validationActions: ["Deny"]

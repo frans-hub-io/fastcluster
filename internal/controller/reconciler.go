@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
@@ -69,6 +70,8 @@ type Reconciler struct {
 	ServiceAccount string
 	// VirtualClient connects to a virtual API server as administrator.
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
+	// VirtualDynamic is VirtualClient for kinds that Kubernetes does not have itself.
+	VirtualDynamic func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
 	// ConsoleServiceAccount in the namespace of the operator may read the developer kubeconfigs. Empty means no console.
 	ConsoleServiceAccount string
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
@@ -228,7 +231,8 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		return 0, err
 	}
 
-	if err := r.routing(ctx, vc); err != nil {
+	settings, err := r.routing(ctx, vc)
+	if err != nil {
 		return 0, err
 	}
 
@@ -242,7 +246,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
-		controlplane.Syncer(vc, r.Images, r.Settings, egress, addresses, certs.syncerHash),
+		controlplane.Syncer(vc, r.Images, settings, egress, addresses, certs.syncerHash),
 	}); err != nil {
 		return 0, err
 	}
@@ -258,6 +262,9 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if ready {
 		if err := r.bootstrap(ctx, vc, certs.root); err != nil {
 			return 0, virtualapi.Error(err)
+		}
+		if controlplane.Routed(vc, settings) {
+			r.installRoutes(ctx, vc, certs.root)
 		}
 		// These two can start only after bootstrap has given them their rights.
 		for _, name := range []string{names.ComponentSyncer, names.ComponentDNS} {
@@ -564,15 +571,23 @@ func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, kin
 
 // ConnectVirtual connects through the in-cluster Service with a certificate that is valid for minutes.
 func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
+	config, err := virtualConfig(vc, root)
+	if err != nil {
+		return nil, err
+	}
+	return virtualapi.NewClient(config, maxVirtualAnswer)
+}
+
+func virtualConfig(vc *v1alpha1.VirtualCluster, root map[string][]byte) (*rest.Config, error) {
 	cert, err := controlplane.OperatorCert(root, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	return virtualapi.NewClient(&rest.Config{
+	return &rest.Config{
 		Host:            "https://" + names.APIHost(vc.Name),
 		TLSClientConfig: rest.TLSClientConfig{CAData: root["serving-ca.crt"], CertData: cert.Cert, KeyData: cert.Key},
 		Timeout:         5 * time.Second,
-	}, maxVirtualAnswer)
+	}, nil
 }
 
 // announce records an event when the cluster becomes ready, stops being ready or gets another reason for that.

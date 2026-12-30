@@ -329,7 +329,7 @@ spec:
                 default:
                   gateway: None
                 description: Routing gives applications an address on a Gateway of
-                  the host. The field has no effect yet.
+                  the host.
                 properties:
                   gateway:
                     default: None

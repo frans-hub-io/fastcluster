@@ -67,7 +67,7 @@ type VirtualClusterSpec struct {
 	// +kubebuilder:default={internet: true}
 	Egress Egress `json:"egress,omitempty"`
 
-	// Routing gives applications an address on a Gateway of the host. The field has no effect yet.
+	// Routing gives applications an address on a Gateway of the host.
 	// +kubebuilder:default={gateway: "None"}
 	Routing Routing `json:"routing,omitempty"`
 

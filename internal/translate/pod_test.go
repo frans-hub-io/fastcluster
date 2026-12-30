@@ -208,7 +208,7 @@ func fill(v reflect.Value) bool {
 		v.SetString("x7")
 	case reflect.Bool:
 		v.SetBool(!v.Bool())
-	case reflect.Int32, reflect.Int64:
+	case reflect.Int, reflect.Int32, reflect.Int64:
 		v.SetInt(7)
 	case reflect.Map:
 		m := reflect.MakeMap(v.Type())

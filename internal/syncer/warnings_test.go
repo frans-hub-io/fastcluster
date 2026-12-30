@@ -152,7 +152,7 @@ func TestWarningsNameTheField(t *testing.T) {
 		return p
 	}
 	routed := testCluster()
-	routed.AppGateway = &controlplane.Listener{}
+	routed.AppGateway, routed.AppDomain = &controlplane.Listener{}, "apps.example.com"
 	for name, c := range map[string]struct {
 		cluster Cluster
 		object  client.Object
@@ -171,6 +171,9 @@ func TestWarningsNameTheField(t *testing.T) {
 		"ClusterIP":     {testCluster(), &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP}}, nil},
 		"Ingress":       {testCluster(), ingress(""), []string{"spec: an Ingress has no effect here"}},
 		"routed":        {routed, ingress(""), []string{"spec: an Ingress has no effect here; use an HTTPRoute"}},
+		"route":         {routed, route("", marker, "web--b.apps.example.com"), []string{"spec.hostnames[0]: not available here; the route gets no address"}},
+		"good route":    {routed, route("", marker, "web--a.apps.example.com"), nil},
+		"no Gateway":    {testCluster(), route("", marker, "web--b.apps.example.com"), nil},
 		"other kind":    {testCluster(), &corev1.ConfigMap{Data: map[string]string{marker: marker}}, nil},
 	} {
 		if got := ask(t, NewWarnings(c.cluster), c.object); !slices.Equal(got, c.want) {
@@ -327,8 +330,9 @@ func TestWarningsReachTheDeveloper(t *testing.T) {
 
 // TestHandlerAndSyncerNameTheSameFields sends the same objects to both and compares the warnings with the record.
 func TestHandlerAndSyncerNameTheSameFields(t *testing.T) {
-	w := newWorld(t)
+	w := routedWorld(t)
 	w.serve()
+	w.routeKind()
 	developer, heard := listening(virtualConfig)
 	pod := func(name string, change func(*corev1.PodSpec)) client.Object {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: name}, Spec: podSpec(change)}
@@ -351,6 +355,7 @@ func TestHandlerAndSyncerNameTheSameFields(t *testing.T) {
 		claim(w.namespace, "class", func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new(marker) }),
 		claim(w.namespace, "good", func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new("fast") }),
 		fromBlock(w.namespace, "block"),
+		route(w.namespace, "taken", "other."+routeDomain), route(w.namespace, "good", w.Name+"."+routeDomain),
 	}
 	want := map[string]int{}
 	for _, object := range objects {
@@ -371,7 +376,7 @@ func TestHandlerAndSyncerNameTheSameFields(t *testing.T) {
 			want[strings.TrimPrefix(fmt.Sprintf("%T", object), "*v1.")+" "+path]++
 		}
 	}
-	if len(want) != 6 {
+	if len(want) != 7 {
 		t.Errorf("warnings %v", want)
 	}
 	w.eventually("the good Pod and claim are accepted, the others refused", func() bool {

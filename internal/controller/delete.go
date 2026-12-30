@@ -105,6 +105,9 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 			return false, err
 		}
 	}
+	if err := r.deleteRoutes(ctx, ns.Name); err != nil {
+		return false, err
+	}
 	before := ns.DeepCopy()
 	ns.Labels[names.LabelRetained] = "true"
 	ns.Annotations = merge(ns.Annotations, map[string]string{names.AnnotationOwner: string(vc.Spec.Owner.Kind) + "/" + vc.Spec.Owner.Name})

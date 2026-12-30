@@ -47,6 +47,8 @@ func TestIsReportedField(t *testing.T) {
 		{"Pod", "spec.nodeSelector[*]", true},
 		{"PersistentVolumeClaim", "spec.storageClassName", true},
 		{"NetworkPolicy", "spec.ingress[*].from[*].ipBlock", true},
+		{"HTTPRoute", "spec.rules[*].backendRefs[*].namespace", true},
+		{"HTTPRoute", "spec.hostnames[*]", true},
 		{"Pod", "spec.containers[0].ports[*].hostPort", false},
 		{"Pod", "spec.nodeSelector[pool]", false},
 		{"Pod", "spec.storageClassName", false},

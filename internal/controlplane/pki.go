@@ -124,7 +124,7 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []str
 		"sa.pub":                 root["sa.pub"],
 		"authentication.yaml":    authenticationConfig(vc, s),
 	}
-	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
+	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook, Routed(vc, s)))
 	return data, nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
@@ -52,7 +53,7 @@ type Cluster struct {
 	NodeSelector map[string]string
 	// Egress is what Pods may reach outside the cluster.
 	Egress []networkingv1.IPBlock
-	// AppGateway and AppDomain give applications an address. They have no effect yet.
+	// AppGateway and AppDomain give applications an address. Without them the syncer handles no routes.
 	AppGateway *controlplane.Listener
 	AppDomain  string
 }
@@ -69,10 +70,17 @@ func (c Cluster) owns(obj metav1.Object) bool {
 
 func (c Cluster) options() translate.Options {
 	apiServer, dns := controlplane.SystemPods(c.Name, c.UID)
+	addresses := translate.Addresses{Cluster: c.Name, Domain: c.AppDomain}
+	if g := c.AppGateway; g != nil {
+		addresses.Parent = gatewayv1.ParentReference{
+			Group: new(gatewayv1.Group(gatewayv1.GroupName)), Kind: new(gatewayv1.Kind("Gateway")),
+			Namespace: new(gatewayv1.Namespace(g.Namespace)), Name: gatewayv1.ObjectName(g.Name), SectionName: new(gatewayv1.SectionName(g.Section)),
+		}
+	}
 	return translate.Options{
 		Namespace: c.workload(), OwnerLabels: c.labels(),
 		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
-		APIServer: apiServer, DNS: dns, Egress: c.Egress,
+		APIServer: apiServer, DNS: dns, Egress: c.Egress, Addresses: addresses,
 	}
 }
 

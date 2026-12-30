@@ -19,10 +19,12 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -73,6 +75,12 @@ func (c Cluster) inspect(object runtime.Object) review {
 	case *networkingv1.NetworkPolicy:
 		_, problems := translate.NetworkPolicy(o, nil, c.options())
 		r.refuse("spec", problems, "the Pods stay closed for this peer")
+	case *unstructured.Unstructured:
+		if c.AppGateway != nil && o.GroupVersionKind() == routeKind {
+			r.object = &gatewayv1.HTTPRoute{}
+			_, _, problems := translate.HTTPRoute(o, c.options())
+			r.refuse("spec", problems, "the route gets no address")
+		}
 	case *corev1.Service:
 		if translate.NeedsHostService(o) {
 			_, r.ignored = translate.Service(o, c.options())
@@ -153,7 +161,7 @@ func (h *Warnings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not an AdmissionReview", http.StatusBadRequest)
 		return
 	}
-	object, _, err := clientgoscheme.Codecs.UniversalDeserializer().Decode(in.Request.Object.Raw, nil, nil)
+	object, err := decode(in.Request.Object.Raw)
 	if err != nil {
 		http.Error(w, "unknown object", http.StatusBadRequest)
 		return
@@ -162,6 +170,16 @@ func (h *Warnings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Response.Warnings = h.warnings(object, in.Request.Namespace)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// decode reads every kind of Kubernetes with its type, and an HTTPRoute without one, as the syncer does.
+func decode(raw []byte) (runtime.Object, error) {
+	object, kind, err := clientgoscheme.Codecs.UniversalDeserializer().Decode(raw, nil, nil)
+	if kind == nil || *kind != routeKind {
+		return object, err
+	}
+	route := &unstructured.Unstructured{}
+	return route, route.UnmarshalJSON(raw)
 }
 
 func (h *Warnings) warnings(object runtime.Object, namespace string) []string {
@@ -206,19 +224,32 @@ func waiting(object runtime.Object) bool {
 func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 	type entry struct{ kind, path string }
 	counts := map[entry]int{}
-	for kind, list := range map[string]client.ObjectList{
+	lists := map[string]client.ObjectList{
 		"Pod": &corev1.PodList{}, "PersistentVolumeClaim": &corev1.PersistentVolumeClaimList{}, "NetworkPolicy": &networkingv1.NetworkPolicyList{},
-	} {
+	}
+	for _, list := range lists {
 		if err := g.Virtual.List(ctx, list); err != nil {
 			return "", err
 		}
+	}
+	if g.Cluster.AppGateway != nil {
+		// The cache has only the metadata of routes. The kind may not be there yet.
+		routes := &unstructured.UnstructuredList{}
+		routes.SetGroupVersionKind(routeKind.GroupVersion().WithKind("HTTPRouteList"))
+		if err := g.Virtual.Live.List(ctx, routes); ignoreMissingKind(err) != nil {
+			return "", err
+		}
+		lists[routeKind.Kind] = routes
+	}
+	for kind, list := range lists {
 		if err := meta.EachListItem(list, func(object runtime.Object) error {
 			if !waiting(object) {
 				return nil
 			}
 			seen := map[entry]bool{}
-			for _, path := range g.Cluster.inspect(object).refused {
-				if e := (entry{kind, translate.AnyIndex(translate.FieldPath(object, path))}); !seen[e] {
+			result := g.Cluster.inspect(object)
+			for _, path := range result.refused {
+				if e := (entry{kind, translate.AnyIndex(translate.FieldPath(result.object, path))}); !seen[e] {
 					seen[e] = true
 					counts[e]++
 				}
