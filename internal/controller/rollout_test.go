@@ -431,7 +431,7 @@ func TestOldReplicasDoNotEndAnUpdate(t *testing.T) {
 	h.controlPlaneUp("rolling")
 	dns := &appsv1.Deployment{}
 	h.get(dns, names.SystemNamespace("rolling"), names.ComponentDNS)
-	dns.Status = appsv1.DeploymentStatus{ObservedGeneration: dns.Generation, Replicas: 3, UpdatedReplicas: 1, ReadyReplicas: 2}
+	dns.Status = appsv1.DeploymentStatus{ObservedGeneration: dns.Generation, Replicas: 3, UpdatedReplicas: 2, ReadyReplicas: 2}
 	if err := api.Status().Update(t.Context(), dns); err != nil {
 		t.Fatal(err)
 	}
