@@ -105,7 +105,9 @@ YAML
 }
 cat > "$WORK/dex.yaml" <<YAML
 issuer: https://$IDP
-storage: {type: memory}
+storage:
+  type: postgres
+  config: {host: postgres.$NS.svc.cluster.local, port: 5432, database: dex, user: postgres, password: $DATABASE_PASSWORD, ssl: {mode: disable}}
 web: {https: "0.0.0.0:5554", tlsCert: /tls/tls.crt, tlsKey: /tls/tls.key}
 oauth2: {skipApprovalScreen: true}
 enablePasswordDB: true
@@ -143,6 +145,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: idp}
 spec:
+  replicas: 0
   selector: {matchLabels: {app: idp}}
   template:
     metadata: {labels: {app: idp}}
@@ -200,8 +203,11 @@ kind: Service
 metadata: {name: proxy}
 spec: {selector: {app: proxy}, ports: [{port: 443, targetPort: 8443}]}
 YAML
-check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
 check "the database runs" kubectl -n "$NS" rollout status deploy/postgres --timeout=180s
+sql() { kubectl -n "$NS" exec deploy/postgres -- psql -U postgres -d "${2:-postgres}" -Atc "$1"; }
+sql "create database dex" > /dev/null
+kubectl -n "$NS" scale deploy/idp --replicas=1 > /dev/null
+check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
 
 echo "== chart"
 cat > "$WORK/values.yaml" <<YAML
@@ -290,9 +296,9 @@ curl -sS --fail-with-body --max-time 60 --cacert "$E2E_WORK/ca.crt" --connect-to
   jq -c '{apiVersion: "client.authentication.k8s.io/v1", kind: "ExecCredential", status: {token: .token, expirationTimestamp: .expiresAt}}'
 STUB
 chmod +x "$WORK/bin/fastcluster"
-check "ann gets a credential" answers 200 ann POST "/api/v1/clusters/$A/credential"
+check "ann gets a credential" long_wait answers 200 ann POST "/api/v1/clusters/$A/credential"
 check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
-CREDENTIAL=$(jq -r .token "$WORK/body")
+CREDENTIAL=$(jq -r '.token // empty' "$WORK/body")
 rm -f "$WORK/body"
 active() { kubectl get vc "$A" -o json | jq -e '.metadata.annotations["fastcluster.franshub.io/last-activity"]'; }
 check "issuing it is activity" active
@@ -438,14 +444,12 @@ done
 check "refusals are recorded" field_is true '[.items[] | select(.action | endswith(".denied")) | .principal] | contains(["ben@example.com", "lea@example.com"])' ada GET "/api/v1/audit?cluster=$A&limit=200"
 check "with the address in front of the proxy" field_is 127.0.0.1 '[.items[].detail.clientAddress] | unique | join(" ")' ada GET "/api/v1/audit?cluster=$A&limit=200"
 echo "== confirmation by the identity provider"
-sql() { kubectl -n "$NS" exec deploy/postgres -- psql -U postgres -Atc "$1"; }
 aged() { sql "update console_people set confirmed_at = now() - interval '61 minutes', tried_at = null where name = '$1@example.com'"; }
 REFRESH=$(sql "select refresh_token from console_people where name = 'ann@example.com'")
 aged ann > /dev/null
 check "the provider confirms ann again" answers 200 ann GET /api/v1/me
 check "with the groups of now" value_is "payments true" sql "select array_to_string(groups, ',') || ' ' || (confirmed_at > now() - interval '1 minute') from console_people where name = 'ann@example.com'"
-kubectl -n "$NS" rollout restart deploy/idp > /dev/null
-check "the provider restarts and forgets every sign-in" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
+check "the provider forgets the sign-in of ben" value_is "DELETE 1" sql "delete from refresh_token where claims_email = 'ben@example.com'" dex
 aged ben > /dev/null
 check "a person whom it no longer confirms is out" eventually refused 401 sign_in_again ben GET /api/v1/me
 check "the Lease had no gap" value_is "$ACQUIRED" lease .spec.acquireTime
@@ -457,7 +461,7 @@ cat "$WORK"/log-* > "$WORK/log"
 serving() { grep -l 'audit event' "$WORK"/log-* | grep -c .; }
 check "both replicas served requests" value_is 2 serving
 check "the log has the events" grep -q credential.issue "$WORK/log"
-check "and no secret" refute grep -qF -e "$TOKEN" -e "$CREDENTIAL" -e "${REFRESH:-missing}" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
+check "and no secret" refute grep -qF -e "$TOKEN" -e "${CREDENTIAL:-missing}" -e "${REFRESH:-missing}" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
 
 echo "== sign-out"
 check "ann signs out" answers 200 ann POST /auth/logout

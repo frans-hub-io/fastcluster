@@ -29,7 +29,8 @@ Kubernetes cannot limit `patch` to some fields, so the chart brings the admissio
 `spec.team` on a cluster that has none.
 
 The console has no right on Secrets and none in the namespaces of clusters. The key that signs credentials is mounted as a
-file, which the console reads again for every new credential. It never connects to a virtual API server.
+file, which the console reads again for every new credential. After the first installation the file can appear a minute later
+than the console; until then a credential is refused with 503. It never connects to a virtual API server.
 
 ## 3. Who may do what
 

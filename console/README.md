@@ -51,6 +51,7 @@ OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub pla
 identity provider within the last hour. For that the console needs a refresh token. Many providers give one only for the scope
 `offline_access`: set `FASTCLUSTER_CONSOLE_OIDC_SCOPES`, in the chart `console.oidc.scopes`, for example to
 `[openid, profile, email, groups, offline_access]`. Without a refresh token people sign in again every hour.
+Dex 2.46 never answers a refresh with `storage.type: memory`; use another storage.
 
 A token acts with the groups its owner had when creating it, without those the owner has lost; create a new token after
 gaining rights. A token of a robot acts in the team of the robot, whoever created it. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
