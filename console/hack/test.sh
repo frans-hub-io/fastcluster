@@ -19,7 +19,7 @@ trap cleanup EXIT
 port() {
   local p
   while :; do
-    p=$((47001 + RANDOM % 15000))
+    p=$(($1 + RANDOM % 3000))
     if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
       echo "$p"
       return
@@ -27,10 +27,10 @@ port() {
   done
 }
 
-etcd_port=$(port)
-peer_port=$(port)
-api_port=$(port)
-pg_port=$(port)
+etcd_port=$(port 20000)
+peer_port=$(port 23000)
+api_port=$(port 26000)
+pg_port=$(port 29000)
 
 "$KUBEBUILDER_ASSETS/etcd" \
   --data-dir "$work/etcd" \
