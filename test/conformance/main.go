@@ -19,7 +19,7 @@ type testCase struct {
 	Name    string `xml:"name,attr"`
 	Status  string `xml:"status,attr"`
 	Failure struct {
-		Message string `xml:"message,attr"`
+		Text string `xml:",chardata"`
 	} `xml:"failure"`
 }
 
@@ -56,7 +56,7 @@ func run(mode, knownFile string, files []string) error {
 			for _, c := range suite.Cases {
 				if name, ok := strings.CutPrefix(c.Name, "[It] "); ok && c.Status != "skipped" && c.Status != "pending" {
 					results[name] = c.Status
-					messages[name] = strings.Join(strings.Fields(c.Failure.Message), " ")
+					messages[name] = strings.Join(strings.Fields(c.Failure.Text), " ")
 				}
 			}
 		}
@@ -68,7 +68,7 @@ func run(mode, knownFile string, files []string) error {
 		case status != "passed" && isKnown:
 			failed[reason] = append(failed[reason], name)
 		case status != "passed":
-			fresh = append(fresh, fmt.Sprintf("%s\n    %s: %.400s", name, status, messages[name]))
+			fresh = append(fresh, fmt.Sprintf("%s\n    %s: %.900s", name, status, messages[name]))
 		case isKnown:
 			fixed = append(fixed, name)
 			fallthrough
