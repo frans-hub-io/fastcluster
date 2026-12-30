@@ -27,7 +27,7 @@ envtest-assets:
 	go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path
 
 test:
-	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path)" go test -timeout 10m ./...
+	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path)" go test -count=1 -timeout 10m ./...
 
 lint-chart:
 	helm lint --strict charts/fastcluster
