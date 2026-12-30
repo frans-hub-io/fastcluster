@@ -445,7 +445,7 @@ async fn renew(s: &AppState, provider: &Provider, id: Uuid) -> sqlx::Result<()> 
             let _ = s.audit.append(&event).await;
         }
         End::Unread { error, .. } => {
-            tracing::warn!(error = %error, "the identity provider did not confirm a person");
+            tracing::warn!(error = %format!("{error:#}"), "the identity provider did not confirm a person");
         }
         _ => {}
     }

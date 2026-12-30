@@ -14,7 +14,7 @@ use ring::digest::{SHA256, digest};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{Error as PemError, PemObject};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -38,8 +38,11 @@ struct Key {
 impl Key {
     fn read(path: &Path) -> anyhow::Result<Self> {
         let random = SystemRandom::new();
-        let der = PrivatePkcs8KeyDer::from_pem_file(path)
-            .map_err(|_| anyhow::anyhow!("the file has no PKCS #8 key"))?;
+        // The other errors may repeat a part of the file.
+        let der = PrivatePkcs8KeyDer::from_pem_file(path).map_err(|e| match e {
+            PemError::Io(e) => anyhow::anyhow!("reading the key file: {e}"),
+            _ => anyhow::anyhow!("the file has no PKCS #8 key"),
+        })?;
         let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
         let pair = EcdsaKeyPair::from_pkcs8(algorithm, der.secret_pkcs8_der(), &random)
             .map_err(|_| anyhow::anyhow!("the key is not an ECDSA P-256 key"))?;
