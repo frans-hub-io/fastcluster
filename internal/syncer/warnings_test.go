@@ -234,7 +234,7 @@ func TestWarningsKeepTheReason(t *testing.T) {
 	spec := podSpec(func(s *corev1.PodSpec) {
 		s.TerminationGracePeriodSeconds, s.Resources = new(int64(100000)), &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
 	})
-	want := []string{"spec.terminationGracePeriodSeconds: must not exceed 24 hours; the Pod will not start", "spec.resources: set resources on the containers; the Pod will not start"}
+	want := []string{"spec.terminationGracePeriodSeconds: must not exceed 1 hour; the Pod will not start", "spec.resources: set resources on the containers; the Pod will not start"}
 	if got := ask(t, NewWarnings(testCluster()), &corev1.Pod{Spec: spec}); !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}

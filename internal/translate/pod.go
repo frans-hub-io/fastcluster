@@ -24,11 +24,14 @@ var NodeLabels = []string{
 	corev1.LabelHostname, corev1.LabelOSStable, corev1.LabelArchStable, corev1.LabelTopologyZone, corev1.LabelTopologyRegion,
 }
 
+// MaxGracePeriod is how many seconds a Pod can get to stop. A kubelet does not shorten the time of a container that it is
+// stopping already, so the deletion of a cluster can wait that long.
+const MaxGracePeriod = 60 * 60
+
 const (
-	maxGracePeriodSeconds = 24 * 60 * 60
-	maxNameservers        = 3
-	maxSearches           = 32
-	maxSearchLength       = 2048
+	maxNameservers  = 3
+	maxSearches     = 32
+	maxSearchLength = 2048
 )
 
 // capabilities and sysctls are what the baseline Pod Security Standard allows on every supported host version.
@@ -250,9 +253,7 @@ func (t *translator) podSpec(path *field.Path, in corev1.PodSpec) corev1.PodSpec
 	// The syncer wrote nodeName when it bound the Pod. The caller refuses Pods created with one.
 	take(&in.NodeName)
 
-	if g := out.TerminationGracePeriodSeconds; g != nil && *g > maxGracePeriodSeconds {
-		t.deny(path.Child("terminationGracePeriodSeconds"), "must not exceed 24 hours")
-	}
+	t.grace(path, out.TerminationGracePeriodSeconds)
 	t.priority(path, take(&in.PriorityClassName), take(&in.Priority), take(&in.PreemptionPolicy))
 	if in.SchedulerName == corev1.DefaultSchedulerName {
 		take(&in.SchedulerName)
@@ -686,6 +687,12 @@ func (t *translator) injectedEnv() []corev1.EnvVar {
 	}
 }
 
+func (t *translator) grace(path *field.Path, seconds *int64) {
+	if seconds != nil && *seconds > MaxGracePeriod {
+		t.deny(path.Child("terminationGracePeriodSeconds"), "must not exceed 1 hour")
+	}
+}
+
 func (t *translator) probe(path *field.Path, in *corev1.Probe) *corev1.Probe {
 	if in == nil {
 		return nil
@@ -700,6 +707,7 @@ func (t *translator) probe(path *field.Path, in *corev1.Probe) *corev1.Probe {
 		SuccessThreshold: take(&rest.SuccessThreshold), FailureThreshold: take(&rest.FailureThreshold),
 		TerminationGracePeriodSeconds: take(&rest.TerminationGracePeriodSeconds),
 	}
+	t.grace(path, out.TerminationGracePeriodSeconds)
 	if out.TCPSocket != nil {
 		t.denyIf(out.TCPSocket.Host != "", path.Child("tcpSocket", "host"))
 	}

@@ -613,6 +613,21 @@ func TestPodLifecycle(t *testing.T) {
 	}
 }
 
+// TestLongDeleteIsShortened: the request to delete can ask for more time than the spec.
+func TestLongDeleteIsShortened(t *testing.T) {
+	w := newWorld(t)
+	w.start()
+	w.pod("web", nil)
+	p := w.run("web")
+	w.must(w.virtual.Delete(t.Context(), p, client.GracePeriodSeconds(86400)))
+	w.eventually("the host Pod is terminating", func() bool { h := w.hostPod("web"); return h != nil && !h.DeletionTimestamp.IsZero() })
+	if got := *w.hostPod("web").DeletionGracePeriodSeconds; got != translate.MaxGracePeriod {
+		t.Errorf("the host Pod has %d seconds", got)
+	}
+	w.kubeletStop("web")
+	w.gone("web")
+}
+
 func TestForcedDeleteWaitsForTheHost(t *testing.T) {
 	w := newWorld(t)
 	w.start()

@@ -3,7 +3,7 @@
 License: Apache-2.0, fully open source. Stages 1 to 4 of 9 are implemented: control plane, Pods, nodes,
 tokens, Services, DNS, volumes, logs, exec and NetworkPolicy. A stage number in brackets, such as [3], marks planned work.
 Sections 18 to 25 describe the rest of version 1. Their work is cut into packages in [v1-plan.md](v1-plan.md), and a
-package in brackets, such as [P8], marks what it delivers.
+package in brackets, such as [P8b], marks what it delivers.
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -143,7 +143,7 @@ states this, since annotations are metadata and rejecting them would break most 
 | Live | `Failed` (kubelet eviction) | Copy the status only |
 | Live, bound, not finished | Absent | Set `Failed`, reason `HostPodLost`; delete it if it has a controller. It is never created again, because its volumes may be in use |
 | Finished | Absent | Nothing |
-| Deleting | Exists | Delete with grace `max(1, virtual grace)`. Grace 0 would free the name before the kubelet has stopped the containers |
+| Deleting | Exists | Delete with the virtual grace, at least 1 second and at most 1 hour. Grace 0 would free the name before the kubelet has stopped the containers |
 | Deleting | Absent | Remove the finalizer, so the virtual Pod goes |
 | Absent | Exists | Hold and report; see section 13 |
 
@@ -177,7 +177,7 @@ The translator builds a new Pod from an empty struct. It never copies and strips
 by reflection and fails when a field has no entry in the table, so a dependency bump cannot let a new field through.
 The virtual API server is pinned to the same minor as `k8s.io/api`, so unknown JSON fields cannot be stored.
 
-**Allowed, copied:** `restartPolicy`, `terminationGracePeriodSeconds`, `activeDeadlineSeconds`, `hostAliases`,
+**Allowed, copied:** `restartPolicy`, `terminationGracePeriodSeconds` (at most one hour, also in probes), `activeDeadlineSeconds`, `hostAliases`,
 `shareProcessNamespace`, `setHostnameAsFQDN` (false only), `os` (linux only), pod-level `resources`,
 `topologySpreadConstraints` (selectors translated).
 
@@ -481,6 +481,11 @@ route has at most 64 KiB as JSON. A larger route is refused; a larger policy bec
 Pods of its virtual namespace, because its own selector may be what is large. Both are reported by an Event and a
 warning. The host policies bound the same objects by the number and the length of their parts, without the translator.
 
+**Requirements on the host.** [host-requirements.md](host-requirements.md) lists what an administrator provides and how to
+check it. Two of them carry the isolation: the network plugin enforces NetworkPolicy, and every label with the prefix
+`fastcluster.franshub.io/` or `v.fastcluster.franshub.io/` is part of the identity from which it computes the rules, because
+a virtual policy can select any label of a virtual Pod.
+
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
 ## 12. Storage
@@ -545,7 +550,8 @@ only the host, so it also works while the syncer is paused or the virtual API se
 
 **Deletion of a cluster.** The operator first takes the rights of the syncer in `vc-<name>` away and deletes the Pods with 30
 seconds to stop, whatever they ask for themselves. The namespace goes with the next look, a few seconds later, when no Pod can
-be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. With
+be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. A Pod that was stopping before keeps its time, because a kubelet does not shorten it once it has begun. So
+`terminationGracePeriodSeconds` is at most one hour, and so is the time in a request to delete a Pod. With
 `persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not from the
 administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
 
@@ -587,7 +593,7 @@ Found during design, and visible to developers:
 | Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
 | Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator | 2, 5 |
 | Failures | The operator, the syncer, the virtual or the host API server is away while objects change on both sides: no running Pod is replaced or deleted, and afterwards both sides agree | 5 |
-| Deletion is quick | A Pod that asks for a day to stop gets 30 seconds; the syncer creates no Pod after the first step | 5 |
+| Deletion is quick | A Pod that asks for an hour to stop gets 30 seconds; no Pod gets more than an hour; the syncer creates no Pod after the first step | 5 |
 | Finished Pods are limited | Pods that have ended count in the quota of the cluster | 5 |
 | Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host | 4 |
 | Operators cope | A changed resource request replaces the Pods; a cordon moves the primary | 4 |
@@ -888,6 +894,9 @@ Requirements on the host:
    `__Host-`, which binds them to its own host name. When clusters must not share them at all, enter the domain into the
    Public Suffix List or give the groups their own installation.
 6. It is separate from the API domain (section 19).
+7. The Gateway itself can connect only to the namespaces with the label `fastcluster.franshub.io/workload`, to the host API and
+   to DNS. The policies in those namespaces say what it reaches there; only a policy at the Gateway can say where else it
+   does not go. [host-requirements.md](host-requirements.md) has an example and the check.
 
 ### Host names
 

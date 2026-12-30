@@ -399,7 +399,7 @@ func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (
 		// name could write to the same volume.
 		grace := int64(1)
 		if g := virtual.DeletionGracePeriodSeconds; g != nil {
-			grace = max(1, *g)
+			grace = min(max(1, *g), translate.MaxGracePeriod)
 		}
 		if !host.DeletionTimestamp.IsZero() && host.DeletionGracePeriodSeconds != nil && *host.DeletionGracePeriodSeconds <= grace {
 			if r.Now().Sub(host.DeletionTimestamp.Time) > time.Minute {

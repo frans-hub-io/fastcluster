@@ -17,7 +17,7 @@ trap cleanup EXIT
 check() {
   local name=$1
   shift
-  if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 20 "$WORK/out" | sed "s/^/      /"; FAILED=1; fi
+  if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 20 "$WORK/out" "$WORK/watch" | sed "s/^/      /"; FAILED=1; fi
 }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
@@ -44,9 +44,13 @@ kubectl create ns "$PLAIN" > /dev/null
 eventually va get sa default > /dev/null
 eventually kubectl -n "$PLAIN" get sa default > /dev/null
 
+kubectl get ciliumidentities --watch-only --output-watch-events \
+  -o jsonpath='{.type} {.object.metadata.name} {.object.metadata.labels.io\.kubernetes\.pod\.namespace}{"\n"}' > "$WORK/identities" 2> "$WORK/watch" &
+PF_PIDS+=($!)
+
 virtual() { va -n default "$@"; }
 plain() { kubectl -n "$PLAIN" "$@"; }
-identities() { kubectl get ciliumidentities -l "io.kubernetes.pod.namespace=$1" -o name | wc -l | tr -d ' '; }
+identities() { grep -c "^ADDED .* $1\$" "$WORK/identities" || true; }
 settled() { local a b; a=$(identities "$1"); while sleep 12; b=$(identities "$1"); [[ "$a" != "$b" ]]; do a=$b; done; echo "$a"; }
 workload() {
   cat <<YAML

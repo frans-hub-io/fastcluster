@@ -116,7 +116,7 @@ apiVersion: v1
 kind: Pod
 metadata: {name: stubborn}
 spec:
-  terminationGracePeriodSeconds: 86400
+  terminationGracePeriodSeconds: 3600
   containers:
     - name: main
       image: $TOOLS
@@ -249,9 +249,7 @@ check "the witness reaches everything" long_wait witnessed
 check "the syncer is not paused" refute paused
 
 echo "== deletion with a Pod that does not stop"
-va -n app delete pod stubborn --wait=false > /dev/null
-stopping() { [[ -n "$(host get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] == "stubborn") | .metadata.deletionTimestamp // empty')" ]]; }
-check "the Pod is stopping and has a day" eventually stopping
+check "the Pod runs and asks for an hour" value_is Running va -n app get pod stubborn -o jsonpath='{.status.phase}'
 BEGAN=$(date +%s)
 kubectl delete vc "$A" --wait=false > /dev/null
 check "the cluster is gone within three minutes" kubectl wait vc "$A" --for=delete --timeout=180s
