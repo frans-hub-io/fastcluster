@@ -1,0 +1,484 @@
+--- Service cert-manager-cainjector, ignored []
+metadata:
+  annotations:
+    fastcluster.franshub.io/virtual-name: cert-manager-cainjector
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: ""
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+  name: cert-manager-cainjector-509a4a792e1bf247
+  namespace: vc-a
+spec:
+  ports:
+  - name: http-metrics
+    port: 9402
+    protocol: TCP
+    targetPort: 0
+  selector:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: cainjector
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/b71e98ce1a695172: cainjector
+  type: ClusterIP
+status:
+  loadBalancer: {}
+--- Service cert-manager, ignored []
+metadata:
+  annotations:
+    fastcluster.franshub.io/virtual-name: cert-manager
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: ""
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+  name: cert-manager-47192c0876503916
+  namespace: vc-a
+spec:
+  ports:
+  - name: http-metrics
+    port: 9402
+    protocol: TCP
+    targetPort: 0
+  selector:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: cert-manager
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/b71e98ce1a695172: controller
+  type: ClusterIP
+status:
+  loadBalancer: {}
+--- Service cert-manager-webhook, ignored []
+metadata:
+  annotations:
+    fastcluster.franshub.io/virtual-name: cert-manager-webhook
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: ""
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+  name: cert-manager-webhook-943e7fca95a3a38b
+  namespace: vc-a
+spec:
+  ports:
+  - name: https
+    port: 443
+    protocol: TCP
+    targetPort: https
+  - name: metrics
+    port: 9402
+    protocol: TCP
+    targetPort: http-metrics
+  selector:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: webhook
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/b71e98ce1a695172: webhook
+  type: ClusterIP
+status:
+  loadBalancer: {}
+--- Deployment cert-manager-cainjector, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: cert-manager
+    fastcluster.franshub.io/virtual-name: cert-manager-cainjector-0
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/23c17cfaf01a220f: Helm
+    v.fastcluster.franshub.io/71dafa318ec2911c: cainjector
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/a172cedcae47474b: cainjector
+    v.fastcluster.franshub.io/b71e98ce1a695172: cainjector
+    v.fastcluster.franshub.io/ca538eb9b7a56e83: cert-manager-v1.21.3
+    v.fastcluster.franshub.io/e4fa22936492b33a: v1.21.3
+  name: cert-manager-cainjector-0-41d4b889839023f7
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - --v=2
+    - --leader-election-namespace=kube-system
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    image: quay.io/jetstack/cert-manager-cainjector:v1.21.3
+    imagePullPolicy: IfNotPresent
+    name: cert-manager-cainjector
+    ports:
+    - containerPort: 9402
+      name: http-metrics
+      protocol: TCP
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - cert-manager.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: cert-manager-cainjector-0
+  nodeSelector:
+    kubernetes.io/os: linux
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+status: {}
+--- Deployment cert-manager, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: cert-manager
+    fastcluster.franshub.io/virtual-name: cert-manager-0
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/23c17cfaf01a220f: Helm
+    v.fastcluster.franshub.io/71dafa318ec2911c: cert-manager
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/a172cedcae47474b: cert-manager
+    v.fastcluster.franshub.io/b71e98ce1a695172: controller
+    v.fastcluster.franshub.io/ca538eb9b7a56e83: cert-manager-v1.21.3
+    v.fastcluster.franshub.io/e4fa22936492b33a: v1.21.3
+  name: cert-manager-0-a738f9c3adadc33c
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - --v=2
+    - --cluster-resource-namespace=$(POD_NAMESPACE)
+    - --leader-election-namespace=kube-system
+    - --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.21.3
+    - --max-concurrent-challenges=60
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    image: quay.io/jetstack/cert-manager-controller:v1.21.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 8
+      httpGet:
+        path: /livez
+        port: http-healthz
+        scheme: HTTP
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 15
+    name: cert-manager-controller
+    ports:
+    - containerPort: 9402
+      name: http-metrics
+      protocol: TCP
+    - containerPort: 9403
+      name: http-healthz
+      protocol: TCP
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - cert-manager.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: cert-manager-0
+  nodeSelector:
+    kubernetes.io/os: linux
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+status: {}
+--- Deployment cert-manager-webhook, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: cert-manager
+    fastcluster.franshub.io/virtual-name: cert-manager-webhook-0
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/23c17cfaf01a220f: Helm
+    v.fastcluster.franshub.io/71dafa318ec2911c: webhook
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/a172cedcae47474b: webhook
+    v.fastcluster.franshub.io/b71e98ce1a695172: webhook
+    v.fastcluster.franshub.io/ca538eb9b7a56e83: cert-manager-v1.21.3
+    v.fastcluster.franshub.io/e4fa22936492b33a: v1.21.3
+  name: cert-manager-webhook-0-f6311535f0390120
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - --v=2
+    - --secure-port=10250
+    - --dynamic-serving-ca-secret-namespace=$(POD_NAMESPACE)
+    - --dynamic-serving-ca-secret-name=cert-manager-webhook-ca
+    - --dynamic-serving-dns-names=cert-manager-webhook
+    - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE)
+    - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE).svc
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    image: quay.io/jetstack/cert-manager-webhook:v1.21.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 3
+      httpGet:
+        path: /livez
+        port: healthcheck
+        scheme: HTTP
+      initialDelaySeconds: 60
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 1
+    name: cert-manager-webhook
+    ports:
+    - containerPort: 10250
+      name: https
+      protocol: TCP
+    - containerPort: 6080
+      name: healthcheck
+      protocol: TCP
+    - containerPort: 9402
+      name: http-metrics
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 3
+      httpGet:
+        path: /healthz
+        port: healthcheck
+        scheme: HTTP
+      initialDelaySeconds: 5
+      periodSeconds: 5
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - cert-manager.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: cert-manager-webhook-0
+  nodeSelector:
+    kubernetes.io/os: linux
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+status: {}
+--- Job cert-manager-startupapicheck, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: cert-manager
+    fastcluster.franshub.io/virtual-name: cert-manager-startupapicheck-0
+    fastcluster.franshub.io/virtual-namespace: cert-manager
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: e6bb20df7151448c
+    owner: a
+    v.fastcluster.franshub.io/23c17cfaf01a220f: Helm
+    v.fastcluster.franshub.io/71dafa318ec2911c: startupapicheck
+    v.fastcluster.franshub.io/9039c53507c7be11: cert-manager
+    v.fastcluster.franshub.io/a172cedcae47474b: startupapicheck
+    v.fastcluster.franshub.io/b71e98ce1a695172: startupapicheck
+    v.fastcluster.franshub.io/ca538eb9b7a56e83: cert-manager-v1.21.3
+    v.fastcluster.franshub.io/e4fa22936492b33a: v1.21.3
+  name: cert-manager-startupapicheck-0-ffd0e0425cac87e7
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - check
+    - api
+    - --wait=1m
+    - -v
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    image: quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
+    imagePullPolicy: IfNotPresent
+    name: cert-manager-startupapicheck
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - cert-manager.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: cert-manager-startupapicheck-0
+  nodeSelector:
+    kubernetes.io/os: linux
+  restartPolicy: OnFailure
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+status: {}

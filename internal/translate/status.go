@@ -56,7 +56,7 @@ func PodStatus(virtual, host *corev1.Pod) corev1.PodStatus {
 		c.ObservedGeneration = observed
 		c.Message = text.Replace(c.Message)
 		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse {
-			c.Message = schedulingMessage(c.Message)
+			c.Message = WithoutBraces(c.Message)
 		}
 		out.Conditions = append(out.Conditions, c)
 	}
@@ -95,8 +95,8 @@ func containerState(in corev1.ContainerState, text *strings.Replacer) corev1.Con
 	return in
 }
 
-// schedulingMessage removes the taints in braces, which describe other users of the host nodes.
-func schedulingMessage(s string) string {
+// WithoutBraces removes the taints in braces from a message of the scheduler. They describe other users of the nodes.
+func WithoutBraces(s string) string {
 	var b strings.Builder
 	depth := 0
 	for _, r := range s {

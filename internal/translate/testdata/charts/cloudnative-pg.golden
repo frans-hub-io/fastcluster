@@ -1,0 +1,155 @@
+--- Service cnpg-webhook-service, ignored []
+metadata:
+  annotations:
+    fastcluster.franshub.io/virtual-name: cnpg-webhook-service
+    fastcluster.franshub.io/virtual-namespace: cnpg-system
+    fastcluster.franshub.io/virtual-uid: ""
+  labels:
+    fastcluster.franshub.io/virtual-namespace: fede453fe6dd1cf4
+    owner: a
+  name: cnpg-webhook-service-5b46eb66cf0d2a27
+  namespace: vc-a
+spec:
+  ports:
+  - name: webhook-server
+    port: 443
+    targetPort: webhook-server
+  selector:
+    fastcluster.franshub.io/virtual-namespace: fede453fe6dd1cf4
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: cloudnative-pg
+    v.fastcluster.franshub.io/9039c53507c7be11: cloudnative-pg
+  type: ClusterIP
+status:
+  loadBalancer: {}
+--- Deployment cloudnative-pg, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: cnpg-system
+    fastcluster.franshub.io/virtual-name: cloudnative-pg-0
+    fastcluster.franshub.io/virtual-namespace: cnpg-system
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: fede453fe6dd1cf4
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: cloudnative-pg
+    v.fastcluster.franshub.io/9039c53507c7be11: cloudnative-pg
+  name: cloudnative-pg-0-21afe4d57e320602
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - controller
+    - --leader-elect
+    - --max-concurrent-reconciles=10
+    - --config-map-name=cnpg-controller-manager-config
+    - --webhook-port=9443
+    command:
+    - /manager
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: OPERATOR_IMAGE_NAME
+      value: ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2
+    - name: OPERATOR_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    - name: MONITORING_QUERIES_CONFIGMAP
+      value: cnpg-default-monitoring
+    image: ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      httpGet:
+        path: /readyz
+        port: webhook-server
+        scheme: HTTPS
+      initialDelaySeconds: 3
+    name: manager
+    ports:
+    - containerPort: 8080
+      name: metrics
+      protocol: TCP
+    - containerPort: 9443
+      name: webhook-server
+      protocol: TCP
+    readinessProbe:
+      httpGet:
+        path: /readyz
+        port: webhook-server
+        scheme: HTTPS
+      initialDelaySeconds: 3
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+      runAsGroup: 10001
+      runAsUser: 10001
+      seccompProfile:
+        type: RuntimeDefault
+    startupProbe:
+      failureThreshold: 6
+      httpGet:
+        path: /readyz
+        port: webhook-server
+        scheme: HTTPS
+      periodSeconds: 5
+    volumeMounts:
+    - mountPath: /controller
+      name: scratch-data
+    - mountPath: /run/secrets/cnpg.io/webhook
+      name: webhook-certificates
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - cnpg-system.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: cloudnative-pg-0
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+  terminationGracePeriodSeconds: 10
+  volumes:
+  - emptyDir: {}
+    name: scratch-data
+  - name: webhook-certificates
+    secret:
+      defaultMode: 420
+      optional: true
+      secretName: cnpg-webhook-cert-44ce57217dd0e07d
+status: {}

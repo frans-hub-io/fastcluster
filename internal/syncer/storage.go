@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -68,7 +67,7 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.remove(ctx, virtual, host)
 	}
 	if found && !matches {
-		r.event(virtual, reasonConflict, "the host keeps a volume of this name from an earlier state of the cluster; an administrator must release it")
+		r.event(ctx, virtual, reasonConflict, "the host keeps a volume of this name from an earlier state of the cluster; an administrator must release it")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
 	}
 	if !found {
@@ -92,7 +91,7 @@ func (r *ClaimReconciler) create(ctx context.Context, virtual *corev1.Persistent
 		if virtual.Status.Phase == corev1.ClaimLost {
 			return ctrl.Result{}, nil
 		}
-		r.event(virtual, reasonVolumeLost, "the volume does not exist on the host any more; it is not replaced by an empty one")
+		r.event(ctx, virtual, reasonVolumeLost, "the volume does not exist on the host any more; it is not replaced by an empty one")
 		status := *virtual.Status.DeepCopy()
 		status.Phase = corev1.ClaimLost
 		return ctrl.Result{}, r.writeStatus(ctx, virtual, status)
@@ -103,11 +102,11 @@ func (r *ClaimReconciler) create(ctx context.Context, virtual *corev1.Persistent
 	}
 	host, problems := translate.Claim(virtual, class, r.Cluster.options())
 	if len(problems) > 0 {
-		r.event(virtual, reasonRejected, problems.ToAggregate().Error())
+		r.event(ctx, virtual, reasonRejected, problems.ToAggregate().Error())
 		return ctrl.Result{}, nil
 	}
 	if !slices.Contains(r.Cluster.StorageClasses, class) {
-		r.event(virtual, reasonRejected, fmt.Sprintf("spec.storageClassName: %q is not available in this cluster", shorten(class, 253)))
+		r.event(ctx, virtual, reasonRejected, fmt.Sprintf("spec.storageClassName: %q is not available in this cluster", shorten(class, 253)))
 		return ctrl.Result{}, nil
 	}
 	if err := r.finalize(ctx, virtual, true); err != nil {
@@ -145,7 +144,7 @@ func (r *ClaimReconciler) report(ctx context.Context, virtual, host *corev1.Pers
 		virtual = updated
 	}
 	if virtual.Spec.VolumeName != "" && virtual.Spec.VolumeName != translate.VolumeName(virtual) {
-		r.event(virtual, reasonRejected, "spec.volumeName: the claim was bound to a volume that this cluster does not have")
+		r.event(ctx, virtual, reasonRejected, "spec.volumeName: the claim was bound to a volume that this cluster does not have")
 		return nil
 	}
 	return r.writeStatus(ctx, virtual, translate.ClaimStatus(host))
@@ -178,7 +177,8 @@ func (r *ClaimReconciler) finalize(ctx context.Context, virtual *corev1.Persiste
 	return setFinalizer(ctx, r.Virtual, virtual, &corev1.PersistentVolumeClaim{}, present)
 }
 
-func (r *ClaimReconciler) event(virtual *corev1.PersistentVolumeClaim, reason, note string) {
+func (r *ClaimReconciler) event(ctx context.Context, virtual *corev1.PersistentVolumeClaim, reason, note string) {
+	markUnsynced(ctx)
 	r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reason, "Sync", "%s", shorten(note, 1000))
 }
 
@@ -188,11 +188,8 @@ func (r *ClaimReconciler) refused(ctx context.Context, virtual *corev1.Persisten
 		return err
 	}
 	log.FromContext(ctx).Info("The host refused a volume", "error", shorten(err.Error(), 1000))
-	if i := strings.Index(err.Error(), "exceeded quota: "); i >= 0 {
-		r.event(virtual, reasonBudget, err.Error()[i:])
-	} else {
-		r.event(virtual, reasonRejected, "refused by a host policy")
-	}
+	reason, message := refusal(err)
+	r.event(ctx, virtual, reason, message)
 	return nil
 }
 

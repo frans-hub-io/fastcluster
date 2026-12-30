@@ -116,6 +116,33 @@ func TestEpochSurvivesACrashAfterEveryWrite(t *testing.T) {
 	}
 }
 
+// TestVerifyWhileTheEpochAdvances lets the epoch advance between the two reads of Verify, and stops it after each write.
+func TestVerifyWhileTheEpochAdvances(t *testing.T) {
+	for writes := 1; writes <= 3; writes++ {
+		s := newStores("db")
+		advance(t, s.process(&breaker{n: -1}), 2)
+		g, other := s.process(&breaker{n: -1}), s.process(&breaker{n: writes})
+		g.checked.Store(true)
+		reads := 0
+		g.Virtual.Live = interceptor.NewClient(s.virtual, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Namespace); ok {
+					if reads++; reads == 1 {
+						_ = other.Advance(ctx)
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		if err := g.Verify(t.Context()); err != nil || g.Paused() != "" {
+			t.Errorf("after write %d: %v, paused %q", writes, err, g.Paused())
+		}
+		if writes > 1 && reads != 2 {
+			t.Errorf("after write %d: %d reads, the test does not hit the window", writes, reads)
+		}
+	}
+}
+
 func TestOtherDatabasePauses(t *testing.T) {
 	for name, replace := range map[string]func(epoch string) client.WithWatch{
 		"empty database":                   func(string) client.WithWatch { return database("other", "") },

@@ -136,6 +136,31 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
+  name: no-resize.static.k8s.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [UPDATE]
+      resources: [pods/resize]
+  validations:
+  - expression: "false"
+    reason: Forbidden
+    message: resources of a running Pod cannot change; create the Pod again
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: no-resize.static.k8s.io
+spec:
+  policyName: no-resize.static.k8s.io
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
   name: finalizer.static.k8s.io
 spec:
   failurePolicy: Fail

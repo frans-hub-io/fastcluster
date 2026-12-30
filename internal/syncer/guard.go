@@ -69,8 +69,18 @@ type record struct {
 	fresh bool
 }
 
-// read compares both records with live reads.
+// read compares both records. They are two requests, and the epoch may advance between them, in this process or in the
+// one that led before. So a mismatch counts only when a second look finds one too.
 func (g *Guard) read(ctx context.Context) (*record, error) {
+	r, err := g.compare(ctx)
+	if err != nil || r.mismatch == "" {
+		return r, err
+	}
+	return g.compare(ctx)
+}
+
+// compare reads both records live.
+func (g *Guard) compare(ctx context.Context) (*record, error) {
 	r := &record{host: &corev1.ConfigMap{}, virtual: &corev1.ConfigMap{}}
 	if err := g.Host.Live.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(g.Cluster.Name), Name: names.StateConfigMap}, r.host); err != nil {
 		return nil, fmt.Errorf("host record: %w", err)
@@ -179,6 +189,8 @@ func (g *Guard) Advance(ctx context.Context) error {
 		log.FromContext(ctx).Info("The record of the database is valid again, resuming")
 	}
 	pausedMetric.Set(0)
+	epochMetric.Set(float64(current + 1))
+	epochTimeMetric.SetToCurrentTime()
 	g.checked.Store(true)
 	return nil
 }

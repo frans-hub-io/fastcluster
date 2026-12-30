@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,6 +123,13 @@ func deny(code int32, reason metav1.StatusReason, format string, args ...any) ad
 // Handle implements admission.Handler. The client certificate proves only which API server asks. A webhook of the
 // developer can point here too, so the request itself is checked, and repeating it changes nothing.
 func (w *ServiceWebhook) Handle(ctx context.Context, req admission.Request) admission.Response {
+	start := time.Now()
+	response := w.handle(ctx, req)
+	webhookMetric.WithLabelValues(strconv.FormatBool(response.Allowed)).Observe(time.Since(start).Seconds())
+	return response
+}
+
+func (w *ServiceWebhook) handle(ctx context.Context, req admission.Request) admission.Response {
 	update := req.Operation == admissionv1.Update
 	if req.Resource != (metav1.GroupVersionResource{Version: "v1", Resource: "services"}) || req.SubResource != "" || (req.Operation != admissionv1.Create && !update) {
 		return deny(http.StatusBadRequest, metav1.StatusReasonBadRequest, "unexpected request")
@@ -253,6 +261,16 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 		case !w.Cluster.owns(current):
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "%s: the name is taken on the host", reasonConflict))
 		case owner != "" && (uid == "" || owner != uid):
+			if uid == "" {
+				// Another request may have stored the Service, and the reconciler confirmed it, since the caller looked.
+				exists, err := live(ctx, w.Virtual.Live, virtual.Namespace, virtual.Name, &corev1.Service{})
+				if err != nil {
+					return refuse(w.failed(ctx, err))
+				}
+				if exists {
+					return refuse(alreadyExists(virtual.Name))
+				}
+			}
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "the host keeps a Service of this name from an earlier state of the cluster; an administrator must release it"))
 		case !current.DeletionTimestamp.IsZero():
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "the previous Service of this name is still being removed; try again"))

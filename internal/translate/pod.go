@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -58,6 +59,10 @@ type Options struct {
 	ClusterDomain string
 	// NodeSelector is set by the administrator and wins over the developer's.
 	NodeSelector map[string]string
+	// APIServer and DNS are the servers of the control plane, for network policies.
+	APIServer, DNS SystemPod
+	// Egress is what Pods may reach outside the cluster. A virtual policy can only narrow it.
+	Egress []networkingv1.IPBlock
 	// ServiceLinks is the host ConfigMap with the service link variables of the Pod's namespace.
 	ServiceLinks string
 }
@@ -114,6 +119,66 @@ func TranslatePod(virtual *corev1.Pod, opts Options) (*Pod, field.ErrorList) {
 		Claims:     slices.Sorted(maps.Keys(t.claims)),
 		Tokens:     t.tokens,
 	}, nil
+}
+
+// TranslateRunning translates a Pod that is already on the host. An ephemeral container that is not allowed is left out and
+// reported on its own, because it changes nothing for the containers that run.
+func TranslateRunning(virtual *corev1.Pod, opts Options) (pod *Pod, refused []string, errs field.ErrorList) {
+	base := *virtual
+	base.Spec.EphemeralContainers = nil
+	pod, errs = TranslatePod(&base, opts)
+	if len(errs) > 0 || len(virtual.Spec.EphemeralContainers) == 0 {
+		return pod, nil, errs
+	}
+	var allowed []corev1.EphemeralContainer
+	for _, c := range virtual.Spec.EphemeralContainers {
+		base.Spec.EphemeralContainers = []corev1.EphemeralContainer{c}
+		if _, problems := TranslatePod(&base, opts); len(problems) > 0 {
+			refused = append(refused, fmt.Sprintf("ephemeral container %q: %v", c.Name, problems.ToAggregate()))
+		} else {
+			allowed = append(allowed, c)
+		}
+	}
+	base.Spec.EphemeralContainers = allowed
+	pod, errs = TranslatePod(&base, opts)
+	return pod, refused, errs
+}
+
+// Relabel returns the running host Pod with the labels of the virtual one. It needs no translation of the spec.
+func Relabel(host, virtual *corev1.Pod, opts Options) *corev1.Pod {
+	out := host.DeepCopy()
+	wanted := Labels(opts.OwnerLabels, virtual.Namespace, virtual.Labels)
+	maps.DeleteFunc(out.Labels, func(key, _ string) bool {
+		_, keep := wanted[key]
+		return !keep && strings.HasPrefix(key, labelPrefix)
+	})
+	maps.Copy(out.Labels, wanted)
+	return out
+}
+
+// Follow returns the running host Pod with the changes of the spec that may reach it: the annotations behind downward API
+// references, images and activeDeadlineSeconds. Nothing else is compared, so a new version of the translator never
+// touches a running Pod. Relabel has the labels, and ephemeral containers have their own subresource.
+func Follow(host, desired *corev1.Pod) *corev1.Pod {
+	out := host.DeepCopy()
+	for key, value := range desired.Annotations {
+		if strings.HasPrefix(key, downwardPrefix) {
+			out.Annotations[key] = value
+		}
+	}
+	images := func(running, wanted []corev1.Container) {
+		for i := range running {
+			for _, c := range wanted {
+				if c.Name == running[i].Name {
+					running[i].Image = c.Image
+				}
+			}
+		}
+	}
+	images(out.Spec.InitContainers, desired.Spec.InitContainers)
+	images(out.Spec.Containers, desired.Spec.Containers)
+	out.Spec.ActiveDeadlineSeconds = desired.Spec.ActiveDeadlineSeconds
+	return out
 }
 
 type translator struct {

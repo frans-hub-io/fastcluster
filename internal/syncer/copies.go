@@ -117,6 +117,9 @@ func (r *PodReconciler) applyData(ctx context.Context, desired client.Object) er
 	return r.Host.Patch(ctx, current, client.MergeFrom(before))
 }
 
+// tokenTimes says when the tokens of a Pod are renewed, and when the first of them ends.
+type tokenTimes struct{ due, expires time.Time }
+
 // writeTokens issues the ServiceAccount tokens of a Pod in the virtual cluster when they are missing or due, and returns
 // the time until the next renewal. host is nil before the Pod exists.
 func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, pod *translate.Pod, host *corev1.Pod) (time.Duration, error) {
@@ -125,8 +128,8 @@ func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, po
 	}
 	now := r.Now()
 	name := translate.TokenSecretName(pod.Host.Name)
-	if due, ok := r.renew.Load(virtual.UID); ok && now.Before(due.(time.Time)) {
-		return due.(time.Time).Sub(now), nil
+	if known, ok := r.renew.Load(virtual.UID); ok && now.Before(known.(tokenTimes).due) {
+		return known.(tokenTimes).due.Sub(now), nil
 	}
 	if host != nil {
 		current := &corev1.Secret{}
@@ -141,7 +144,11 @@ func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, po
 					return 0, err
 				}
 			}
-			r.renew.Store(virtual.UID, due)
+			expires, err := time.Parse(time.RFC3339, current.Annotations[AnnotationExpiresAt])
+			if err != nil {
+				expires = due // Written by an earlier version.
+			}
+			r.renew.Store(virtual.UID, tokenTimes{due, expires})
 			return due.Sub(now), nil
 		}
 	}
@@ -152,6 +159,7 @@ func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, po
 		Data:       map[string][]byte{},
 	}
 	next := now.Add(24 * time.Hour)
+	var expires time.Time
 	for _, token := range pod.Tokens {
 		request := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{
 			ExpirationSeconds: new(token.ExpirationSeconds),
@@ -169,18 +177,23 @@ func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, po
 			return 0, fmt.Errorf("token of ServiceAccount %s: %w", account.Name, virtualError{err})
 		}
 		secret.Data[token.Key] = []byte(request.Status.Token)
-		if due := renewal(now, request.Status.ExpirationTimestamp.Time); due.Before(next) {
+		end := request.Status.ExpirationTimestamp.Time
+		if due := renewal(now, end); due.Before(next) {
 			next = due
+		}
+		if expires.IsZero() || end.Before(expires) {
+			expires = end
 		}
 	}
 	secret.Annotations[AnnotationRenewAt] = next.UTC().Format(time.RFC3339)
+	secret.Annotations[AnnotationExpiresAt] = expires.UTC().Format(time.RFC3339)
 	if host != nil {
 		secret.OwnerReferences = []metav1.OwnerReference{podOwner(host)}
 	}
 	if err := r.applyData(ctx, secret); err != nil {
 		return 0, err
 	}
-	r.renew.Store(virtual.UID, next)
+	r.renew.Store(virtual.UID, tokenTimes{next, expires})
 	return next.Sub(now), nil
 }
 
@@ -242,7 +255,7 @@ func (r *PodReconciler) followWhilePaused(ctx context.Context, req ctrl.Request)
 	if terminal(host) {
 		return nil
 	}
-	pod, problems := translate.TranslatePod(virtual, r.Cluster.options())
+	pod, _, problems := translate.TranslateRunning(virtual, r.Cluster.options())
 	if len(problems) > 0 {
 		return nil
 	}
@@ -252,7 +265,7 @@ func (r *PodReconciler) followWhilePaused(ctx context.Context, req ctrl.Request)
 
 // references lists what a virtual Pod uses, for the index that finds Pods when a Secret or ConfigMap changes.
 func (r *PodReconciler) references(obj client.Object, kind string) []string {
-	pod, problems := translate.TranslatePod(obj.(*corev1.Pod), r.Cluster.options())
+	pod, _, problems := translate.TranslateRunning(obj.(*corev1.Pod), r.Cluster.options())
 	if len(problems) > 0 {
 		return nil
 	}

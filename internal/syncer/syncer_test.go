@@ -178,6 +178,8 @@ type world struct {
 	verbs []string // host writes, such as "delete Pod grace=1"
 	// budget is the number of writes, on both sides, until every further one fails. Negative means no limit.
 	budget atomic.Int64
+	// fault refuses single requests.
+	fault atomic.Pointer[func(verb string, obj client.Object, host bool) error]
 }
 
 func newWorld(t *testing.T) *world {
@@ -233,6 +235,11 @@ func newWorld(t *testing.T) *world {
 			_ = syncer.Update(context.Background(), &s)
 			_ = virtualAPI.Delete(context.Background(), &s)
 		}
+		// Both servers give out addresses of one small range. A Service that stays takes an address from later tests.
+		_ = hostAPI.List(context.Background(), services, client.InNamespace(w.workload()))
+		for _, s := range services.Items {
+			_ = hostAPI.Delete(context.Background(), &s)
+		}
 		claims := &corev1.PersistentVolumeClaimList{}
 		_ = virtualAPI.List(context.Background(), claims, client.InNamespace(w.namespace))
 		for _, c := range claims.Items {
@@ -275,6 +282,7 @@ func (w *world) start() {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)
+	trimmed := w.trim(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -285,8 +293,24 @@ func (w *world) start() {
 	w.stop = func() {
 		cancel()
 		<-done
+		<-trimmed
 		w.stop = func() {}
 	}
+}
+
+// trim runs the part of the syncer that starts before the virtual API server answers.
+func (w *world) trim(ctx context.Context) (done chan struct{}) {
+	w.Helper()
+	mgr, err := NewTrimmer(testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer), scheme, w.Cluster)
+	w.must(err)
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := mgr.Start(ctx); err != nil {
+			fmt.Println("trimmer:", err)
+		}
+	}()
+	return done
 }
 
 // wrap records host writes and simulates a crash after a number of writes.
@@ -296,6 +320,11 @@ func (w *world) wrap(c client.Client, host bool) client.Client {
 			return errCrash
 		}
 		w.budget.Add(-1)
+		if fault := w.fault.Load(); fault != nil {
+			if err := (*fault)(verb+detail, obj, host); err != nil {
+				return err
+			}
+		}
 		if host {
 			w.mu.Lock()
 			w.verbs = append(w.verbs, fmt.Sprintf("%s %T%s", verb, obj, detail))
@@ -334,7 +363,7 @@ func (w *world) wrap(c client.Client, host bool) client.Client {
 			return c.Delete(ctx, o, opts...)
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
-			if err := write("patch", o, ""); err != nil {
+			if err := write("patch", o, " "+sub); err != nil {
 				return err
 			}
 			return c.SubResource(sub).Patch(ctx, o, p, opts...)
@@ -828,6 +857,24 @@ func TestNodes(t *testing.T) {
 	w.eventually("the node is removed", func() bool { return seen() == nil })
 }
 
+func TestNodeSelector(t *testing.T) {
+	w := newWorld(t)
+	other := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "host-3", Labels: map[string]string{"secret.example.com/rack": "8"}}}
+	w.must(w.host.Create(t.Context(), other))
+	defer func() { _ = w.host.Delete(context.Background(), other) }()
+	w.NodeSelector = map[string]string{"secret.example.com/rack": "8"}
+	w.start()
+	w.eventually("only the selected node is visible", func() bool {
+		return w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-3"}, &corev1.Node{}) == nil &&
+			w.virtual.Get(context.Background(), client.ObjectKey{Name: "host-1"}, &corev1.Node{}) != nil
+	})
+	w.pod("web", func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"} })
+	w.eventually("the host Pod has both selectors", func() bool { return w.hostPod("web") != nil })
+	if s := w.hostPod("web").Spec.NodeSelector; s["secret.example.com/rack"] != "8" || s[corev1.LabelOSStable] != "linux" {
+		t.Errorf("nodeSelector %v", s)
+	}
+}
+
 // watchless lets the interceptor wrap a client that cannot watch.
 type watchless struct{ client.Client }
 
@@ -886,4 +933,8 @@ func TestHostAcceptsWhatTheTranslatorAccepts(t *testing.T) {
 	for name := range variants {
 		w.eventually(name+" is on the host", func() bool { return w.hostPod(name) != nil })
 	}
+}
+
+func asHostSyncer(w *world) *rest.Config {
+	return testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer)
 }

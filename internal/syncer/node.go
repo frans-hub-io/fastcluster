@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,7 +41,7 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	virtual := &corev1.Node{}
 	err := r.Virtual.Get(ctx, req.NamespacedName, virtual)
 	missing := apierrors.IsNotFound(err)
-	if err == nil && (hostErr != nil || !usable(host)) {
+	if err == nil && (hostErr != nil || !r.usable(host)) {
 		// Logs and exec of the Pods that still run there need the Node.
 		used, err := r.used(ctx, req.Name)
 		if err != nil {
@@ -57,13 +58,13 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{RequeueAfter: unusedRetry}, client.IgnoreNotFound(r.unknown(ctx, virtual))
 	}
 	result := ctrl.Result{}
-	if !usable(host) {
+	if !r.usable(host) {
 		result.RequeueAfter = unusedRetry
 	}
 	switch {
 	case client.IgnoreNotFound(err) != nil:
 		return ctrl.Result{}, err
-	case missing && !usable(host):
+	case missing && !r.usable(host):
 		return ctrl.Result{}, nil
 	case missing:
 		virtual = &corev1.Node{
@@ -132,8 +133,8 @@ func (r *NodeReconciler) unknown(ctx context.Context, virtual *corev1.Node) erro
 }
 
 // usable reports whether Pods without tolerations may run on the node. Taints of node conditions come and go.
-func usable(host *corev1.Node) bool {
-	return !slices.ContainsFunc(host.Spec.Taints, func(t corev1.Taint) bool {
+func (r *NodeReconciler) usable(host *corev1.Node) bool {
+	return labels.SelectorFromSet(r.Cluster.NodeSelector).Matches(labels.Set(host.Labels)) && !slices.ContainsFunc(host.Spec.Taints, func(t corev1.Taint) bool {
 		return t.Effect != corev1.TaintEffectPreferNoSchedule && !strings.HasPrefix(t.Key, "node.kubernetes.io/")
 	})
 }

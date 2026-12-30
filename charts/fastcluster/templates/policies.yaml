@@ -129,7 +129,7 @@ spec:
         request.resource.resource != 'services' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP' && object.spec.?externalIPs.orValue([]).size() == 0)
       message: only Services of the type ClusterIP without external addresses are allowed
     - expression: >-
-        request.resource.resource != 'persistentvolumeclaims' || request.operation != 'CREATE' || object.spec.?volumeName.orValue('') == ''
+        request.resource.resource != 'persistentvolumeclaims' || object.spec.?volumeName.orValue('') == '' || (request.operation == 'UPDATE' && (oldObject.spec.?volumeName.orValue('') == object.spec.volumeName || !(request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer'))))
       message: volumeName is chosen by the host
     - expression: >-
         request.resource.resource != 'persistentvolumeclaims' || !(has(object.spec.selector) || has(object.spec.dataSource) || has(object.spec.dataSourceRef) || object.spec.?volumeAttributesClassName.orValue('') != '')
@@ -143,4 +143,62 @@ metadata:
     {{- include "fastcluster.labels" . | nindent 4 }}
 spec:
   policyName: fastcluster-workload-objects
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-workload-networkpolicies
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/workload
+          operator: Exists
+    resourceRules:
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["networkpolicies"]
+  matchConditions:
+    - name: syncer
+      expression: request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer')
+  variables:
+    - name: closed
+      expression: "['10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10']"
+    - name: ingress
+      expression: "request.operation == 'DELETE' ? [] : object.spec.?ingress.orValue([])"
+    - name: egress
+      expression: "request.operation == 'DELETE' ? [] : object.spec.?egress.orValue([])"
+  validations:
+    - expression: >-
+        (request.operation == 'CREATE' || 'fastcluster.franshub.io/virtual-uid' in oldObject.metadata.?annotations.orValue({})) && (request.operation == 'DELETE' || 'fastcluster.franshub.io/virtual-uid' in object.metadata.?annotations.orValue({}))
+      message: the syncer manages only translated NetworkPolicies
+    - expression: >-
+        variables.ingress.all(r, r.?from.orValue([]).size() > 0) && variables.egress.all(r, r.?to.orValue([]).size() > 0)
+      message: a rule must name its peers
+    - expression: >-
+        variables.ingress.all(r, r.from.all(p, !has(p.ipBlock)))
+      message: address blocks are not allowed as a source
+    - expression: >-
+        variables.ingress.all(r, r.from.all(p, !has(p.namespaceSelector) || (p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') == 'apiserver')))
+      message: only the API server of the cluster is allowed as a source in another namespace
+    - expression: >-
+        variables.egress.all(r, r.to.all(p, !has(p.namespaceSelector) || (r.?ports.orValue([]).size() > 0 && p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') in ['apiserver', 'coredns'])))
+      message: only the API server and the DNS server of the cluster are allowed as destinations in another namespace
+    - expression: >-
+        variables.egress.all(r, r.to.all(p, !has(p.ipBlock) || variables.closed.all(c, !cidr(c).containsCIDR(p.ipBlock.cidr) && (!cidr(p.ipBlock.cidr).containsCIDR(c) || p.ipBlock.?except.orValue([]).exists(e, cidr(e).containsCIDR(c))))))
+      message: private and link-local ranges are closed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-workload-networkpolicies
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-workload-networkpolicies
   validationActions: ["Deny"]

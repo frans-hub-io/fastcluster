@@ -10,7 +10,16 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/frans-hub-io/fastcluster/internal/names"
 )
+
+// labelNoPods is a label that no host Pod has: virtual labels are renamed.
+const labelNoPods = names.Prefix + "no-pods"
+
+// SelectsNoPod reports whether a host Service has the selector of a virtual one without selector. Only then the host names
+// no endpoints of its own.
+func SelectsNoPod(host *corev1.Service) bool { return host.Spec.Selector[labelNoPods] != "" }
 
 // NeedsHostService reports whether a virtual Service has an address, which only a host Service can serve.
 func NeedsHostService(virtual *corev1.Service) bool {
@@ -39,9 +48,11 @@ func Service(virtual *corev1.Service, opts Options) (*corev1.Service, []string) 
 			Name: p.Name, Protocol: p.Protocol, AppProtocol: p.AppProtocol, Port: p.Port, TargetPort: p.TargetPort,
 		})
 	}
-	// Without a selector the host must not select anything either.
-	if len(in.Selector) > 0 {
-		host.Spec.Selector = Labels(opts.OwnerLabels, virtual.Namespace, in.Selector)
+	host.Spec.Selector = Labels(opts.OwnerLabels, virtual.Namespace, in.Selector)
+	if len(in.Selector) == 0 {
+		// Without any selector the host would keep the EndpointSlices that it made before, with addresses that nobody
+		// updates. It empties them for a selector that matches no Pod.
+		host.Spec.Selector[labelNoPods] = "true"
 	}
 
 	var ignored []string

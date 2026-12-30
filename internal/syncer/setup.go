@@ -8,13 +8,18 @@ import (
 	"errors"
 	"time"
 
+	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -46,6 +51,15 @@ func HostCache(c Cluster) cache.Options {
 			Namespaces: map[string]cache.Config{c.workload(): {}},
 			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
 		},
+		&networkingv1.NetworkPolicy{}: {
+			Namespaces: map[string]cache.Config{c.workload(): {}},
+			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID}),
+		},
+		&discoveryv1.EndpointSlice{}: {
+			Namespaces: map[string]cache.Config{c.workload(): {}},
+			Label:      labels.SelectorFromSet(labels.Set{names.LabelClusterUID: c.UID, discoveryv1.LabelManagedBy: translate.SliceManager}),
+		},
+		&corev1.Event{}:           {Namespaces: map[string]cache.Config{c.workload(): {}}},
 		&corev1.Node{}:            {},
 		&storagev1.StorageClass{}: {},
 	}}
@@ -62,6 +76,19 @@ func virtualKey(host client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
+// requests lists objects of the virtual cluster to look at.
+func requests(ctx context.Context, reader client.Reader, list client.ObjectList, options ...client.ListOption) []reconcile.Request {
+	if err := reader.List(ctx, list, options...); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	_ = meta.EachListItem(list, func(obj runtime.Object) error {
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj.(client.Object))})
+		return nil
+	})
+	return out
+}
+
 // Setup registers everything on the manager of the virtual cluster. wrap lets tests watch and break requests.
 func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, wrap func(host, virtual Side) (Side, Side)) (*Sweeper, error) {
 	hostSide := Side{Client: host.GetClient(), Live: host.GetAPIReader()}
@@ -72,15 +99,16 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	guard := &Guard{Cluster: c, Host: hostSide, Virtual: virtualSide}
 	pods := &PodReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
+	syncState.watchTokens(&pods.renew)
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 
 	services := &ServiceReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
-	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: mgr.GetEventRecorder("fastcluster")}
+	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}}
 	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
@@ -102,7 +130,11 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 
 	b := ctrl.NewControllerManagedBy(mgr).Named("pod").
 		For(&corev1.Pod{}).
-		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
+		// A Pod whose labels could not be written may be open, so an error never waits long.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4, RateLimiter: workqueue.NewTypedMaxOfRateLimiter(
+			workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, budgetRetry),
+			&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(10, 100)},
+		)}).
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Pod{}, handler.TypedEnqueueRequestsFromMapFunc(
 			func(_ context.Context, pod *corev1.Pod) []reconcile.Request {
 				return virtualKey(pod)
@@ -126,7 +158,10 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			return out
 		}))
 	}
-	if err := b.Complete(pods); err != nil {
+	b = b.Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, policy client.Object) []reconcile.Request {
+		return requests(ctx, mgr.GetClient(), &corev1.PodList{}, client.InNamespace(policy.GetNamespace()))
+	}))
+	if err := b.Complete(tracked("Pod", pods)); err != nil {
 		return nil, err
 	}
 
@@ -136,7 +171,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			func(_ context.Context, s *corev1.Service) []reconcile.Request {
 				return virtualKey(s)
 			}))).
-		Complete(services); err != nil {
+		Complete(tracked("Service", services)); err != nil {
 		return nil, err
 	}
 
@@ -146,7 +181,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			func(_ context.Context, claim *corev1.PersistentVolumeClaim) []reconcile.Request {
 				return virtualKey(claim)
 			}))).
-		Complete(claims); err != nil {
+		Complete(tracked("PersistentVolumeClaim", claims)); err != nil {
 		return nil, err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).Named("storageclass").
@@ -156,6 +191,71 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(class)}}
 			}))).
 		Complete(classes); err != nil {
+		return nil, err
+	}
+
+	policies := &NetworkPolicyReconciler{
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).Named("networkpolicy").
+		For(&networkingv1.NetworkPolicy{}).
+		WatchesRawSource(source.Kind(host.GetCache(), &networkingv1.NetworkPolicy{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+				return virtualKey(policy)
+			}))).
+		// Peers select namespaces by label.
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+			return requests(ctx, mgr.GetClient(), &networkingv1.NetworkPolicyList{})
+		}), builder.WithPredicates(predicate.LabelChangedPredicate{})).
+		Complete(tracked("NetworkPolicy", policies)); err != nil {
+		return nil, err
+	}
+
+	endpoints := &EndpointSliceReconciler{
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
+	}
+	if err := errors.Join(
+		host.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, indexPodIP, podAddresses),
+		mgr.GetFieldIndexer().IndexField(context.Background(), &discoveryv1.EndpointSlice{}, indexAddress, sliceAddresses),
+	); err != nil {
+		return nil, err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).Named("endpointslice").
+		For(&discoveryv1.EndpointSlice{}).
+		WatchesRawSource(source.Kind(host.GetCache(), &discoveryv1.EndpointSlice{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, slice *discoveryv1.EndpointSlice) []reconcile.Request {
+				return virtualKey(slice)
+			}))).
+		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, service client.Object) []reconcile.Request {
+			return requests(ctx, mgr.GetClient(), &discoveryv1.EndpointSliceList{}, client.InNamespace(service.GetNamespace()),
+				client.MatchingLabels{discoveryv1.LabelServiceName: service.GetName()})
+		})).
+		// The host Service gets and loses its selector later than the virtual one.
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Service{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(ctx context.Context, service *corev1.Service) []reconcile.Request {
+				origin := service.GetAnnotations()
+				return requests(ctx, mgr.GetClient(), &discoveryv1.EndpointSliceList{}, client.InNamespace(origin[translate.AnnotationNamespace]),
+					client.MatchingLabels{discoveryv1.LabelServiceName: origin[translate.AnnotationName]})
+			}))).
+		// The address of a Pod that is gone may belong to another cluster a moment later.
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Pod{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(ctx context.Context, pod *corev1.Pod) []reconcile.Request {
+				var out []reconcile.Request
+				for _, address := range podAddresses(pod) {
+					out = append(out, requests(ctx, mgr.GetClient(), &discoveryv1.EndpointSliceList{}, client.MatchingFields{indexAddress: address})...)
+				}
+				return out
+			}))).
+		Complete(tracked("EndpointSlice", endpoints)); err != nil {
+		return nil, err
+	}
+
+	if err := ctrl.NewControllerManagedBy(mgr).Named("event").
+		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Event{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, event *corev1.Event) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(event)}}
+			}))).
+		Complete(&EventReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}); err != nil {
 		return nil, err
 	}
 

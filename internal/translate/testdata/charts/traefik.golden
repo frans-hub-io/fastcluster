@@ -1,0 +1,177 @@
+--- Service traefik, ignored ["spec.type"]
+metadata:
+  annotations:
+    fastcluster.franshub.io/virtual-name: traefik
+    fastcluster.franshub.io/virtual-namespace: traefik
+    fastcluster.franshub.io/virtual-uid: ""
+  labels:
+    fastcluster.franshub.io/virtual-namespace: 858bd5f51000cf27
+    owner: a
+  name: traefik-5eecbbcfd9da4c9a
+  namespace: vc-a
+spec:
+  ports:
+  - name: web
+    port: 80
+    protocol: TCP
+    targetPort: web
+  - name: websecure
+    port: 443
+    protocol: TCP
+    targetPort: websecure
+  selector:
+    fastcluster.franshub.io/virtual-namespace: 858bd5f51000cf27
+    owner: a
+    v.fastcluster.franshub.io/71dafa318ec2911c: traefik
+    v.fastcluster.franshub.io/9039c53507c7be11: traefik-traefik
+  type: ClusterIP
+status:
+  loadBalancer: {}
+--- Deployment traefik, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: traefik
+    d.fastcluster.franshub.io/fd75a4d04b8633b8: traefik-0
+    fastcluster.franshub.io/virtual-name: traefik-0
+    fastcluster.franshub.io/virtual-namespace: traefik
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: 858bd5f51000cf27
+    owner: a
+    v.fastcluster.franshub.io/23c17cfaf01a220f: Helm
+    v.fastcluster.franshub.io/71dafa318ec2911c: traefik
+    v.fastcluster.franshub.io/9039c53507c7be11: traefik-traefik
+    v.fastcluster.franshub.io/e4fa22936492b33a: v3.8.1
+  name: traefik-0-e86a817b3216fb07
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - --entryPoints.metrics.address=:9100/tcp
+    - --entryPoints.traefik.address=:8080/tcp
+    - --entryPoints.web.address=:8000/tcp
+    - --entryPoints.websecure.address=:8443/tcp
+    - --api.dashboard=true
+    - --ping=true
+    - --metrics.prometheus=true
+    - --metrics.prometheus.entrypoint=metrics
+    - --providers.kubernetescrd
+    - --providers.kubernetescrd.allowEmptyServices=true
+    - --providers.kubernetesingress
+    - --providers.kubernetesingress.allowEmptyServices=true
+    - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
+    - --entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=5s
+    - --entryPoints.websecure.http.tls=true
+    - --entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=5s
+    - --log.level=INFO
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/fd75a4d04b8633b8']
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    - name: USER
+      value: traefik
+    image: docker.io/traefik:v3.8.1
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 3
+      httpGet:
+        path: /ping
+        port: 8080
+        scheme: HTTP
+      initialDelaySeconds: 2
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 2
+    name: traefik
+    ports:
+    - containerPort: 9100
+      name: metrics
+      protocol: TCP
+    - containerPort: 8080
+      name: traefik
+      protocol: TCP
+    - containerPort: 8000
+      name: web
+      protocol: TCP
+    - containerPort: 8443
+      name: websecure
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 1
+      httpGet:
+        path: /ping
+        port: 8080
+        scheme: HTTP
+      initialDelaySeconds: 2
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 2
+    resources:
+      limits:
+        cpu: 500m
+        ephemeral-storage: 1Gi
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        ephemeral-storage: 100Mi
+        memory: 128Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+    volumeMounts:
+    - mountPath: /data
+      name: data
+    - mountPath: /tmp
+      name: tmp
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - traefik.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: traefik-0
+  securityContext:
+    runAsGroup: 65532
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+  terminationGracePeriodSeconds: 60
+  volumes:
+  - emptyDir: {}
+    name: data
+  - emptyDir: {}
+    name: tmp
+status: {}

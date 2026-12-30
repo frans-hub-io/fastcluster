@@ -1,0 +1,191 @@
+--- Deployment strimzi-cluster-operator, ignored []
+metadata:
+  annotations:
+    d.fastcluster.franshub.io/da644b4e88540a7c: kafka
+    d.fastcluster.franshub.io/fd75a4d04b8633b8: strimzi-cluster-operator-0
+    fastcluster.franshub.io/virtual-name: strimzi-cluster-operator-0
+    fastcluster.franshub.io/virtual-namespace: kafka
+    fastcluster.franshub.io/virtual-uid: u1
+  labels:
+    fastcluster.franshub.io/virtual-namespace: cbbf241eebedba6f
+    owner: a
+    v.fastcluster.franshub.io/7fd0c39ab6840c4f: cluster-operator
+    v.fastcluster.franshub.io/82a3537ff0dbce7e: strimzi-cluster-operator
+  name: strimzi-cluster-operator-0-84c82332f95b1462
+  namespace: vc-a
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - args:
+    - /opt/strimzi/bin/cluster_operator_run.sh
+    env:
+    - name: KUBERNETES_SERVICE_HOST
+      value: 198.51.100.1
+    - name: KUBERNETES_SERVICE_PORT
+      value: "443"
+    - name: KUBERNETES_SERVICE_PORT_HTTPS
+      value: "443"
+    - name: KUBERNETES_PORT
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP
+      value: tcp://198.51.100.1:443
+    - name: KUBERNETES_PORT_443_TCP_PROTO
+      value: tcp
+    - name: KUBERNETES_PORT_443_TCP_PORT
+      value: "443"
+    - name: KUBERNETES_PORT_443_TCP_ADDR
+      value: 198.51.100.1
+    - name: STRIMZI_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    - name: STRIMZI_FULL_RECONCILIATION_INTERVAL_MS
+      value: "120000"
+    - name: STRIMZI_OPERATION_TIMEOUT_MS
+      value: "300000"
+    - name: STRIMZI_DEFAULT_KAFKA_EXPORTER_IMAGE
+      value: quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+    - name: STRIMZI_DEFAULT_CRUISE_CONTROL_IMAGE
+      value: quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+    - name: STRIMZI_KAFKA_IMAGES
+      value: |
+        4.2.0=quay.io/strimzi/kafka:1.3.1-kafka-4.2.0
+        4.2.1=quay.io/strimzi/kafka:1.3.1-kafka-4.2.1
+        4.2.2=quay.io/strimzi/kafka:1.3.1-kafka-4.2.2
+        4.3.0=quay.io/strimzi/kafka:1.3.1-kafka-4.3.0
+        4.3.1=quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+        4.3.2=quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+    - name: STRIMZI_KAFKA_CONNECT_IMAGES
+      value: |
+        4.2.0=quay.io/strimzi/kafka:1.3.1-kafka-4.2.0
+        4.2.1=quay.io/strimzi/kafka:1.3.1-kafka-4.2.1
+        4.2.2=quay.io/strimzi/kafka:1.3.1-kafka-4.2.2
+        4.3.0=quay.io/strimzi/kafka:1.3.1-kafka-4.3.0
+        4.3.1=quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+        4.3.2=quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+    - name: STRIMZI_KAFKA_MIRROR_MAKER_2_IMAGES
+      value: |
+        4.2.0=quay.io/strimzi/kafka:1.3.1-kafka-4.2.0
+        4.2.1=quay.io/strimzi/kafka:1.3.1-kafka-4.2.1
+        4.2.2=quay.io/strimzi/kafka:1.3.1-kafka-4.2.2
+        4.3.0=quay.io/strimzi/kafka:1.3.1-kafka-4.3.0
+        4.3.1=quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+        4.3.2=quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+    - name: STRIMZI_DEFAULT_TOPIC_OPERATOR_IMAGE
+      value: quay.io/strimzi/operator:1.3.1
+    - name: STRIMZI_DEFAULT_USER_OPERATOR_IMAGE
+      value: quay.io/strimzi/operator:1.3.1
+    - name: STRIMZI_DEFAULT_KAFKA_INIT_IMAGE
+      value: quay.io/strimzi/operator:1.3.1
+    - name: STRIMZI_DEFAULT_KAFKA_BRIDGE_IMAGE
+      value: quay.io/strimzi/kafka-bridge:1.2.1
+    - name: STRIMZI_DEFAULT_BUILDAH_IMAGE
+      value: quay.io/strimzi/buildah:1.3.1
+    - name: STRIMZI_DEFAULT_MAVEN_BUILDER
+      value: quay.io/strimzi/maven-builder:1.3.1
+    - name: STRIMZI_OPERATOR_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    - name: STRIMZI_FEATURE_GATES
+    - name: STRIMZI_LEADER_ELECTION_ENABLED
+      value: "true"
+    - name: STRIMZI_LEADER_ELECTION_LEASE_NAME
+      value: strimzi-cluster-operator
+    - name: STRIMZI_LEADER_ELECTION_LEASE_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+    - name: STRIMZI_LEADER_ELECTION_IDENTITY
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.annotations['d.fastcluster.franshub.io/fd75a4d04b8633b8']
+    image: quay.io/strimzi/operator:1.3.1
+    livenessProbe:
+      httpGet:
+        path: /healthy
+        port: http
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    name: strimzi-cluster-operator
+    ports:
+    - containerPort: 8080
+      name: http
+    readinessProbe:
+      httpGet:
+        path: /ready
+        port: http
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    resources:
+      limits:
+        cpu: "1"
+        ephemeral-storage: 1Gi
+        memory: 384Mi
+      requests:
+        cpu: 200m
+        ephemeral-storage: 100Mi
+        memory: 384Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access
+      readOnly: true
+    - mountPath: /tmp
+      name: strimzi-tmp
+    - mountPath: /opt/strimzi/custom-config/
+      name: co-config-volume
+  dnsConfig:
+    nameservers:
+    - 198.51.100.2
+    options:
+    - name: ndots
+      value: "5"
+    searches:
+    - kafka.svc.cluster.local
+    - svc.cluster.local
+    - cluster.local
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostname: strimzi-cluster-operator-0
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: workload
+  volumes:
+  - name: kube-api-access
+    projected:
+      defaultMode: 420
+      sources:
+      - secret:
+          items:
+          - key: kube-api-access.0
+            mode: 292
+            path: token
+          name: strimzi-cluster-operator-0-84c82332f95b1462-token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca-crt-140543d5553cdd22
+      - downwardAPI:
+          items:
+          - fieldRef:
+              fieldPath: metadata.annotations['d.fastcluster.franshub.io/da644b4e88540a7c']
+            path: namespace
+  - emptyDir:
+      medium: Memory
+      sizeLimit: 1Mi
+    name: strimzi-tmp
+  - configMap:
+      name: strimzi-cluster-operator-6012f790d624f43e
+    name: co-config-volume
+status: {}

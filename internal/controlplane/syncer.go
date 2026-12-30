@@ -4,6 +4,7 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -95,6 +96,8 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pki
 			defaultClass = class.Name
 		}
 	}
+	// Labels are strings, so this cannot fail. The keys are sorted.
+	nodeSelector, _ := json.Marshal(vc.Spec.NodeSelector)
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -132,6 +135,7 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pki
 							"--server-dir=" + pkiDir,
 							"--storage-classes=" + strings.Join(classes, ","),
 							"--default-storage-class=" + defaultClass,
+							"--node-selector=" + string(nodeSelector),
 						},
 						Resources:       resources("50m", "96Mi", "1", "512Mi"),
 						LivenessProbe:   probe("/healthz"),

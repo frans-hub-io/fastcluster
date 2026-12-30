@@ -41,9 +41,10 @@ import (
 )
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
-var api, asOperator client.WithWatch
-
-var hostConfig *rest.Config
+var (
+	api, asOperator client.WithWatch
+	hostConfig      *rest.Config
+)
 
 const (
 	operatorNamespace = testenv.OperatorNamespace
@@ -67,6 +68,7 @@ func TestMain(m *testing.M) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
+	hostConfig = config
 	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
 	if err != nil {
 		panic(err)
@@ -216,6 +218,14 @@ func TestNameRules(t *testing.T) {
 		err := api.Create(t.Context(), cluster(name), client.DryRunAll)
 		if (err == nil) != ok {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for text, ok := range map[string]bool{"example.com/pool=dev": true, "pool=": true, "a b=c": false, "/pool=dev": false, "pool=a,b": false} {
+		vc := cluster("selector")
+		key, value, _ := strings.Cut(text, "=")
+		vc.Spec.NodeSelector = map[string]v1alpha1.LabelValue{key: v1alpha1.LabelValue(value)}
+		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != ok {
+			t.Errorf("nodeSelector %q: %v", text, err)
 		}
 	}
 	bad := cluster("owner")
