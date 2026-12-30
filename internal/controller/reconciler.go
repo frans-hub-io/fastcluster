@@ -46,6 +46,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
 )
 
@@ -92,25 +93,50 @@ type Reconciler struct {
 	narrowed    sync.Map // UID to narrowedPolicies
 }
 
-// CacheOptions limits the cache to objects that belong to virtual clusters.
+// CacheOptions limits the cache to what the operator needs of virtual clusters. A syncer writes Services, claims and
+// NetworkPolicies too, and all clusters share the memory of the operator. Only the operator marks objects as a component.
 func CacheOptions() (cache.Options, error) {
 	owned, err := labels.NewRequirement(names.LabelClusterUID, selection.Exists, nil)
 	if err != nil {
 		return cache.Options{}, err
 	}
-	selector := cache.ByObject{Label: labels.NewSelector().Add(*owned)}
-	byObject := map[client.Object]cache.ByObject{}
+	component, err := labels.NewRequirement(names.LabelComponent, selection.Exists, nil)
+	if err != nil {
+		return cache.Options{}, err
+	}
+	byObject := map[client.Object]cache.ByObject{&networkingv1.NetworkPolicy{}: {Label: labels.NewSelector().Add(*owned), Transform: policyMark}}
 	for _, obj := range children() {
-		byObject[obj] = selector
+		byObject[obj] = cache.ByObject{Label: labels.NewSelector().Add(*owned)}
+		switch obj.(type) {
+		case *corev1.Service, *corev1.PersistentVolumeClaim:
+			byObject[obj] = cache.ByObject{Label: labels.NewSelector().Add(*owned, *component)}
+		}
 	}
 	return cache.Options{ByObject: byObject}, nil
 }
 
+// policyMark keeps what narrowPolicies and the watch read of a NetworkPolicy.
+func policyMark(obj any) (any, error) {
+	p, ok := obj.(*metav1.PartialObjectMetadata)
+	if !ok {
+		return nil, fmt.Errorf("the cache takes only the metadata of NetworkPolicies, got %T", obj)
+	}
+	kept := &metav1.PartialObjectMetadata{TypeMeta: p.TypeMeta, ObjectMeta: metav1.ObjectMeta{
+		Namespace: p.Namespace, Name: p.Name, UID: p.UID, ResourceVersion: p.ResourceVersion,
+		Labels: map[string]string{names.LabelCluster: p.Labels[names.LabelCluster], names.LabelClusterUID: p.Labels[names.LabelClusterUID]},
+	}}
+	if translated(p) {
+		kept.Annotations = map[string]string{translate.AnnotationUID: ""}
+	}
+	return kept, nil
+}
+
+// children are the kinds in the cache, except NetworkPolicies.
 func children() []client.Object {
 	return []client.Object{
 		&corev1.Namespace{}, &corev1.Service{}, &corev1.ServiceAccount{},
 		&corev1.PersistentVolumeClaim{}, &corev1.ResourceQuota{}, &corev1.LimitRange{},
-		&networkingv1.NetworkPolicy{}, &appsv1.StatefulSet{}, &appsv1.Deployment{},
+		&appsv1.StatefulSet{}, &appsv1.Deployment{},
 		&rbacv1.RoleBinding{}, &rbacv1.ClusterRoleBinding{},
 	}
 }
@@ -127,7 +153,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("virtualcluster").
 		For(&v1alpha1.VirtualCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency})
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency}).
+		WatchesMetadata(&networkingv1.NetworkPolicy{}, toCluster)
 	for _, obj := range children() {
 		b = b.Watches(obj, toCluster)
 	}
@@ -247,7 +274,8 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		return 0, err
 	}
 
-	if err := r.readSyncerState(ctx, vc); err != nil {
+	state, err := r.readSyncerState(ctx, vc)
+	if err != nil {
 		return 0, err
 	}
 
@@ -260,7 +288,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 			return 0, virtualapi.Error(err)
 		}
 		if controlplane.Routed(vc, settings) {
-			r.installRoutes(ctx, vc, certs.root)
+			r.installRoutes(ctx, vc, certs.root, state[names.StateRoutes] == "")
 		}
 		// These two can start only after bootstrap has given them their rights.
 		for _, name := range []string{names.ComponentSyncer, names.ComponentDNS} {
@@ -468,6 +496,12 @@ var stateKeys = map[string]func(string) string{
 	},
 	names.StateHeld:    func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
 	names.StateRefused: refusedRecord,
+	names.StateRoutes: func(v string) string {
+		if v == names.RoutesUnreadable {
+			return v
+		}
+		return ""
+	},
 }
 
 func knownState(data map[string]string) map[string]string {
@@ -480,10 +514,10 @@ func knownState(data map[string]string) map[string]string {
 
 // readSyncerState copies the record of the syncer into conditions. The syncer talks to an API that a developer controls,
 // so its record is not trusted: only known keys, only the expected form, and never more than fits into a condition.
-func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) (map[string]string, error) {
 	state := &corev1.ConfigMap{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(controlplane.SyncerState(vc)), state); err != nil {
-		return err
+		return nil, err
 	}
 	known := knownState(state.Data)
 	paused, reason, message := known[names.StatePaused] != "", "DatabaseKnown", ""
@@ -503,7 +537,7 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	setCondition(vc, v1alpha1.ConditionHostObjectsHeld, held, reason, message)
 	refusals(vc, known)
-	return nil
+	return known, nil
 }
 
 var acceptTokenForm = regexp.MustCompile(`^[0-9a-f]{64}$`)

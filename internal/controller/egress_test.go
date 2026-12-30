@@ -6,9 +6,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -18,12 +20,19 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/testenv"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
@@ -132,6 +141,12 @@ func TestOperatorNarrowsTranslatedPolicies(t *testing.T) {
 	pods := networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}}
 	h.translated("narrow", "both", pods, toBlock("10.20.0.0/16"), toBlock("10.30.1.0/24"))
 	h.translated("narrow", "kept", toBlock("10.30.0.0/16"))
+	// The host refuses this mark from a syncer, but an older one could have written it.
+	empty := h.translated("narrow", "empty", toBlock("10.20.0.0/16"))
+	empty.Annotations[translate.AnnotationUID] = ""
+	if err := api.Update(t.Context(), empty); err != nil {
+		t.Fatal(err)
+	}
 	foreign := h.translated("narrow", "foreign", toBlock("10.20.0.0/16"))
 	foreign.Annotations = nil
 	if err := api.Update(t.Context(), foreign); err != nil {
@@ -158,6 +173,7 @@ func TestOperatorNarrowsTranslatedPolicies(t *testing.T) {
 	h.setEgress("narrow", `{"allow":[{"cidr":"10.30.0.0/16"}]}`)
 	h.mustReconcile("narrow")
 	check("both", pods, toBlock("10.30.1.0/24"))
+	check("empty")
 	check("kept", toBlock("10.30.0.0/16"))
 	check("foreign", toBlock("10.20.0.0/16"))
 	if c := h.egress("narrow"); c.Status != metav1.ConditionTrue {
@@ -237,14 +253,20 @@ func TestNarrowingDoesNotTrustTheCache(t *testing.T) {
 	h.create(cluster("behind"))
 	h.ready("behind")
 	h.translated("behind", "p", toBlock("0.0.0.0/0", translate.Internet()[0].Except...))
+	hidden := false
 	h.Client = interceptor.NewClient(asOperator, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, ok := list.(*networkingv1.NetworkPolicyList); ok {
+		if strings.HasPrefix(list.GetObjectKind().GroupVersionKind().Kind, "NetworkPolicy") {
+			hidden = true
 			return nil
 		}
 		return c.List(ctx, list, opts...)
 	}})
 	h.setEgress("behind", `{"internet":false}`)
 	h.mustReconcile("behind")
+	h.mustReconcile("behind")
+	if !hidden {
+		t.Fatal("the second look does not use the cache")
+	}
 	p := &networkingv1.NetworkPolicy{}
 	if h.get(p, names.WorkloadNamespace("behind"), "p"); len(p.Spec.Egress) != 0 {
 		t.Errorf("%+v", p.Spec.Egress)
@@ -295,4 +317,139 @@ func TestNeverOpenedInTheCRD(t *testing.T) {
 			t.Errorf("%s: %v", cidr, err)
 		}
 	}
+}
+
+// TestTheOperatorHoldsNoPolicyOfASyncer runs the manager with the cache of the operator and looks at what the cache has.
+func TestTheOperatorHoldsNoPolicyOfASyncer(t *testing.T) {
+	h := newHarness(t)
+	vc := h.create(cluster("cached"))
+	h.ready("cached")
+	workload := names.WorkloadNamespace("cached")
+	h.translated("cached", "large", toBlock("203.0.113.0/24"))
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "of-a-syncer", Labels: controlplane.Labels(vc, "")},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
+	if err := api.Create(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+
+	options, err := CacheOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(testenv.As(hostConfig, operatorNamespace, operatorAccount), ctrl.Options{
+		Scheme: api.Scheme(), Cache: options, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An informer that starts later than the cache is one that nothing registers here.
+	kept := mgr.GetCache()
+	seen := make(chan string, 1000)
+	toName := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		seen <- fmt.Sprintf("%T", obj)
+		return nil
+	})
+	if err := ctrl.NewControllerManagedBy(mgr).Named("policies").WatchesMetadata(&networkingv1.NetworkPolicy{}, toName).
+		Complete(reconcile.Func(func(context.Context, reconcile.Request) (reconcile.Result, error) { return reconcile.Result{}, nil })); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	if got := <-seen; got != "*v1.PartialObjectMetadata" {
+		t.Errorf("the watch delivers %s", got)
+	}
+	if !kept.WaitForCacheSync(ctx) {
+		t.Fatal("no cache")
+	}
+
+	reader, cached := &wholeReads{Reader: asOperator}, &wholeReads{Reader: mgr.GetClient()}
+	h.Client, h.APIReader = cachedClient{mgr.GetClient(), cached}, reader
+	h.setEgress("cached", `{"internet":false}`)
+	reconciled := func() {
+		t.Helper()
+		if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 20*time.Second, true, func(context.Context) (bool, error) {
+			vc := &v1alpha1.VirtualCluster{}
+			return h.Get(ctx, client.ObjectKey{Name: "cached"}, vc) == nil && vc.Spec.Egress.Internet != nil && h.reconcile("cached") == nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconciled()
+	p := &networkingv1.NetworkPolicy{}
+	if h.get(p, workload, "large"); len(p.Spec.Egress) != 0 {
+		t.Errorf("not narrowed: %+v", p.Spec.Egress)
+	}
+	if reader.lists != 0 || reader.gets["large"] == 0 {
+		t.Errorf("%d lists of whole policies, reads %v", reader.lists, reader.gets)
+	}
+	version := p.ResourceVersion
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 20*time.Second, true, func(context.Context) (bool, error) {
+		m := &metav1.PartialObjectMetadata{}
+		m.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"))
+		err := kept.Get(ctx, client.ObjectKeyFromObject(p), m)
+		return err == nil && m.ResourceVersion == version && len(m.ManagedFields) == 0 && translated(m), nil
+	}); err != nil {
+		t.Fatal("the cache does not have the mark of the policy")
+	}
+	reconciled()
+	reads := reader.gets["large"]
+	reconciled()
+	if reader.gets["large"] != reads {
+		t.Error("a checked policy was read again")
+	}
+
+	if cached.lists != 0 || len(cached.gets) != 0 {
+		t.Errorf("whole policies are read through the cache: %d lists, reads %v", cached.lists, cached.gets)
+	}
+	services := &corev1.ServiceList{}
+	if err := kept.List(ctx, services, client.InNamespace(workload)); err != nil || len(services.Items) != 0 {
+		t.Errorf("the cache holds %d Services of the syncer, %v", len(services.Items), err)
+	}
+	if err := kept.List(ctx, services, client.InNamespace(names.SystemNamespace("cached"))); err != nil || len(services.Items) == 0 {
+		t.Errorf("the cache lacks the Services of the operator, %v", err)
+	}
+}
+
+type cachedClient struct {
+	client.Client
+	reads *wholeReads
+}
+
+func (c cachedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.reads.Get(ctx, key, obj, opts...)
+}
+
+func (c cachedClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return c.reads.List(ctx, list, opts...)
+}
+
+// wholeReads counts how the operator reads whole NetworkPolicies.
+type wholeReads struct {
+	client.Reader
+	lists int
+	gets  map[string]int
+}
+
+func (r *wholeReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*networkingv1.NetworkPolicy); ok {
+		if r.gets == nil {
+			r.gets = map[string]int{}
+		}
+		r.gets[key.Name]++
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func (r *wholeReads) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*networkingv1.NetworkPolicyList); ok {
+		r.lists++
+	}
+	return r.Reader.List(ctx, list, opts...)
 }

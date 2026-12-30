@@ -68,8 +68,9 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 		return false, nil
 	}
 	if vc.Spec.DeletionPolicy.PersistentVolumeClaims != v1alpha1.Delete {
-		volumes := &corev1.PersistentVolumeClaimList{}
-		if err := r.APIReader.List(ctx, volumes, client.InNamespace(name)); err != nil {
+		volumes := &metav1.PartialObjectMetadataList{}
+		volumes.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PersistentVolumeClaimList"))
+		if err := r.APIReader.List(ctx, volumes, client.InNamespace(name), client.Limit(1)); err != nil {
 			return false, err
 		}
 		if len(volumes.Items) > 0 {

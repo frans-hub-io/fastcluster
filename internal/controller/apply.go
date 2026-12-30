@@ -65,10 +65,11 @@ func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 	return r.Update(ctx, updated)
 }
 
-// reader returns the API server for kinds that the operator may not list across namespaces or that the host may not have.
+// reader returns the API server for kinds that the operator may not list across namespaces, that the host may not have or
+// of which the cache has only the metadata.
 func (r *Reconciler) reader(obj client.Object) client.Reader {
 	switch obj.(type) {
-	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease, *gatewayv1.TLSRoute:
+	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease, *networkingv1.NetworkPolicy, *gatewayv1.TLSRoute:
 		return r.APIReader
 	}
 	return r.Client
