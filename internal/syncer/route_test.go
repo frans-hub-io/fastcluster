@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -38,13 +39,27 @@ const (
 // routedWorld is a world whose applications get addresses.
 func routedWorld(t *testing.T) *world {
 	w := newWorld(t)
-	w.AppGateway, w.AppDomain = &controlplane.Listener{Namespace: "gateways", Name: "public", Section: "https"}, routeDomain
-	w.annotate(map[string]string{names.AnnotationRouteDomain: routeDomain, names.AnnotationRouteParent: w.AppGateway.String()})
+	w.useGateway("gateways/public/https", "gateways/app=proxy,tier in (edge,front)")
 	t.Cleanup(func() {
 		w.stop()
 		_ = virtualAPI.DeleteAllOf(context.Background(), newVirtualRoute(), client.InNamespace(w.namespace))
 	})
 	return w
+}
+
+// useGateway does what the operator does when an administrator names a Gateway.
+func (w *world) useGateway(listener, pods string) {
+	w.Helper()
+	gateway, err := controlplane.ParseGateway(listener, routeDomain, pods)
+	w.must(err)
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name}, Spec: v1alpha1.VirtualClusterSpec{Routing: v1alpha1.Routing{Gateway: v1alpha1.RoutingShared}}}
+	settings := controlplane.Settings{AppGateway: gateway}
+	for _, ns := range controlplane.Namespaces(vc, settings, w.Egress) {
+		if ns.Name == w.workload() {
+			w.annotate(ns.Annotations)
+		}
+	}
+	w.AppGateway, w.AppDomain, w.GatewayPods = &gateway.Listener, gateway.Domain, controlplane.GatewayPeer(vc, settings)
 }
 
 func (w *world) annotate(annotations map[string]string) {
@@ -339,7 +354,8 @@ func TestRoutesThatCannotBeWatched(t *testing.T) {
 	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
 
 	broken.Store(false)
-	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
+	// client-go waits up to 30 seconds between two attempts, and a random part of the same size on top.
+	w.within(90*time.Second, "the route is on the host", func() bool { return w.hostRoute("web") != nil })
 	if got := record(); got != "" {
 		t.Errorf("the record still says %q", got)
 	}
@@ -501,6 +517,14 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		"timeouts": {func(s *gatewayv1.HTTPRouteSpec) {
 			s.Rules[0].Timeouts = &gatewayv1.HTTPRouteTimeouts{Request: new(gatewayv1.Duration("10s"))}
 		}, ""},
+		"many backends with long names": {func(s *gatewayv1.HTTPRouteSpec) {
+			largest(s)
+			for i := range s.Rules {
+				for j := range s.Rules[i].BackendRefs {
+					s.Rules[i].BackendRefs[j].Name = gatewayv1.ObjectName(strings.Repeat("a", 253))
+				}
+			}
+		}, size},
 		"many large header fields": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{Set: headers}}), size},
 	}
 	w.eventually("the policy is active", func() bool {
@@ -571,7 +595,7 @@ func TestHostPolicyForRoutes(t *testing.T) {
 	if err := hostAPI.Update(t.Context(), bare); err == nil || !strings.Contains(err.Error(), "labels of its cluster") {
 		t.Errorf("a route loses its labels: %v", err)
 	}
-	w.annotate(map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: ""})
+	w.annotate(map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: "", names.AnnotationRoutePods: ""})
 	w.eventually("a cluster without the feature gets no route", func() bool {
 		err := onHostDirectly(hostConfig, w, w.routeSpecForHost())
 		return err != nil && strings.Contains(err.Error(), "no addresses for applications")

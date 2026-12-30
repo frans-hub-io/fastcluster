@@ -243,6 +243,7 @@ check "runs" eventually va wait pod client --for=condition=Ready --timeout=60s
 web=$(kubectl -n "vc-$A" get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] == "web") | .status.podIP')
 reach() { va exec client -- /agnhost connect --timeout=3s "$web:8080"; }
 check "the client connects to the application" eventually reach
+check "and nothing listens on another port of it" value_has REFUSED va exec client -- /agnhost connect --timeout=3s "$web:9090"
 check "a policy closes the application" eventually apply_to va "$WORK/closed.yaml"
 check "the client is blocked" eventually value_has TIMEOUT reach
 check "the Gateway still gets through" eventually value_is web get "web--$A.$DOMAIN" hostname
@@ -251,20 +252,36 @@ kubectl -n gateway wait pod stranger --for=condition=Ready --timeout=180s > /dev
 check "a Pod next to the Gateway does not" value_has TIMEOUT kubectl -n gateway exec stranger -- /agnhost connect --timeout=3s "$web:8080"
 kubectl -n gateway delete pod stranger --now > /dev/null
 
+echo "== what the Gateway can reach"
+pod_ip() { kubectl -n "vc-$1" get pods -o json | jq -r --arg name "$2" '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] == $name) | .status.podIP'; }
+app private > "$WORK/private.yaml"
+check "the second cluster has a Pod without a route" eventually apply_to vb "$WORK/private.yaml"
+check "which runs" eventually vb wait pod private --for=condition=Ready --timeout=60s
+client=$(pod_ip "$A" client)
+private=$(pod_ip "$B" private)
+other=$(pod_ip "$B" other)
+check "it answers inside its cluster" eventually vb exec other -- /agnhost connect --timeout=3s "$private:8080"
+kubectl -n gateway run twin --image="$TOOLS" --labels=app.kubernetes.io/name=traefik -- pause > /dev/null
+kubectl -n gateway wait pod twin --for=condition=Ready --timeout=180s > /dev/null
+from_gateway() { kubectl -n gateway exec twin -- /agnhost connect --timeout=3s "$1"; }
+check "a Pod with the labels of the Gateway reaches the routed port" eventually from_gateway "$web:8080"
+check "and the one of the second cluster" eventually from_gateway "$other:8080"
+check "no other port of the same Pod" value_has TIMEOUT from_gateway "$web:9090"
+check "no Pod without a route" value_has TIMEOUT from_gateway "$client:8080"
+check "no other port in the second cluster" value_has TIMEOUT from_gateway "$other:9090"
+check "no Pod without a route there" value_has TIMEOUT from_gateway "$private:8080"
+
 echo "== the end of an address"
 check "the operator lists the address" long_wait value_is "[\"web--$A.$DOMAIN\"]" kubectl get vc "$A" -o jsonpath='{.status.routing.hostnames}'
 check "the route is deleted" eventually va -n default delete httproute web --ignore-not-found
 check "the address is gone" eventually value_is 404 code "web--$A.$DOMAIN"
 check "nothing is left on the host" eventually value_is 0 host_routes "$A"
-kubectl -n gateway run twin --image="$TOOLS" --labels=app.kubernetes.io/name=traefik -- pause > /dev/null
-kubectl -n gateway wait pod twin --for=condition=Ready --timeout=180s > /dev/null
-from_gateway() { kubectl -n gateway exec twin -- /agnhost connect --timeout=3s "$address:8080"; }
-check "a Pod with the labels of the Gateway reaches the second cluster" eventually from_gateway
+check "the Gateway cannot connect to the application any more" eventually value_has TIMEOUT from_gateway "$web:8080"
+check "but still to the second cluster" from_gateway "$other:8080"
 kubectl patch vc "$B" --type merge -p '{"spec":{"routing":{"gateway":"None"}}}' > /dev/null
 check "the feature is switched off" eventually value_is 0 host_routes "$B"
 check "the address of the second cluster is gone" eventually value_is 404 code "good--$B.$DOMAIN"
-check "and the way from the Gateway is closed" eventually fails_with NotFound kubectl -n "vc-$B" get networkpolicy workload-gateway
-check "the Gateway cannot connect any more" eventually value_has TIMEOUT from_gateway
+check "the Gateway cannot connect to it any more" eventually value_has TIMEOUT from_gateway "$other:8080"
 kubectl -n gateway delete pod twin --now > /dev/null
 
 kubectl delete vc "$A" "$B" --wait=false > /dev/null

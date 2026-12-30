@@ -34,6 +34,8 @@ const (
 
 	// reasonRefusedByHost stands for every reason of the host that Gateway API does not define.
 	reasonRefusedByHost = "RefusedByHost"
+	// reasonNotOpen means that the NetworkPolicy for a backend is not on the host.
+	reasonNotOpen = "BackendNotOpen"
 )
 
 var routeKind = gatewayv1.SchemeGroupVersion.WithKind("HTTPRoute")
@@ -141,6 +143,16 @@ func (r *RouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		result.RequeueAfter = budgetRetry
 		conditions = append(conditions[:1], routeCondition(gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, string(gatewayv1.RouteReasonBackendNotFound),
 			shorten("a backend must be a Service of this namespace that has an address and was created with a selector; not usable: "+strings.Join(missing, ", "), 1000)))
+	} else if conditions[0].Status == metav1.ConditionTrue {
+		closed, err := r.closed(ctx, live)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(closed) > 0 {
+			markUnsynced(ctx)
+			conditions = append(conditions[:1], routeCondition(gatewayv1.RouteConditionResolvedRefs, metav1.ConditionFalse, reasonNotOpen,
+				shorten("the host Gateway cannot connect to these backends yet; if this stays, an Event has the reason: "+strings.Join(closed, ", "), 1000)))
+		}
 	}
 	return result, r.report(ctx, virtual, conditions)
 }
@@ -190,17 +202,10 @@ func (r *RouteReconciler) fromHost(ctx context.Context, host *gatewayv1.HTTPRout
 	if host == nil {
 		return pending
 	}
-	i := slices.IndexFunc(host.Status.Parents, func(p gatewayv1.RouteParentStatus) bool {
-		gateway := r.Cluster.AppGateway
-		return p.ParentRef.Namespace != nil && string(*p.ParentRef.Namespace) == gateway.Namespace && string(p.ParentRef.Name) == gateway.Name &&
-			p.ParentRef.SectionName != nil && string(*p.ParentRef.SectionName) == gateway.Section
-	})
-	if i < 0 {
-		return pending
-	}
+	answer := r.Cluster.answer(host)
 	var out []metav1.Condition
 	for _, kind := range []gatewayv1.RouteConditionType{gatewayv1.RouteConditionAccepted, gatewayv1.RouteConditionResolvedRefs} {
-		c := meta.FindStatusCondition(host.Status.Parents[i].Conditions, string(kind))
+		c := meta.FindStatusCondition(answer, string(kind))
 		if c == nil || c.ObservedGeneration > 0 && c.ObservedGeneration < host.Generation {
 			if kind == gatewayv1.RouteConditionAccepted {
 				return pending

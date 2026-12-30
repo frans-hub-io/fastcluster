@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -104,6 +105,27 @@ func Narrow(rules []networkingv1.NetworkPolicyEgressRule, allowed []Allowance) (
 		}
 		if changed && len(out) > maxNarrowed {
 			return nil, true
+		}
+	}
+	return out, changed
+}
+
+// NarrowSources takes away the sources in other namespaces, except the system namespace of the cluster and the Gateway, and
+// reports whether there were any. The Gateway can be nil.
+func NarrowSources(rules []networkingv1.NetworkPolicyIngressRule, system string, gateway *networkingv1.NetworkPolicyPeer) ([]networkingv1.NetworkPolicyIngressRule, bool) {
+	var out []networkingv1.NetworkPolicyIngressRule
+	changed := false
+	for _, rule := range rules {
+		var kept []networkingv1.NetworkPolicyPeer
+		for _, peer := range rule.From {
+			if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] == system ||
+				gateway != nil && equality.Semantic.DeepEqual(peer, *gateway) {
+				kept = append(kept, peer)
+			}
+		}
+		changed = changed || len(kept) != len(rule.From) || len(rule.From) == 0
+		if len(kept) > 0 { // A rule without sources would allow all of them.
+			out = append(out, networkingv1.NetworkPolicyIngressRule{From: kept, Ports: rule.Ports})
 		}
 	}
 	return out, changed
@@ -273,7 +295,7 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 	if len(peers) > 0 {
 		out = append(out, policyRule{peers, ports})
 	}
-	out = append(out, blocks...)
+	out = append(out, byPorts(blocks)...)
 	switch {
 	case ingress && api:
 		out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{t.opts.APIServer.Peer}, ports})
@@ -291,6 +313,20 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 		}
 		if dns && len(protocols) > 0 {
 			out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{t.opts.DNS.Peer}, portList(protocols, t.opts.DNS.Port)})
+		}
+	}
+	return out
+}
+
+// byPorts puts the peers of rules with the same ports into one rule, so that a long list of addresses repeats no ports.
+func byPorts(in []policyRule) []policyRule {
+	var out []policyRule
+	for _, rule := range in {
+		i := slices.IndexFunc(out, func(known policyRule) bool { return reflect.DeepEqual(known.ports, rule.ports) })
+		if i < 0 {
+			out = append(out, rule)
+		} else {
+			out[i].peers = append(out[i].peers, rule.peers...)
 		}
 	}
 	return out

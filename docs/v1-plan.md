@@ -89,7 +89,7 @@ needs another result; it does not need the functions of the others.
 | `lifetime` in `internal/controller/lifetime.go`; `Reconciler.ConsoleLease` | P4 |
 | `rollout` in `internal/controller/rollout.go`, which alone writes the four workloads; `Reconciler.MaxConcurrentUpdates` | P5 |
 | `credentials` in `internal/controller/credentials.go`; `authenticationConfig`, `apiGatewayPeers` in `internal/controlplane/credentials.go`; `Settings.APIGateway`, `Settings.ConsoleURL`; `Servers.KeysAddress` in the syncer | P6 |
-| `routing` in `internal/controller/routing.go`; `routingPolicies`, `routingAnnotations`, `routingArgs` in `internal/controlplane/routing.go`; `Settings.AppGateway`; `Cluster.AppGateway`, `Cluster.AppDomain` in the syncer; `staticFiles` | P7 |
+| `routing` in `internal/controller/routing.go`; `GatewayPeer`, `routingAnnotations`, `routingArgs` in `internal/controlplane/routing.go`; `Settings.AppGateway`; `Cluster.AppGateway`, `Cluster.AppDomain`, `Cluster.GatewayPods` in the syncer; `GatewayReconciler`; `staticFiles` | P7 |
 
 **P2. Warnings.** Exit: the tests of section 24. The handler calls the translators; it does not copy their rules.
 

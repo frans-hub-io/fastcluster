@@ -15,12 +15,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -104,15 +106,10 @@ func TestRouting(t *testing.T) {
 	if got := routingReady(vc); got != "True Available" || vc.Status.Routing == nil || vc.Status.Routing.Count != 0 {
 		t.Errorf("condition %q, status %+v", got, vc.Status.Routing)
 	}
-	policy := &networkingv1.NetworkPolicy{}
-	h.get(policy, workload, names.GatewayPolicy)
-	if peers := policy.Spec.Ingress[0].From; len(peers) != 1 || peers[0].NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != "gateways" ||
-		peers[0].PodSelector.MatchLabels["app"] != "proxy" || len(policy.Spec.PodSelector.MatchLabels) != 0 || !slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
-		t.Errorf("policy %+v", policy.Spec)
-	}
 	ns := &corev1.Namespace{}
 	h.get(ns, "", workload)
-	if ns.Annotations[names.AnnotationRouteParent] != "gateways/shared/https" || ns.Annotations[names.AnnotationRouteDomain] != "apps.example.com" {
+	if ns.Annotations[names.AnnotationRouteParent] != "gateways/shared/https" || ns.Annotations[names.AnnotationRouteDomain] != "apps.example.com" ||
+		ns.Annotations[names.AnnotationRoutePods] != "gateways;app=proxy" {
 		t.Errorf("annotations %v", ns.Annotations)
 	}
 	h.settled("routes")
@@ -143,11 +140,8 @@ func TestRouting(t *testing.T) {
 	if got := routingReady(vc); got != "" || vc.Status.Routing != nil {
 		t.Errorf("condition %q, status %+v", got, vc.Status.Routing)
 	}
-	if err := api.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); !apierrors.IsNotFound(err) {
-		t.Errorf("the Gateway still reaches the Pods: %v", err)
-	}
 	h.get(ns, "", workload)
-	if ns.Annotations[names.AnnotationRouteParent] != "" || ns.Annotations[names.AnnotationRouteDomain] != "" {
+	if ns.Annotations[names.AnnotationRouteParent] != "" || ns.Annotations[names.AnnotationRouteDomain] != "" || ns.Annotations[names.AnnotationRoutePods] != "" {
 		t.Errorf("annotations %v", ns.Annotations)
 	}
 	if left := h.routes(workload); left != 0 {
@@ -156,6 +150,99 @@ func TestRouting(t *testing.T) {
 	h.controlPlaneUp("routes")
 	h.mustReconcile("routes")
 	h.settled("routes")
+}
+
+// TestTheOperatorClosesTheWayFromTheGateway has no syncer. The policies are there as syncers of different times left them.
+func TestTheOperatorClosesTheWayFromTheGateway(t *testing.T) {
+	h := newHarness(t)
+	h.routed("ways")
+	vc := h.ready("ways")
+	workload := names.WorkloadNamespace("ways")
+	peer := controlplane.GatewayPeer(vc, h.Settings)
+	apiServer, _ := controlplane.SystemPods(vc.Name, string(vc.UID))
+	pods := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
+	write := func(name string, peers ...networkingv1.NetworkPolicyPeer) {
+		t.Helper()
+		p := h.translated("ways", name)
+		p.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+		for _, peer := range peers {
+			p.Spec.Ingress = append(p.Spec.Ingress, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{peer}, Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(8080))}}})
+		}
+		if err := api.Update(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, want ...networkingv1.NetworkPolicyPeer) {
+		t.Helper()
+		p := &networkingv1.NetworkPolicy{}
+		h.get(p, workload, name)
+		var got []networkingv1.NetworkPolicyPeer
+		for _, rule := range p.Spec.Ingress {
+			if len(rule.From) != 1 || len(rule.Ports) != 1 {
+				t.Errorf("%s: rule %+v", name, rule)
+			}
+			got = append(got, rule.From...)
+		}
+		if !equality.Semantic.DeepEqual(got, want) {
+			t.Errorf("%s: sources %+v", name, got)
+		}
+	}
+	noOpenPolicy := func() {
+		t.Helper()
+		if err := api.Get(t.Context(), client.ObjectKey{Namespace: workload, Name: names.GatewayPolicy}, &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
+			t.Errorf("the policy for every Pod: %v", err)
+		}
+	}
+	openAll := func() {
+		t.Helper()
+		if err := api.Create(t.Context(), &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: names.GatewayPolicy, Labels: controlplane.Labels(vc, "")},
+			Spec:       networkingv1.NetworkPolicySpec{Ingress: []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{*peer}}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	noOpenPolicy()
+	openAll()
+	write("gateway.web", *peer)
+	write("mixed", pods, *peer, apiServer.Peer)
+	h.mustReconcile("ways")
+	noOpenPolicy()
+	check("gateway.web", *peer)
+	check("mixed", pods, *peer, apiServer.Peer)
+	h.settled("ways")
+
+	// Other Pods serve the same Gateway now.
+	gateway, err := controlplane.ParseGateway("gateways/shared/https", "apps.example.com", "gateways/app=proxy,version=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Settings.AppGateway = gateway
+	vc = h.mustReconcile("ways")
+	check("gateway.web")
+	check("mixed", pods, apiServer.Peer)
+	peer = controlplane.GatewayPeer(vc, h.Settings)
+	write("gateway.new", *peer)
+	h.controlPlaneUp("ways")
+	h.mustReconcile("ways")
+	check("gateway.new", *peer)
+	h.settled("ways")
+
+	openAll()
+	h = h.restarted()
+	before := vc.DeepCopy()
+	vc.Spec.Routing.Gateway = v1alpha1.RoutingNone
+	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("ways")
+	noOpenPolicy()
+	check("gateway.new")
+	check("mixed", pods, apiServer.Peer)
+	h.controlPlaneUp("ways")
+	h.mustReconcile("ways")
+	h.settled("ways")
 }
 
 // withoutPolicies lets the test write a route that the host refuses today and that an earlier version could have left.

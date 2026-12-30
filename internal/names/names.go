@@ -30,6 +30,9 @@ const (
 	// application addresses. The host admission policy compares routes with them.
 	AnnotationRouteDomain = Prefix + "route-domain"
 	AnnotationRouteParent = Prefix + "route-parent"
+	// AnnotationRoutePods is next to them and names the Pods of the Gateway. The host admission policy for NetworkPolicies
+	// compares sources with it.
+	AnnotationRoutePods = Prefix + "route-pods"
 	// AnnotationSpecHash records the hash of the desired object.
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
@@ -88,7 +91,7 @@ const (
 	RoutesUnreadable = "unreadable"
 	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
 	MaxRefused = 20
-	// GatewayPolicy is the NetworkPolicy that lets the shared Gateway reach the Pods of a cluster.
+	// GatewayPolicy is a NetworkPolicy of earlier versions of the operator. It must not exist any more.
 	GatewayPolicy = "workload-gateway"
 	// DNSService is the Service of the virtual DNS server.
 	DNSService = "kube-dns"

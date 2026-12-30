@@ -34,7 +34,7 @@ const (
 
 	// UnselectedPrefix starts the name of a host Service whose endpoints come from the developer. The host admission
 	// policies know such a Service by this name alone: only there may the syncer write EndpointSlices, and no route may
-	// name one, because the shared Gateway may connect to any address.
+	// name one, because the shared Gateway serves many clusters.
 	UnselectedPrefix = "unselected-"
 )
 

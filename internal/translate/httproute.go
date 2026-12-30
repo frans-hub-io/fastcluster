@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -29,6 +31,8 @@ type Addresses struct {
 	Cluster, Domain string
 	// Parent is the listener on the host.
 	Parent gatewayv1.ParentReference
+	// Pods are those of the Gateway on the host.
+	Pods *networkingv1.NetworkPolicyPeer
 }
 
 // OwnsHostname reports whether a host name belongs to a cluster: <cluster>.<domain> or <label>--<cluster>.<domain>. The
@@ -140,6 +144,75 @@ func (t *translator) route(path *field.Path, namespace string, in gatewayv1.HTTP
 	}
 	t.leftovers(path, in)
 	return out, backends
+}
+
+// gatewayPolicyPrefix has a dot, which no name of a translated NetworkPolicy has.
+const gatewayPolicyPrefix = "gateway."
+
+// GatewayPolicyName is the host NetworkPolicy that opens the Pods of a host Service to the shared Gateway.
+func GatewayPolicyName(service string) string { return gatewayPolicyPrefix + service }
+
+// GatewayPolicyService returns the host Service of such a policy.
+func GatewayPolicyService(policy string) (string, bool) {
+	return strings.CutPrefix(policy, gatewayPolicyPrefix)
+}
+
+// GatewayPolicy opens the Pods that a host Service selects to the shared Gateway, on the target ports of the Service ports
+// that the host routes name. It returns nil when there is nothing to open.
+func GatewayPolicy(service *corev1.Service, routes []gatewayv1.HTTPRoute, opts Options) *networkingv1.NetworkPolicy {
+	identity := map[string]string{}
+	for _, key := range []string{AnnotationName, AnnotationNamespace, AnnotationUID} {
+		identity[key] = service.Annotations[key]
+	}
+	if opts.Addresses.Pods == nil || identity[AnnotationUID] == "" || !service.DeletionTimestamp.IsZero() ||
+		service.Spec.Selector[LabelNamespace] == "" || service.Spec.Selector[labelNoPods] != "" {
+		return nil
+	}
+	var ports []networkingv1.NetworkPolicyPort
+	for _, p := range service.Spec.Ports {
+		if p.Protocol != corev1.ProtocolTCP || !slices.ContainsFunc(routes, func(r gatewayv1.HTTPRoute) bool { return namesPort(&r, service.Name, p.Port) }) {
+			continue
+		}
+		port := networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(p.TargetPort)}
+		if !slices.ContainsFunc(ports, func(known networkingv1.NetworkPolicyPort) bool { return *known.Port == *port.Port }) {
+			ports = append(ports, port)
+		}
+	}
+	if len(ports) == 0 {
+		return nil
+	}
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: opts.Namespace, Name: GatewayPolicyName(service.Name),
+			Labels: Labels(opts.OwnerLabels, identity[AnnotationNamespace], nil), Annotations: identity,
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: service.Spec.Selector},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{*opts.Addresses.Pods}, Ports: ports}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		},
+	}
+}
+
+// Backends returns the host Services that a host route names.
+func Backends(route *gatewayv1.HTTPRoute) []string {
+	var out []string
+	for _, rule := range route.Spec.Rules {
+		for _, ref := range rule.BackendRefs {
+			if name := string(ref.Name); !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+func namesPort(route *gatewayv1.HTTPRoute, service string, port int32) bool {
+	return slices.ContainsFunc(route.Spec.Rules, func(rule gatewayv1.HTTPRouteRule) bool {
+		return slices.ContainsFunc(rule.BackendRefs, func(ref gatewayv1.HTTPBackendRef) bool {
+			return string(ref.Name) == service && ref.Port != nil && int32(*ref.Port) == port
+		})
+	})
 }
 
 // kindOf returns the type of a match. No regular expression of a developer runs in a proxy that others use too.
