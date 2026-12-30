@@ -955,3 +955,44 @@ async fn the_audit_log_says_which_account_took_a_name() {
     assert_eq!(logins.len(), 2);
     assert!(logins.iter().all(|e| e["detail"]["sub"] == kim_sub));
 }
+
+/// The creation has checked everything and waits to write. An end that comes now waits for it and revokes its token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_waits_for_a_token_that_is_being_written() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let pam = unique("pam");
+    let bearer = app.idp.jwt(&pam, &["dev", "pay", "pay-lead"]);
+    app.robot(&bearer, &app.pay, "ci").await;
+    assert_eq!(app.get("/api/v1/me", &admin).await.status, 200);
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    let robot = format!("robot:{}/ci", app.pay);
+    for (create, owner) in [
+        (format!("/api/v1/robots/{}/ci/tokens", app.pay), &robot),
+        ("/api/v1/tokens".to_string(), &pam),
+    ] {
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("lock table console_token_grants in share mode")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let (a, t) = (app.clone(), bearer.clone());
+        let create = tokio::spawn(async move {
+            let body = json!({"name": "late", "permissions": ["clusters:read"]});
+            a.post(&create, &t, body).await
+        });
+        pause().await;
+        let (a, t) = (app.clone(), admin.clone());
+        let path = format!("/api/v1/tokens?owner={owner}");
+        let end = tokio::spawn(async move { a.call(Method::DELETE, &path, &t, None).await });
+        pause().await;
+        held.commit().await.unwrap();
+        let r = create.await.unwrap();
+        assert_eq!(r.status, 201, "{}", r.text);
+        let end = end.await.unwrap();
+        assert_eq!(end.body["revoked"], 1, "{owner}: {}", end.text);
+        let token = r.body["token"].as_str().unwrap();
+        assert_eq!(app.get("/api/v1/me", token).await.status, 401, "{owner}");
+    }
+}

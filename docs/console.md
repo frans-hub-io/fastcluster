@@ -215,7 +215,7 @@ Playwright and axe.
 | `POST /api/v1/clusters/{name}/credential` | A credential for ten minutes. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
-| `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person |
+| `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>` |
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
 | `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens |

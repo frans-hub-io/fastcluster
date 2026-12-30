@@ -420,7 +420,7 @@ async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), Api
     Ok(())
 }
 
-/// Every active token of a person, for the day they leave or lose a device.
+/// Every active token of a person, or of a robot by the name `robot:<team>/<name>`, for the day they leave or lose a device.
 pub async fn revoke_all(
     s: AppState,
     caller: Caller,
@@ -445,7 +445,11 @@ async fn revoke_all_inner(
         caller.require(TOKENS_ADMIN)?;
     }
     s.db.stop_new_tokens(&owner).await.map_err(store_error)?;
-    let tokens = owned(s, Some(&owner)).await?;
+    let mut tokens = owned(s, Some(&owner)).await?;
+    let robots = s.db.robots().await.map_err(store_error)?;
+    if let Some(robot) = robots.iter().find(|r| r.name.to_string() == owner) {
+        tokens.extend(of_robots(s, &[robot.id]).await?);
+    }
     let (ids, result) = revoke_active(s, &tokens).await;
     if !ids.is_empty() {
         let detail = json!({"owner": owner, "all": true, "ids": ids});
