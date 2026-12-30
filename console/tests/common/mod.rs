@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -45,6 +45,9 @@ bindings:
     global: true
   - subject: group:ops
     role: admin
+    global: true
+  - subject: group:audit
+    role: auditor
     global: true
   - subject: group:pay
     role: developer
@@ -133,6 +136,35 @@ pub async fn client(path: &str) -> kube::Client {
     kube::Client::try_from(config).unwrap()
 }
 
+/// What the way to the Kubernetes API does wrong.
+#[derive(Clone, Default)]
+pub struct Faults {
+    /// A create reaches the API server, but its answer is lost.
+    pub lose_create: Arc<AtomicBool>,
+    /// A watch gets no answer, and no error either.
+    pub hang_watch: Arc<AtomicBool>,
+}
+
+async fn faulty_client(path: &str, faults: Faults) -> kube::Client {
+    let real = client(path).await;
+    let service = tower::service_fn(move |req: Request<kube::client::Body>| {
+        let (real, faults) = (real.clone(), faults.clone());
+        async move {
+            let watch = req.uri().query().is_some_and(|q| q.contains("watch=true"));
+            while watch && faults.hang_watch.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let create = req.method() == Method::POST;
+            let answer = real.send(req).await;
+            if create && faults.lose_create.load(Ordering::SeqCst) {
+                return Err(kube::Error::Service("the connection was lost".into()));
+            }
+            answer
+        }
+    });
+    kube::Client::new(service, "default")
+}
+
 fn from<T: serde::de::DeserializeOwned>(v: Value) -> T {
     serde_json::from_value(v).unwrap()
 }
@@ -181,7 +213,7 @@ async fn install(admin: kube::Client) {
     ensure::<Role>(
         Api::namespaced(admin.clone(), "default"),
         json!({"metadata": {"name": "console"}, "rules": [
-            {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]}]}),
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["list"]}]}),
     )
     .await;
     ensure::<RoleBinding>(
@@ -227,12 +259,26 @@ impl Env {
     }
 
     pub async fn app(&self) -> App {
+        self.app_with(|_| {}, Faults::default()).await
+    }
+
+    pub async fn app_with(&self, edit: impl FnOnce(&mut Config), faults: Faults) -> App {
         let database = self.database().await;
         let idp = Idp::start().await;
-        self.replica(&database, &idp).await
+        self.start(&database, &idp, edit, faults).await
     }
 
     pub async fn replica(&self, database: &str, idp: &Idp) -> App {
+        self.start(database, idp, |_| {}, Faults::default()).await
+    }
+
+    async fn start(
+        &self,
+        database: &str,
+        idp: &Idp,
+        edit: impl FnOnce(&mut Config),
+        faults: Faults,
+    ) -> App {
         let suffix = database.rsplit_once('/').unwrap().1.replace('_', "-");
         let (pay, ship) = (format!("pay-{suffix}"), format!("ship-{suffix}"));
         let access = ACCESS.replace("PAY", &pay).replace("SHIP", &ship);
@@ -262,10 +308,10 @@ profiles:
     budget: {{cpu: "100", memory: 1Gi, storage: 1Gi, pods: 10}}
     maxAge: 7d
     storageClasses: [{{name: fast}}]
-  - name: keep
+  - name: bare
     budget: {{cpu: "1", memory: 1Gi, storage: "0", pods: 10}}
     maxAge: 7d
-    volumes: Retain
+    volumes: Delete
 limits:
   clustersPerOwner: 3
   totalPerOwner: {{cpu: "4", memory: 8Gi, storage: 10Gi}}
@@ -276,7 +322,8 @@ limits:
 "#,
             dir = dir.display()
         );
-        let cfg: Config = serde_yaml_ng::from_str(&yaml).unwrap();
+        let mut cfg: Config = serde_yaml_ng::from_str(&yaml).unwrap();
+        edit(&mut cfg);
         cfg.validate().unwrap();
         let oidc: HashMap<&str, String> = HashMap::from([
             ("FASTCLUSTER_CONSOLE_OIDC_ISSUER", idp.issuer()),
@@ -291,7 +338,7 @@ limits:
         let state = app::build(
             cfg,
             inputs,
-            client(&self.console_kubeconfig).await,
+            faulty_client(&self.console_kubeconfig, faults).await,
             &Sensitive::new(database.to_string()),
             CancellationToken::new(),
         )
@@ -491,6 +538,22 @@ impl App {
                 "params": {"name": tool, "arguments": args}})),
         )
         .await
+    }
+
+    /// Makes every write of an audit record fail.
+    pub async fn break_audit(&self) {
+        self.sql("alter table platform_audit rename to hidden_audit")
+            .await;
+    }
+
+    pub async fn sql(&self, statement: &'static str) {
+        let pool = sqlx::PgPool::connect(&self.database).await.unwrap();
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+
+    pub async fn delete(&self, token: &str, name: &str) -> Resp {
+        let path = format!("/api/v1/clusters/{name}");
+        self.call(Method::DELETE, &path, token, None).await
     }
 
     pub async fn audit_text(&self) -> String {

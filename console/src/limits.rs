@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::config::Config;
 use crate::crd::VirtualCluster;
 use crate::error::{ErrorCode, error};
-use crate::model::{self, LimitKind, OriginKind};
+use crate::model::{self, LimitKind, LimitedResource, OriginKind};
 use crate::quantity::{format_bytes, format_count, milli, parse_milli};
 
 /// Stands for a quantity that cannot be read or is absurdly large, so that it blocks instead of being ignored.
@@ -40,7 +40,7 @@ impl Amount {
                 .map_or(0, |q| bounded_milli(milli(q)))
         };
         Self {
-            clusters: 1,
+            clusters: 0,
             cpu: get("cpu"),
             memory: get("memory"),
             storage: get("storage"),
@@ -74,21 +74,27 @@ impl Amount {
         limit.zip(self, u32::saturating_sub, |a, b| (a - b).max(0))
     }
 
-    /// The highest share of a limit that is taken, in percent. It passes 100 when a limit was lowered.
-    pub fn share_of(self, limit: Self) -> f64 {
-        [
-            (i128::from(self.clusters), i128::from(limit.clusters)),
-            (self.cpu, limit.cpu),
-            (self.memory, limit.memory),
-            (self.storage, limit.storage),
-        ]
-        .into_iter()
-        .map(|(part, whole)| match (part, whole) {
-            (0, _) => 0.0,
-            (_, 0) => 100.0,
-            _ => (part as f64 / whole as f64 * 1000.0).round() / 10.0,
-        })
-        .fold(0.0, f64::max)
+    /// The highest share of a limit that is taken, in percent, and the resource it is about. It passes 100 when a limit
+    /// was lowered.
+    pub fn share_of(self, limit: Self) -> (f64, Option<LimitedResource>) {
+        use LimitedResource::*;
+        let mut highest = (0.0, None);
+        for (resource, part, whole) in [
+            (Clusters, self.clusters.into(), limit.clusters.into()),
+            (Cpu, self.cpu, limit.cpu),
+            (Memory, self.memory, limit.memory),
+            (Storage, self.storage, limit.storage),
+        ] {
+            let share = match (part, whole) {
+                (0, _) => 0.0,
+                (_, 0) => 100.0,
+                _ => (part as f64 / whole as f64 * 1000.0).round() / 10.0,
+            };
+            if share > highest.0 {
+                highest = (share, Some(resource));
+            }
+        }
+        highest
     }
 
     pub fn totals(&self) -> model::Totals {
@@ -213,10 +219,13 @@ mod tests {
 
     #[test]
     fn shares_and_remainders_survive_a_lowered_limit() {
-        assert_eq!(a(1, "2").share_of(a(4, "4")), 100.0);
-        assert_eq!(a(3, "6").share_of(a(4, "4")), 150.0);
-        assert_eq!(Amount::default().share_of(Amount::default()), 0.0);
-        assert_eq!(a(1, "0").share_of(a(0, "4")), 100.0);
+        use LimitedResource::*;
+        let wide = |clusters, cpu| Amount::parse(clusters, cpu, "4Gi", "4Gi");
+        assert_eq!(a(1, "2").share_of(wide(4, "4")), (50.0, Some(Cpu)));
+        assert_eq!(a(3, "6").share_of(wide(4, "4")), (150.0, Some(Cpu)));
+        assert_eq!(a(3, "1").share_of(wide(4, "4")), (75.0, Some(Clusters)));
+        assert_eq!(Amount::default().share_of(Amount::default()), (0.0, None));
+        assert_eq!(a(1, "0").share_of(wide(0, "4")), (100.0, Some(Clusters)));
         assert_eq!(a(3, "6").left_of(a(2, "4")), Amount::default());
     }
 

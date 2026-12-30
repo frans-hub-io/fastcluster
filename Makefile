@@ -1,9 +1,10 @@
 GOARCH ?= $(shell go env GOARCH)
 IMAGE ?= franshub/fastcluster:dev
+CONSOLE_IMAGE ?= franshub/fastcluster-console:dev
 ENVTEST_VERSION ?= 1.37.0
 ENVTEST_DIR ?= $(CURDIR)/bin/envtest
 
-.PHONY: generate build image vet test envtest-assets lint-chart
+.PHONY: generate build image console-image vet test envtest-assets lint-chart
 
 generate:
 	go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths=./api/... crd output:crd:dir=charts/fastcluster/templates
@@ -15,6 +16,9 @@ build:
 image: build
 	docker build --build-arg TARGETARCH=$(GOARCH) -t $(IMAGE) .
 
+console-image:
+	docker build -t $(CONSOLE_IMAGE) console
+
 vet:
 	test -z "$$(gofmt -l api cmd internal)"
 	go vet ./...
@@ -23,7 +27,7 @@ envtest-assets:
 	go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path
 
 test:
-	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path)" go test -timeout 10m ./...
+	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use $(ENVTEST_VERSION) --bin-dir $(ENVTEST_DIR) -p path)" go test -count=1 -timeout 10m ./...
 
 lint-chart:
 	helm lint --strict charts/fastcluster

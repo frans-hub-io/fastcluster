@@ -46,4 +46,5 @@ profiles:
   {{- toYaml .Values.console.profiles | nindent 2 }}
 limits:
   {{- toYaml .Values.console.limits | nindent 2 }}
+hostCapacity: {{ .Values.console.hostCapacity }}
 {{- end -}}

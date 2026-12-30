@@ -35,6 +35,9 @@ for (const theme of ['dark', 'light'] as const) {
 
       await page.getByRole('link', { name: 'New cluster' }).click();
       await page.getByRole('textbox', { name: /^Name/ }).fill('web-preview');
+      await expect(page.getByRole('button', { name: 'Create cluster' })).toBeDisabled();
+      await page.getByRole('combobox', { name: 'Team' }).click();
+      await page.getByRole('option', { name: 'No team' }).click();
       await check(page, 'new cluster');
       await shot(page, 'new-cluster');
       await page.getByRole('button', { name: 'Create cluster' }).click();
@@ -61,11 +64,7 @@ for (const theme of ['dark', 'light'] as const) {
       expect(await stored(page)).not.toContain('kind: Config');
       await page.getByRole('button', { name: 'Done' }).click();
 
-      await page.getByRole('button', { name: 'Keep' }).click();
-      await expect(page.getByText(/It still ends/)).toBeVisible();
-      await check(page, 'kept');
-      await shot(page, 'kept');
-
+      await expect(page.getByRole('button', { name: 'Keep' })).toHaveCount(0);
       await page.getByRole('button', { name: 'Delete' }).click();
       await page.getByRole('textbox', { name: /Type the cluster name/ }).fill('web-preview');
       await check(page, 'delete');
@@ -95,6 +94,15 @@ for (const theme of ['dark', 'light'] as const) {
       await page.getByRole('button', { name: 'I have stored it' }).click();
       await expect(page.locator('body')).not.toContainText(TOKEN);
 
+      await page.getByRole('combobox', { name: 'Owner' }).click();
+      await page.getByRole('option', { name: 'alex@example.com' }).click();
+      await expect(page.getByTestId('token-row')).toHaveCount(2);
+      await check(page, 'tokens of a person');
+      await shot(page, 'tokens-owner');
+      await page.getByRole('button', { name: 'Revoke all of this person' }).click();
+      await check(page, 'revoke all');
+      await shot(page, 'revoke-all');
+      await page.getByRole('button', { name: 'Cancel' }).click();
       await page.getByRole('button', { name: 'Revoke agent' }).click();
       await check(page, 'revoke');
       await shot(page, 'revoke');
@@ -160,6 +168,49 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.locator('body')).not.toContainText('sam@example.com');
       await check(page, 'usage member');
       await shot(page, 'usage-member');
+    });
+
+    test('many clusters: pages, search, and what the overview leaves out', async ({ page }) => {
+      await visit(page, '/');
+      await expect(page.getByTestId('cluster-row')).toHaveCount(4);
+      await page.evaluate(() => {
+        const key = 'fastcluster-mock-state';
+        const state = JSON.parse(window.sessionStorage.getItem(key) ?? '{}') as { clusters: { name: string; phase: string }[] };
+        const blocked = state.clusters.find((c) => c.phase === 'Blocked');
+        if (blocked) for (let i = 0; i < 40; i++) state.clusters.push({ ...blocked, name: `load-test-${String(i).padStart(2, '0')}` });
+        window.sessionStorage.setItem(key, JSON.stringify(state));
+      });
+      await visit(page, '/');
+      await expect(page.getByTestId('page-range')).toHaveText('1–25 of 44');
+      await check(page, 'many clusters');
+      await shot(page, 'clusters-many');
+      await page.getByRole('textbox', { name: 'Search by name' }).fill('test-3');
+      await expect(page.getByTestId('cluster-row')).toHaveCount(10);
+      await check(page, 'cluster search');
+      await shot(page, 'clusters-search');
+      await visit(page, '/overview');
+      await shot(page, 'overview-many');
+      await page.getByRole('link', { name: 'and 31 more: Blocked' }).click();
+      await expect(page.getByRole('heading', { name: 'Blocked' })).toBeVisible();
+      await check(page, 'blocked list');
+      await shot(page, 'usage-blocked');
+    });
+
+    test('an auditor sees the usage and gets no link to a cluster', async ({ page }) => {
+      await visit(page, '/?mockRole=auditor');
+      await visit(page, '/overview');
+      await expect(page.getByTestId('idle')).toContainText('checkout-tests');
+      await expect(page.locator('a[href^="/clusters/"]')).toHaveCount(0);
+      await check(page, 'auditor overview');
+      await shot(page, 'auditor-overview');
+    });
+
+    test('the page of a foreign cluster names its owner before a deletion', async ({ page }) => {
+      await visit(page, '/clusters/ranking');
+      await page.getByRole('button', { name: 'Delete' }).click();
+      await expect(page.getByRole('dialog')).toContainText('It belongs to kim@example.com in the team search.');
+      await check(page, 'delete foreign');
+      await shot(page, 'delete-foreign');
     });
 
     test('a viewer cannot create', async ({ page }) => {

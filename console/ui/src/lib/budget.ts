@@ -1,4 +1,4 @@
-import type { Profile, Quota, Totals } from '../api/types';
+import type { LimitedResource, Profile, Quota, Totals } from '../api/types';
 import { parseMilli } from './quantity';
 
 export const RESOURCES = [
@@ -10,7 +10,7 @@ export const RESOURCES = [
 /** Why a profile does not fit into what the server says is left; empty when it fits. The server decides on create. */
 export function blockers(profile: Profile, remaining: Totals, team?: string): string[] {
   const out: string[] = [];
-  if (remaining.clusters < 1) out.push(team ? `The team ${team} has no cluster left.` : 'You have no cluster left. Delete one first.');
+  if (remaining.clusters < 1) out.push(team ? `The team ${team} has no cluster left.` : 'You have no cluster left.');
   for (const [key, label] of RESOURCES) {
     const need = parseMilli(profile.budget[key]);
     const left = parseMilli(remaining[key]);
@@ -59,4 +59,7 @@ export function after(quota: Pick<Quota, 'limit' | 'granted'>, profile: Profile)
   return rows;
 }
 
-export const shareText = (share: number) => `${String(Math.round(share * 10) / 10)} %`;
+const RESOURCE_TEXT: Record<LimitedResource, string> = { clusters: 'clusters', cpu: 'CPU', memory: 'memory', storage: 'storage' };
+
+/** A share with the resource it is about, such as `62.5 % storage`. */
+export const shareText = (share: number, of?: LimitedResource | null) => `${String(Math.round(share * 10) / 10)} %${of ? ` ${RESOURCE_TEXT[of]}` : ''}`;

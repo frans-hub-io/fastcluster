@@ -21,6 +21,7 @@ fn every_mcp_tool_of_the_specification_exists() {
             "list_clusters",
             "get_cluster",
             "get_usage",
+            "list_teams",
             "create_cluster",
             "keep_cluster",
             "delete_cluster",

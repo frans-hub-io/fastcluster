@@ -32,6 +32,13 @@ pub struct Config {
     pub log: Log,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
+    /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
+    #[serde(default = "yes")]
+    pub host_capacity: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -171,6 +178,9 @@ pub struct Limits {
     pub total_per_team: TotalLimits,
     #[serde(default)]
     pub teams: BTreeMap<String, TeamLimit>,
+    /// Refuses a cluster without a team, for everybody.
+    #[serde(default)]
+    pub require_team: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -299,6 +309,11 @@ impl Config {
                 }
                 _ => bail!("{at}: `{}` is not a quantity", b.storage),
             }
+            if p.volumes != VolumePolicy::Delete {
+                bail!(
+                    "{at}: `volumes: Retain` is not possible: kept volumes count against no limit. Leave volumes out, and let an administrator create such a cluster with kubectl"
+                );
+            }
             let mut classes = BTreeSet::new();
             if p.storage_classes.len() > 20
                 || p.storage_classes.iter().filter(|c| c.default).count() > 1
@@ -361,6 +376,11 @@ impl Config {
 
     /// Teams come from the access bindings, so they can be checked only together with them.
     pub fn validate_teams(&self, teams: &BTreeSet<String>) -> anyhow::Result<()> {
+        if self.limits.require_team && teams.is_empty() {
+            bail!(
+                "limits.requireTeam: no access binding names a team, so nobody could create a cluster"
+            );
+        }
         for team in teams {
             if !dns_label(team) {
                 bail!(
@@ -447,11 +467,28 @@ mod tests {
     }
 
     #[test]
-    fn volumes_are_deleted_unless_the_profile_keeps_them() {
+    fn a_profile_deletes_its_volumes_and_cannot_keep_them() {
         let p: Profile = serde_yaml_ng::from_str(
             "{name: p, maxAge: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}}",
         )
         .unwrap();
         assert_eq!(p.volumes, VolumePolicy::Delete);
+        profile("0", "volumes: Delete").unwrap();
+        let e = profile("0", "volumes: Retain").unwrap_err().to_string();
+        assert!(e.contains("`volumes: Retain` is not possible"), "{e}");
+    }
+
+    #[test]
+    fn a_required_team_has_to_exist() {
+        let mut c: Config = serde_yaml_ng::from_str(
+            "{server: {publicUrl: 'https://a.example'}, access: {file: x}, profiles: [], limits: {clustersPerOwner: 1, clustersPerTeam: 1, totalPerOwner: {cpu: '1', memory: 1Gi, storage: 1Gi}}}",
+        )
+        .unwrap();
+        assert!(!c.limits.require_team);
+        c.validate_teams(&BTreeSet::new()).unwrap();
+        c.limits.require_team = true;
+        assert!(c.validate_teams(&BTreeSet::new()).is_err());
+        c.validate_teams(&BTreeSet::from(["payments".into()]))
+            .unwrap();
     }
 }

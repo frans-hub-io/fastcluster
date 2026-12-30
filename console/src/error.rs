@@ -18,9 +18,11 @@ pub enum ErrorCode {
     MethodNotAllowed,
     Conflict,
     NameTaken,
+    AlreadyYours,
     LimitExceeded,
     TokenLimit,
     UnknownProfile,
+    TeamRequired,
     KubeconfigNotReady,
     KubeconfigKindUnavailable,
     PayloadTooLarge,
@@ -45,16 +47,17 @@ impl ErrorCode {
     pub fn status(self) -> StatusCode {
         use ErrorCode::*;
         match self {
-            BadRequest | ConfirmationMismatch | OwnerNameNotSupported | UnknownProfile => {
-                StatusCode::BAD_REQUEST
-            }
+            BadRequest
+            | ConfirmationMismatch
+            | OwnerNameNotSupported
+            | UnknownProfile
+            | TeamRequired => StatusCode::BAD_REQUEST,
             Unauthorized => StatusCode::UNAUTHORIZED,
             Forbidden | NoOwner | OwnerNotAllowed | SignInRequired => StatusCode::FORBIDDEN,
             NotFound | SsoDisabled => StatusCode::NOT_FOUND,
             MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Conflict | NameTaken | LimitExceeded | TokenLimit | KubeconfigNotReady => {
-                StatusCode::CONFLICT
-            }
+            Conflict | NameTaken | AlreadyYours | LimitExceeded | TokenLimit
+            | KubeconfigNotReady => StatusCode::CONFLICT,
             KubeconfigKindUnavailable => StatusCode::NOT_IMPLEMENTED,
             PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,

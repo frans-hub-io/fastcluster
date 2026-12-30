@@ -34,7 +34,6 @@ profiles:
     storageClasses:
       - name: standard
         default: true
-    volumes: Retain
 limits:
   clustersPerOwner: 3
   totalPerOwner:
@@ -46,9 +45,11 @@ limits:
     cpu: "20"
     memory: 40Gi
     storage: 100Gi
+  requireTeam: false
   teams:
     payments:
       clusters: 20
       cpu: "40"
       memory: 80Gi
       storage: 200Gi
+hostCapacity: true

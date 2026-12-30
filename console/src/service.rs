@@ -206,6 +206,7 @@ pub fn list(
     Ok(model::ClusterList {
         items: all.iter().map(|vc| view(s, caller, vc)).collect(),
         next,
+        stale_since: s.clusters.stale_since(),
     })
 }
 
@@ -223,7 +224,8 @@ async fn live(
 
 pub async fn get(s: &AppState, caller: &Caller, name: &str) -> Result<model::Cluster, ApiError> {
     caller.require_anywhere(CLUSTERS_READ)?;
-    if let Some(vc) = s.clusters.cached_get(name)
+    if s.clusters.stale_since().is_none()
+        && let Some(vc) = s.clusters.cached_get(name)
         && caller.decide(Action::Read, Some(&vc.spec)).is_ok()
     {
         return Ok(view(s, caller, &vc));
@@ -298,6 +300,7 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 volumes: p.volumes,
             })
             .collect(),
+        require_team: s.cfg.limits.require_team,
         limits: limit.totals(),
         used: granted.totals(),
         remaining: remaining.totals(),
@@ -325,7 +328,15 @@ async fn create_inner(
     caller.require_anywhere(CLUSTERS_CREATE)?;
     let req = request?;
     match req.team.as_deref() {
-        None => caller.require(CLUSTERS_CREATE)?,
+        None => {
+            caller.require(CLUSTERS_CREATE)?;
+            if s.cfg.limits.require_team {
+                return Err(error(
+                    ErrorCode::TeamRequired,
+                    "choose a team: this installation has no clusters without one",
+                ));
+            }
+        }
         Some(team) if usage::may_create(s, caller, team) => {}
         Some(team) if caller.teams.contains_key(team) => {
             return Err(crate::error::forbidden_permission(CLUSTERS_CREATE));
@@ -356,10 +367,10 @@ async fn create_inner(
         ));
     }
     let name = req.name.as_str();
-    if !dns_label(name) || name.len() > 40 || name.ends_with("-system") {
+    if !dns_label(name) || name.len() > 40 || name.ends_with("-system") || name.contains("--") {
         return Err(error(
             ErrorCode::BadRequest,
-            "the name must have 1 to 40 lowercase letters, digits or dashes, start and end with a letter or digit, and not end with -system",
+            "the name must have 1 to 40 lowercase letters, digits or dashes, start and end with a letter or digit, not have two dashes in a row and not end with -system",
         ));
     }
     let profile = s
@@ -429,6 +440,13 @@ async fn create_inner(
             error(ErrorCode::Busy, "cluster creation is busy; try again")
         })?;
         let all = s.clusters.live_list().await?;
+        if let Some(e) = all
+            .iter()
+            .find(|c| name_of(c) == name)
+            .and_then(|c| already_yours(caller, c))
+        {
+            return Err(e);
+        }
         let add = Amount::granted(&vc);
         let subjects = [
             Some((LimitKind::Owner, owner.as_str())),
@@ -442,7 +460,10 @@ async fn create_inner(
             let limit = limits::effective(&s.cfg, kind, name).amount;
             limits::exceeded(kind, name, granted, add, limit)?;
         }
-        let created = s.clusters.create(&vc).await;
+        let created = match s.clusters.create(&vc).await {
+            Ok(created) => Ok(created),
+            Err(e) => after_failed_create(s, caller, &vc, e).await,
+        };
         let _ = lock.commit().await;
         created?
     };
@@ -463,6 +484,91 @@ async fn create_inner(
     Ok(view(s, caller, &created))
 }
 
+fn already_yours(caller: &Caller, vc: &VirtualCluster) -> Option<ApiError> {
+    vc.spec.owner.person().filter(|p| caller.owns(p))?;
+    let deleting = vc.metadata.deletion_timestamp.is_some();
+    let message = match deleting {
+        true => "your cluster with this name is still being deleted; try again when it is gone",
+        false => "you already have a cluster with this name",
+    };
+    let details = json!({"cluster": name_of(vc), "deleting": deleting});
+    Some(error(ErrorCode::AlreadyYours, message).with_details(details))
+}
+
+/// A create that got no answer may have worked, and the name was free a moment ago under the same lock.
+async fn after_failed_create(
+    s: &AppState,
+    caller: &Caller,
+    wanted: &VirtualCluster,
+    e: KubeError,
+) -> Result<VirtualCluster, ApiError> {
+    if !matches!(e, KubeError::Exists | KubeError::Other) {
+        return Err(e.into());
+    }
+    let Ok(Some(found)) = s.clusters.live_get(name_of(wanted)).await else {
+        return Err(e.into());
+    };
+    let profile = |vc: &VirtualCluster| {
+        let annotations = vc.metadata.annotations.as_ref();
+        annotations.and_then(|a| a.get(ANNOTATION_PROFILE)).cloned()
+    };
+    let same = found.spec.owner == wanted.spec.owner
+        && found.spec.team == wanted.spec.team
+        && profile(&found) == profile(wanted);
+    if e == KubeError::Other && same {
+        return Ok(found);
+    }
+    Err(already_yours(caller, &found).unwrap_or_else(|| e.into()))
+}
+
+/// Writes the audit record of a change to a cluster. For a cluster of somebody else that happens before the change, and
+/// the change fails without it; if the change then fails, a second record says so.
+struct Trail {
+    action: &'static str,
+    detail: Option<Value>,
+}
+
+impl Trail {
+    async fn before(
+        &mut self,
+        s: &AppState,
+        caller: &Caller,
+        vc: &VirtualCluster,
+    ) -> Result<(), ApiError> {
+        let own = vc.spec.owner.person().is_some_and(|p| caller.owns(p));
+        let detail = change_detail(vc);
+        if own || self.detail.as_ref() == Some(&detail) {
+            return Ok(());
+        }
+        s.audit
+            .record(caller, self.action, Some(name_of(vc)), detail.clone())
+            .await
+            .map_err(|_| unavailable("the audit log"))?;
+        self.detail = Some(detail);
+        Ok(())
+    }
+
+    async fn after(self, s: &AppState, caller: &Caller, vc: &VirtualCluster) {
+        if self.detail.is_none() {
+            let detail = change_detail(vc);
+            let _ = s
+                .audit
+                .record(caller, self.action, Some(name_of(vc)), detail)
+                .await;
+        }
+    }
+}
+
+fn change_detail(vc: &VirtualCluster) -> Value {
+    json!({
+        "owner": vc.spec.owner.name,
+        "ownerKind": vc.spec.owner.kind,
+        "team": vc.spec.team,
+        "volumes": volumes(vc),
+        "uid": uid_of(vc),
+    })
+}
+
 /// Records that somebody who may use the cluster still needs it. It does not move the end of the cluster.
 pub async fn keep(s: AppState, caller: Caller, name: String) -> Result<model::Cluster, ApiError> {
     detached(async move {
@@ -473,6 +579,10 @@ pub async fn keep(s: AppState, caller: Caller, name: String) -> Result<model::Cl
 }
 
 async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::Cluster, ApiError> {
+    let mut trail = Trail {
+        action: "cluster.keep",
+        detail: None,
+    };
     for attempt in 1.. {
         let vc = live(s, caller, Action::Keep, name).await?;
         if vc.metadata.deletion_timestamp.is_some() {
@@ -482,6 +592,7 @@ async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::
         if last_activity(&vc).is_some_and(|at| at <= now && now - at < KEEP_EVERY) {
             return Ok(view(s, caller, &vc));
         }
+        trail.before(s, caller, &vc).await?;
         let at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
         let version = vc.metadata.resource_version.clone().unwrap_or_default();
         let written = s
@@ -490,20 +601,7 @@ async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::
             .await;
         match written {
             Ok(updated) => {
-                let _ = s
-                    .audit
-                    .record(
-                        caller,
-                        "cluster.keep",
-                        Some(name),
-                        json!({
-                            "owner": vc.spec.owner.name,
-                            "ownerKind": vc.spec.owner.kind,
-                            "team": vc.spec.team,
-                            "uid": uid_of(&vc),
-                        }),
-                    )
-                    .await;
+                trail.after(s, caller, &vc).await;
                 return Ok(view(s, caller, &updated));
             }
             Err(KubeError::Conflict) if attempt < ATTEMPTS => {}
@@ -532,6 +630,10 @@ async fn delete_inner(
     name: &str,
     confirm: Option<String>,
 ) -> Result<VolumePolicy, ApiError> {
+    let mut trail = Trail {
+        action: "cluster.delete",
+        detail: None,
+    };
     for attempt in 1.. {
         let vc = live(s, caller, Action::Delete, name).await?;
         if confirm.as_deref().is_some_and(|c| c != name) {
@@ -540,24 +642,11 @@ async fn delete_inner(
                 "the confirmation must repeat the cluster name",
             ));
         }
+        trail.before(s, caller, &vc).await?;
         let version = vc.metadata.resource_version.clone().unwrap_or_default();
         match s.clusters.delete(name, uid_of(&vc), &version).await {
             Ok(()) => {
-                let _ = s
-                    .audit
-                    .record(
-                        caller,
-                        "cluster.delete",
-                        Some(name),
-                        json!({
-                            "owner": vc.spec.owner.name,
-                            "ownerKind": vc.spec.owner.kind,
-                            "team": vc.spec.team,
-                            "volumes": volumes(&vc),
-                            "uid": uid_of(&vc),
-                        }),
-                    )
-                    .await;
+                trail.after(s, caller, &vc).await;
                 return Ok(volumes(&vc));
             }
             Err(KubeError::Conflict) if attempt < ATTEMPTS => {}

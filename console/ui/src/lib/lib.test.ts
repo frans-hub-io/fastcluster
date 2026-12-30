@@ -30,7 +30,7 @@ describe('names', () => {
   it('checks cluster and token names', () => {
     expect(clusterNameError('a')).toBeNull();
     expect(clusterNameError('web-1')).toBeNull();
-    for (const bad of ['', '-a', 'a-', 'A', 'a_b', 'x'.repeat(41)]) expect(clusterNameError(bad)).not.toBeNull();
+    for (const bad of ['', '-a', 'a--b', 'a-', 'A', 'a_b', 'x'.repeat(41)]) expect(clusterNameError(bad)).not.toBeNull();
     expect(clusterNameError('kube-system')).toMatch(/-system/);
     expect(tokenNameError('CI agent@build.1')).toBeNull();
     expect(tokenNameError('a/b')).not.toBeNull();

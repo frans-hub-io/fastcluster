@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use franshub_http::ApiError;
 
 use crate::access::{
-    CLUSTERS_ADMIN, CLUSTERS_CREATE, CLUSTERS_READ, Caller, TEAMS_LEAD, USAGE_READ,
+    Action, CLUSTERS_ADMIN, CLUSTERS_CREATE, CLUSTERS_READ, Caller, TEAMS_LEAD, USAGE_READ,
 };
 use crate::app::AppState;
 use crate::crd::VirtualCluster;
@@ -104,13 +104,15 @@ fn quota(s: &AppState, kind: LimitKind, name: &str, all: &Objects) -> model::Quo
     };
     let granted = total(mine(), Amount::granted);
     let limit = effective(&s.cfg, kind, name);
+    let (share, share_of) = granted.share_of(limit.amount);
     model::Quota {
         limit: limit.amount.totals(),
         origin: limit.origin,
         granted: granted.totals(),
         used: total(mine(), Amount::used).resources(),
         remaining: granted.left_of(limit.amount).totals(),
-        share: granted.share_of(limit.amount),
+        share,
+        share_of,
     }
 }
 
@@ -131,9 +133,14 @@ fn has_pods(vc: &VirtualCluster) -> bool {
         .is_some_and(|n| n > 0)
 }
 
-fn cluster(vc: &VirtualCluster, pods_seen: &HashMap<String, DateTime<Utc>>) -> model::ClusterUsage {
+fn cluster(
+    caller: &Caller,
+    vc: &VirtualCluster,
+    pods_seen: &HashMap<String, DateTime<Utc>>,
+) -> model::ClusterUsage {
     let granted = Amount::granted(vc);
     let used = Amount::used(vc);
+    let (share, share_of) = used.share_of(granted);
     model::ClusterUsage {
         name: name_of(vc).to_string(),
         owner: bounded(&vc.spec.owner.name, 253),
@@ -144,7 +151,9 @@ fn cluster(vc: &VirtualCluster, pods_seen: &HashMap<String, DateTime<Utc>>) -> m
         idle_since: pods_seen.get(uid_of(vc)).copied().filter(|_| !has_pods(vc)),
         granted: granted.resources(),
         used: used.resources(),
-        share: used.share_of(granted),
+        share,
+        share_of,
+        open: caller.decide(Action::Read, Some(&vc.spec)).is_ok(),
     }
 }
 
@@ -161,11 +170,15 @@ fn members(limit: &Amount, clusters: &Objects) -> Vec<model::Member> {
     }
     by_name
         .into_iter()
-        .map(|(name, (granted, used))| model::Member {
-            name: bounded(name, 253),
-            granted: granted.totals(),
-            used: used.resources(),
-            share: granted.share_of(*limit),
+        .map(|(name, (granted, used))| {
+            let (share, share_of) = granted.share_of(*limit);
+            model::Member {
+                name: bounded(name, 253),
+                granted: granted.totals(),
+                used: used.resources(),
+                share,
+                share_of,
+            }
         })
         .collect()
 }
@@ -202,7 +215,7 @@ pub async fn report(
             unavailable("the usage")
         })?;
         let seen = seen.into_iter().collect();
-        clusters = inside.iter().map(|vc| cluster(vc, &seen)).collect();
+        clusters = inside.iter().map(|vc| cluster(caller, vc, &seen)).collect();
         clusters.sort_by(|a, b| a.name.cmp(&b.name));
         by_share(&mut clusters, |c| c.share);
     }
@@ -233,11 +246,13 @@ pub async fn report(
             .collect();
         by_share(&mut rows, |r| r.quota.share);
         subjects = Some(rows);
-        host = s.clusters.capacity().await.map(|c| model::HostCapacity {
-            nodes: c.nodes,
-            cpu: format_count(c.cpu),
-            memory: format_bytes(c.memory),
-        });
+        if s.cfg.host_capacity {
+            host = s.clusters.capacity().await.map(|c| model::HostCapacity {
+                nodes: c.nodes,
+                cpu: format_count(c.cpu),
+                memory: format_bytes(c.memory),
+            });
+        }
     }
     let refs = || inside.iter().map(AsRef::as_ref);
     Ok(model::UsageReport {
@@ -249,6 +264,7 @@ pub async fn report(
         members,
         subjects,
         host,
+        stale_since: s.clusters.stale_since(),
     })
 }
 
@@ -308,7 +324,7 @@ fn gauges(team: &str, granted: Amount, used: Amount, limit: Amount) {
 }
 
 pub async fn record(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    if !s.clusters.ready() {
+    if !s.clusters.ready() || s.clusters.stale_since().is_some() {
         return Ok(());
     }
     let all = s

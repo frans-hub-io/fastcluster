@@ -70,7 +70,7 @@ Changes against the draft in the task:
 | `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
 | `routing.gateway` | New [P7]: `None` (default) or `Shared`, which gives applications an address (section 20) |
 | `lifetime.idleTimeout`, `lifetime.maxAge` | The cluster ends after a time without activity, and at the latest at a fixed age (section 22) |
-| `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console sets `Delete` unless the profile says otherwise, because a self-service cluster that leaves its volumes behind also blocks its name |
+| `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console always sets `Delete`, because a self-service cluster that leaves its volumes behind also blocks its name |
 | `status.used` | Copied from the host `ResourceQuota` status |
 
 `Retain` conflicts with deleting the workload namespace, because namespace deletion removes every PVC in it. With

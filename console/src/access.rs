@@ -1,6 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::sync::Mutex;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -9,7 +8,7 @@ use franshub_access::{
     AccessPolicy, AuditEvent, AuditStore, Catalog, Grants, PermSet, Principal, PrincipalKind,
     Scopes,
 };
-use franshub_auth::AuthMethod;
+use franshub_auth::{AuthMethod, StaticTokens};
 use franshub_http::ApiError;
 use serde_json::json;
 use uuid::Uuid;
@@ -31,6 +30,19 @@ pub const TOKENS_ADMIN: &str = "tokens:admin";
 pub const AUDIT_READ: &str = "audit:read";
 pub const USAGE_READ: &str = "usage:read";
 pub const TEAMS_LEAD: &str = "teams:lead";
+
+/// What reaches beyond the clusters of one person. Static tokens cover the automation of administrators.
+const NOT_FOR_TOKENS: &[&str] = &[
+    CLUSTERS_ADMIN,
+    TOKENS_ADMIN,
+    AUDIT_READ,
+    USAGE_READ,
+    TEAMS_LEAD,
+];
+
+pub fn token_may_carry(permission: &str) -> bool {
+    !NOT_FOR_TOKENS.contains(&permission)
+}
 
 pub fn catalog() -> anyhow::Result<Catalog> {
     Ok(Catalog::builder()
@@ -82,6 +94,7 @@ pub fn catalog() -> anyhow::Result<Catalog> {
                 TEAMS_LEAD,
             ],
         )
+        .role("auditor", &[CLUSTERS_READ, USAGE_READ])
         .role("admin", &["*"])
         .role("api-token", &[CLUSTERS_READ])
         .build()?)
@@ -107,6 +120,31 @@ pub fn known_teams(policy: &AccessPolicy) -> BTreeSet<String> {
         })
         .flatten()
         .collect()
+}
+
+/// Leading needs a team. Bound globally, the role would show the usage of everybody and reach no cluster.
+pub fn check_bindings(policy: &AccessPolicy, tokens: &StaticTokens) -> anyhow::Result<()> {
+    let bindings = policy
+        .bindings()
+        .iter()
+        .filter(|b| b.scopes == Scopes::Global)
+        .map(|b| (b.subject.to_string(), b.role.as_str()));
+    let tokens = tokens
+        .roles()
+        .map(|(name, role)| (format!("static token {name}"), role));
+    for (subject, name) in bindings.chain(tokens) {
+        let holds = |p: &str| {
+            policy
+                .role(name)
+                .is_some_and(|r| r.permissions.iter().any(|x| x.as_str() == p))
+        };
+        if holds(TEAMS_LEAD) && !holds(CLUSTERS_ADMIN) {
+            anyhow::bail!(
+                "access: {subject} has the role `{name}` globally, but a lead needs teams: bind it with scopes, use `auditor` to show the usage of everybody, or `admin`"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// What a caller may do in each known team. Global permissions are left out: a global `clusters:read` means the
@@ -260,34 +298,15 @@ impl Caller {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct SeenGroups(Mutex<HashMap<String, Vec<String>>>);
-
-impl SeenGroups {
-    fn changed(&self, name: &str, groups: &[String]) -> bool {
-        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if m.get(name).is_some_and(|g| g == groups) {
-            return false;
-        }
-        if m.len() >= 10_000 {
-            m.clear();
-        }
-        m.insert(name.to_string(), groups.to_vec());
-        true
-    }
-
-    fn forget(&self, name: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(name);
-    }
+fn has_credential(s: &AppState, headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+        || s.oidc
+            .as_ref()
+            .is_some_and(|o| o.has_session_cookie(headers))
 }
 
-fn has_credential(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::AUTHORIZATION) || headers.contains_key(header::COOKIE)
-}
-
+/// A valid credential always passes, because other people can stand behind the same address. After too many failures the
+/// checks for such addresses share a few slots, which bounds what further failures cost.
 pub async fn authenticate(
     s: &AppState,
     headers: &HeaderMap,
@@ -296,32 +315,36 @@ pub async fn authenticate(
     channel: Channel,
 ) -> Result<Caller, ApiError> {
     let key = crate::guard::client_key(client);
-    let counted = has_credential(headers);
-    if counted && let Err(seconds) = s.failures.take(&key) {
-        return Err(crate::guard::too_many(seconds));
-    }
-    let result = resolve(s, headers, method, client, channel).await;
-    match &result {
-        Err(e) if matches!(e.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
-            if counted && s.failure_audit.take("all").is_ok() {
-                let event = AuditEvent::anonymous(
-                    "unknown",
-                    None,
-                    "auth.denied",
-                    json!({
-                        "reason": e.body().code,
-                        "auth": if headers.contains_key(header::AUTHORIZATION) { "token" } else { "browser" },
-                        "channel": channel.as_str(),
-                        "clientAddress": client.to_string(),
-                    }),
-                );
-                let _ = s.audit.append(&event).await;
-            }
+    let counted = has_credential(s, headers);
+    let result = {
+        let _slot = match counted && s.failures.exhausted(&key) {
+            true => s.suspects.acquire().await.ok(),
+            false => None,
+        };
+        resolve(s, headers, method, client, channel).await
+    };
+    if let Err(e) = &result
+        && counted
+        && matches!(e.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+    {
+        if e.status() == StatusCode::UNAUTHORIZED
+            && let Err(seconds) = s.failures.take(&key)
+        {
+            return Err(crate::guard::too_many(seconds));
         }
-        _ => {
-            if counted {
-                s.failures.give_back(&key);
-            }
+        if s.failure_audit.take("all").is_ok() {
+            let event = AuditEvent::anonymous(
+                "unknown",
+                None,
+                "auth.denied",
+                json!({
+                    "reason": e.body().code,
+                    "auth": if headers.contains_key(header::AUTHORIZATION) { "token" } else { "browser" },
+                    "channel": channel.as_str(),
+                    "clientAddress": client.to_string(),
+                }),
+            );
+            let _ = s.audit.append(&event).await;
         }
     }
     result
@@ -348,12 +371,10 @@ async fn resolve(
     match auth.method {
         AuthMethod::Session | AuthMethod::Bearer => {
             let name = caller.principal.name.clone();
-            if s.seen_groups.changed(&name, &caller.principal.groups)
-                && let Err(e) =
-                    s.db.narrow_owner_groups(&name, &caller.principal.groups)
-                        .await
+            if let Err(e) =
+                s.db.narrow_owner_groups(&name, &caller.principal.groups)
+                    .await
             {
-                s.seen_groups.forget(&name);
                 tracing::warn!(error = %e, "refreshing the groups of a token owner failed");
             }
             caller.person = Some(name);
@@ -375,6 +396,7 @@ async fn resolve(
             let narrow = |perms: PermSet| -> PermSet {
                 perms
                     .into_iter()
+                    .filter(|p| token_may_carry(p.as_str()))
                     .filter(|p| grant.permissions.iter().any(|g| g == p.as_str()))
                     .collect()
             };
@@ -405,5 +427,36 @@ impl FromRequestParts<AppState> for Caller {
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, ApiError> {
         let client = ClientAddr::of(&parts.extensions);
         authenticate(s, &parts.headers, &parts.method, client, Channel::Rest).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn check(role: &str, reach: &str, tokens: &str) -> anyhow::Result<()> {
+        let text = format!(
+            "roles: [{{name: chief, permissions: ['clusters:*', 'teams:lead']}}, {{name: helper, permissions: ['clusters:read', 'teams:lead']}}]\nbindings: [{{subject: 'group:x', role: {role}, {reach}}}]"
+        );
+        let policy = AccessPolicy::parse(Arc::new(catalog()?), &text)?;
+        check_bindings(&policy, &StaticTokens::parse(tokens, &policy)?)
+    }
+
+    #[test]
+    fn a_lead_is_bound_to_teams() {
+        for role in ["team-lead", "helper"] {
+            let e = check(role, "global: true", "").unwrap_err().to_string();
+            assert!(e.contains("group:x") && e.contains(role), "{e}");
+            check(role, "scopes: [payments]", "").unwrap();
+            check(role, "scopes: ['*']", "").unwrap();
+        }
+        for role in ["admin", "chief", "auditor", "developer"] {
+            check(role, "global: true", "").unwrap();
+        }
+        let token = "ci:team-lead:static-token-value-0001";
+        let e = check("admin", "global: true", token).unwrap_err();
+        assert!(e.to_string().contains("static token ci"), "{e}");
     }
 }

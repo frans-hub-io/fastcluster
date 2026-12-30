@@ -1,6 +1,6 @@
 import type { AuditRecord, Cluster, Info, Me, Profile, Token, Totals } from '../api/types';
 
-export type MockRole = 'admin' | 'developer' | 'viewer' | 'lead';
+export type MockRole = 'admin' | 'developer' | 'viewer' | 'lead' | 'auditor';
 
 const ALL = ['audit:read', 'clusters:admin', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'clusters:connect', 'tokens:admin', 'tokens:read', 'tokens:write', 'usage:read'];
 const DEVELOPER = ['clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'clusters:connect', 'tokens:read', 'tokens:write'];
@@ -9,6 +9,7 @@ const PERMISSIONS: Record<MockRole, string[]> = {
   admin: ALL,
   developer: DEVELOPER,
   lead: DEVELOPER,
+  auditor: ['clusters:read', 'usage:read'],
   viewer: ['clusters:read', 'tokens:read', 'tokens:write'],
 };
 const DESCRIPTIONS: Record<string, string> = {
@@ -24,11 +25,12 @@ const DESCRIPTIONS: Record<string, string> = {
   'audit:read': 'Read the audit log',
   'usage:read': 'Read the usage of every person and team',
 };
-export const NAMES: Record<MockRole, string> = { admin: 'alex@example.com', developer: 'dana@example.com', viewer: 'vic@example.com', lead: 'lea@example.com' };
+export const NAMES: Record<MockRole, string> = { admin: 'alex@example.com', developer: 'dana@example.com', viewer: 'vic@example.com', lead: 'lea@example.com', auditor: 'aud@example.com' };
 export const SCOPES: Record<MockRole, Record<string, string[]>> = {
   admin: {},
   developer: { payments: DEVELOPER },
   viewer: {},
+  auditor: {},
   lead: { payments: [...DEVELOPER, ...LEAD] },
 };
 
@@ -39,17 +41,17 @@ export function meFor(role: MockRole): Me {
 export function infoFor(role: MockRole): Info {
   return {
     version: '0.1.0',
-    features: { oidc: true, mcp: true, kubeconfig: { temporary: true, signin: false } },
+    features: { oidc: true, mcp: true, keep: false, kubeconfig: { temporary: true, signin: false } },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
     tokens: {
       prefix: 'fc_',
       maxDays: 90,
       defaultDays: 30,
-      permissions: PERMISSIONS[role].map((name) => ({
+      permissions: PERMISSIONS[role].filter((name) => !['audit:read', 'clusters:admin', 'tokens:admin', 'teams:lead', 'usage:read'].includes(name)).map((name) => ({
         name,
         description: DESCRIPTIONS[name] ?? name,
-        default: !['audit:read', 'clusters:admin', 'tokens:admin', 'clusters:connect', 'tokens:write', 'usage:read'].includes(name),
+        default: !['clusters:connect', 'tokens:write'].includes(name),
       })),
     },
   };
@@ -57,7 +59,7 @@ export function infoFor(role: MockRole): Info {
 
 export const PROFILES: Profile[] = [
   { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
-  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Retain' },
+  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
 ];
 
 export const LIMITS: Totals = { clusters: 3, cpu: '12', memory: '24Gi', storage: '80Gi' };
@@ -112,6 +114,7 @@ export function initialClusters(): StoredCluster[] {
   const blocked: StoredCluster = {
     ...makeCluster('payments-integration-environment-eu', 'sam@example.com', large, 336, 26 * HOUR, 'payments'),
     phase: 'Blocked',
+    volumes: 'Retain',
     conditions: [{ type: 'Ready', status: 'False', reason: 'QuotaExceeded', message: 'The host cluster has no room for the control plane. <b>Text stays text.</b>', lastTransitionTime: iso(-HOUR) }],
   };
   const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };

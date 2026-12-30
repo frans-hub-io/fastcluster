@@ -109,9 +109,12 @@ pub struct Cluster {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ClusterList {
     pub items: Vec<Cluster>,
     pub next: Option<String>,
+    /// Set while the console cannot follow the clusters: the answer shows them as they were at this time.
+    pub stale_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -214,8 +217,11 @@ pub struct Totals {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ProfileList {
     pub items: Vec<Profile>,
+    /// A cluster without a team is refused.
+    pub require_team: bool,
     pub limits: Totals,
     pub used: Totals,
     pub remaining: Totals,
@@ -231,6 +237,8 @@ pub struct KubeconfigFeatures {
 pub struct Features {
     pub oidc: bool,
     pub mcp: bool,
+    /// Whether keeping a cluster has an effect that is worth showing.
+    pub keep: bool,
     pub kubeconfig: KubeconfigFeatures,
 }
 
@@ -343,6 +351,17 @@ pub struct TokenList {
     pub items: Vec<Token>,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct OwnerQuery {
+    pub owner: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevokedTokens {
+    pub revoked: usize,
+}
+
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AuditQuery {
@@ -414,8 +433,20 @@ pub struct LimitOrigin {
     pub kind: OriginKind,
 }
 
+/// The resource that a share is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitedResource {
+    Clusters,
+    Cpu,
+    Memory,
+    Storage,
+}
+
 /// share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.
+/// shareOf is the resource with that share, null when nothing is granted.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Quota {
     pub limit: Totals,
     pub origin: LimitOrigin,
@@ -423,9 +454,11 @@ pub struct Quota {
     pub used: Resources,
     pub remaining: Totals,
     pub share: f64,
+    pub share_of: Option<LimitedResource>,
 }
 
-/// idleSince is when a Pod was last seen in a cluster that has none now.
+/// idleSince is when a Pod was last seen in a cluster that has none now. open says whether the caller may read the
+/// cluster itself. share is the highest used share of the budget.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterUsage {
@@ -439,15 +472,19 @@ pub struct ClusterUsage {
     pub granted: Resources,
     pub used: Resources,
     pub share: f64,
+    pub share_of: Option<LimitedResource>,
+    pub open: bool,
 }
 
 /// What one person takes of the quota of a team; share is of the limit of the team.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Member {
     pub name: String,
     pub granted: Totals,
     pub used: Resources,
     pub share: f64,
+    pub share_of: Option<LimitedResource>,
 }
 
 /// known is false for a team that is written on a cluster but named by no access binding.
@@ -459,7 +496,7 @@ pub struct SubjectUsage {
     pub quota: Quota,
 }
 
-/// Allocatable resources of the nodes that take ordinary Pods.
+/// Allocatable resources of the nodes that take ordinary Pods. Other workloads of the host share them.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct HostCapacity {
     pub nodes: u32,
@@ -467,7 +504,9 @@ pub struct HostCapacity {
     pub memory: String,
 }
 
+/// used is the sum of the limits of running Pods and of requested storage, not a measurement.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageReport {
     pub scope: String,
     pub quota: Option<Quota>,
@@ -477,6 +516,8 @@ pub struct UsageReport {
     pub members: Option<Vec<Member>>,
     pub subjects: Option<Vec<SubjectUsage>>,
     pub host: Option<HostCapacity>,
+    /// As in ClusterList.
+    pub stale_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
