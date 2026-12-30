@@ -266,7 +266,7 @@ func tooLarge(err error) bool {
 
 // refusedObject reports a refusal of the host and returns every other error.
 func refusedObject(ctx context.Context, recorder events.EventRecorder, virtual client.Object, err error) (ctrl.Result, error) {
-	if !refusedByHost(err) {
+	if err == nil || !refusedByHost(err) {
 		return ctrl.Result{}, err
 	}
 	markUnsynced(ctx)

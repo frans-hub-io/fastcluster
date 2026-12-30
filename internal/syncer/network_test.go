@@ -911,6 +911,12 @@ func TestAddressesAreRemovedWithoutTheVirtualAPI(t *testing.T) {
 	}
 }
 
+func TestAcceptedObjectIsNoRefusal(t *testing.T) {
+	if result, err := refusedObject(t.Context(), nil, nil, nil); err != nil || !result.IsZero() {
+		t.Errorf("%+v, %v", result, err)
+	}
+}
+
 // TestSlicesFollowTheHostService keeps the host Service behind the virtual one.
 func TestSlicesFollowTheHostService(t *testing.T) {
 	w := newWorld(t)
@@ -930,7 +936,7 @@ func TestSlicesFollowTheHostService(t *testing.T) {
 	w.must(w.virtual.Create(t.Context(), w.slice("s")))
 	hold := func(verb string, obj client.Object, host bool) error {
 		if _, ok := obj.(*corev1.Service); ok && host {
-			return forbidden(obj)
+			return apierrors.NewServiceUnavailable("later")
 		}
 		return nil
 	}
