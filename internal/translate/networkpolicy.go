@@ -4,8 +4,10 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,10 +30,17 @@ const (
 	dnsPodLabel = "k8s-app"
 	dnsPodName  = "kube-dns"
 	apiPort     = 443
+
+	// maxNarrowed is how many rules Narrow returns at most when it changes any.
+	maxNarrowed = 5000
 )
 
-// closedRanges are not part of the internet. Only an entry of spec.egress.allow opens an address in them.
-var closedRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
+// NeverOpened are unspecified, loopback, link-local, multicast and reserved addresses. They are an exception of every
+// rule. The CRD has the same list.
+var NeverOpened = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "fe80::/10", "ff00::/8"}
+
+// privateRanges are not part of the internet. Only an entry of spec.egress.allow opens an address in them.
+var privateRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
 
 // Allowance is a range of addresses outside the cluster that developer Pods may reach.
 type Allowance struct {
@@ -45,10 +54,88 @@ func (a Allowance) Rule() networkingv1.NetworkPolicyEgressRule {
 	return networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &a.IPBlock}}, Ports: hostPorts(a.Ports)}
 }
 
+// Allowances reads the allowance back from the rules that Rule has written. A rule in any other form opens nothing.
+func Allowances(policy *networkingv1.NetworkPolicy) []Allowance {
+	var out []Allowance
+	for _, rule := range policy.Spec.Egress {
+		ports, ok := egressPorts(rule.Ports)
+		for _, peer := range rule.To {
+			if ok && peer.IPBlock != nil {
+				out = append(out, Allowance{IPBlock: *peer.IPBlock, Ports: ports})
+			}
+		}
+	}
+	return out
+}
+
+func egressPorts(in []networkingv1.NetworkPolicyPort) ([]v1alpha1.EgressPort, bool) {
+	var out []v1alpha1.EgressPort
+	for _, p := range in {
+		if p.Protocol == nil || p.Port == nil || p.Port.Type != intstr.Int {
+			return nil, false
+		}
+		out = append(out, v1alpha1.EgressPort{Protocol: *p.Protocol, Port: p.Port.IntVal, EndPort: p.EndPort})
+	}
+	return out, true
+}
+
+// Narrow cuts the address blocks of host rules down to the allowance and reports whether it had to. When too many rules
+// would be left, it returns none.
+func Narrow(rules []networkingv1.NetworkPolicyEgressRule, allowed []Allowance) ([]networkingv1.NetworkPolicyEgressRule, bool) {
+	t := &policyTranslator{opts: Options{Egress: allowed}}
+	var out []networkingv1.NetworkPolicyEgressRule
+	changed := false
+	for _, rule := range rules {
+		var kept []networkingv1.NetworkPolicyPeer
+		var cut []policyRule
+		for _, peer := range rule.To {
+			if peer.IPBlock == nil || covered(*peer.IPBlock, rule.Ports, allowed) {
+				kept = append(kept, peer)
+			} else {
+				cut = append(cut, t.block(*peer.IPBlock, rule.Ports)...)
+			}
+		}
+		changed = changed || len(kept) != len(rule.To) || len(rule.To) == 0
+		if len(kept) > 0 {
+			out = append(out, networkingv1.NetworkPolicyEgressRule{To: kept, Ports: rule.Ports})
+		}
+		for _, c := range cut {
+			out = append(out, networkingv1.NetworkPolicyEgressRule{To: c.peers, Ports: c.ports})
+		}
+		if changed && len(out) > maxNarrowed {
+			return nil, true
+		}
+	}
+	return out, changed
+}
+
+// covered reports whether one entry of the allowance has the whole block on all of its ports. The host admission policy
+// asks the same.
+func covered(block networkingv1.IPBlock, ports []networkingv1.NetworkPolicyPort, allowed []Allowance) bool {
+	whole := Intersect(block, networkingv1.IPBlock{CIDR: block.CIDR})
+	return whole != nil && slices.ContainsFunc(allowed, func(a Allowance) bool {
+		return reflect.DeepEqual(whole, Intersect(block, a.IPBlock)) && (len(a.Ports) == 0 || len(ports) > 0 && !slices.ContainsFunc(ports, func(p networkingv1.NetworkPolicyPort) bool {
+			if p.Port == nil || p.Port.Type != intstr.Int {
+				return true
+			}
+			protocol, last := corev1.ProtocolTCP, p.Port.IntVal
+			if p.Protocol != nil {
+				protocol = *p.Protocol
+			}
+			if p.EndPort != nil {
+				last = *p.EndPort
+			}
+			return !slices.ContainsFunc(a.Ports, func(w v1alpha1.EgressPort) bool {
+				return w.Protocol == protocol && w.Port <= p.Port.IntVal && last <= w.Last()
+			})
+		}))
+	})
+}
+
 // Internet is every address that is not in a closed range.
 func Internet() []networkingv1.IPBlock {
 	v4, v6 := networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, networkingv1.IPBlock{CIDR: "::/0"}
-	for _, closed := range closedRanges {
+	for _, closed := range slices.Concat(privateRanges, NeverOpened) {
 		if netip.MustParsePrefix(closed).Addr().Is4() {
 			v4.Except = append(v4.Except, closed)
 		} else {
@@ -111,7 +198,24 @@ func NetworkPolicy(virtual *networkingv1.NetworkPolicy, namespaces []corev1.Name
 			host.Spec.Egress = append(host.Spec.Egress, networkingv1.NetworkPolicyEgressRule{To: r.peers, Ports: r.ports})
 		}
 	}
+	if tooLarge(host.Spec) {
+		// Without rules the policy opens nothing, and the marks of the Pods close them.
+		host.Spec.PodSelector, host.Spec.Ingress, host.Spec.Egress = *t.pods(nil, []string{virtual.Namespace}), nil, nil
+		t.refused = field.ErrorList{field.Forbidden(path, tooLargeText)}
+	}
 	return host, t.refused
+}
+
+// maxSpec limits what the operator has to read of one NetworkPolicy or HTTPRoute, as JSON. The host admission policies have
+// the same limit.
+const (
+	maxSpec      = 64 << 10
+	tooLargeText = "larger than 64 KiB on the host"
+)
+
+func tooLarge(spec any) bool {
+	data, err := json.Marshal(spec)
+	return err != nil || len(data) > maxSpec
 }
 
 type policyTranslator struct {

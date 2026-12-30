@@ -85,7 +85,7 @@ func (g *Guard) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	refused, refusedErr := g.refusedFields(ctx) // The held objects matter more, so an error waits until they are written.
+	refused, unreadable, refusedErr := g.refusedFields(ctx) // The held objects matter more, so an error waits until they are written.
 	r, err := g.read(ctx)
 	if err != nil {
 		return err
@@ -101,6 +101,10 @@ func (g *Guard) report(ctx context.Context) error {
 		delete(data, names.StateRefused)
 		if refused != "" {
 			data[names.StateRefused] = refused
+		}
+		delete(data, names.StateRoutes)
+		if unreadable {
+			data[names.StateRoutes] = names.RoutesUnreadable
 		}
 	}
 	if len(held) > 0 {

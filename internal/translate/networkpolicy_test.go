@@ -4,6 +4,7 @@
 package translate
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -320,6 +321,33 @@ func TestIntersectPorts(t *testing.T) {
 	}
 }
 
+func TestLargePoliciesOpenNothing(t *testing.T) {
+	build := func(peers int, selected string) *networkingv1.NetworkPolicy {
+		p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}}
+		p.Spec.PodSelector.MatchLabels = map[string]string{"app": "web"}
+		if selected != "" {
+			p.Spec.PodSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: slices.Repeat([]string{selected}, 20000)}}
+		}
+		for range peers {
+			p.Spec.Ingress = append(p.Spec.Ingress, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}})
+		}
+		return p
+	}
+	for name, c := range map[string]struct {
+		policy *networkingv1.NetworkPolicy
+		large  bool
+	}{"100 rules": {build(100, ""), false}, "7000 rules": {build(7000, ""), true}, "a large selector": {build(1, "x"), true}} {
+		host, problems := NetworkPolicy(c.policy, nil, options())
+		data, err := json.Marshal(host.Spec)
+		if err != nil || len(data) > maxSpec {
+			t.Errorf("%s: %d bytes on the host, %v", name, len(data), err)
+		}
+		if closed := len(host.Spec.Ingress) == 0; closed != c.large || (len(problems) == 1 && problems[0].Field == "spec" && problems[0].Detail == tooLargeText) != c.large {
+			t.Errorf("%s: %d rules, %v", name, len(host.Spec.Ingress), problems)
+		}
+	}
+}
+
 func TestServiceWithoutSelectorSelectsNoPod(t *testing.T) {
 	host, _ := Service(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "s"}}, options())
 	virtual := pod(func(p *corev1.Pod) { p.Labels[labelNoPods] = "true" })
@@ -374,7 +402,7 @@ func TestEndpointSlice(t *testing.T) {
 	if !slices.Equal(refused, []string{"198.51.100.8"}) || len(host.Endpoints) != 1 || *host.Endpoints[0].NodeName != "host-1" || host.Endpoints[0].TargetRef != nil {
 		t.Errorf("refused %v, endpoints %+v", refused, host.Endpoints)
 	}
-	if host.Labels[discoveryv1.LabelServiceName] != HostName("shop", "db") || host.Labels[discoveryv1.LabelManagedBy] != SliceManager {
+	if host.Labels[discoveryv1.LabelServiceName] != ServiceName("shop", "db", false) || host.Labels[discoveryv1.LabelManagedBy] != SliceManager {
 		t.Errorf("labels %v", host.Labels)
 	}
 }

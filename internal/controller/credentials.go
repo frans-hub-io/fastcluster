@@ -27,11 +27,11 @@ const keyPeriod = 30 * time.Second
 
 // credentials issues every key and certificate of the cluster and reports how to reach it.
 func (r *Reconciler) credentials(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
-	issuer, err := r.issuerFiles(ctx, addresses)
+	trust, err := r.trust(ctx, addresses)
 	if err != nil {
 		return nil, err
 	}
-	certs, err := r.syncSecrets(ctx, vc, cidrs, addresses, issuer, now)
+	certs, err := r.syncSecrets(ctx, vc, cidrs, addresses, trust, now)
 	if err != nil {
 		return nil, err
 	}
@@ -50,22 +50,23 @@ func (r *Reconciler) credentials(ctx context.Context, vc *v1alpha1.VirtualCluste
 }
 
 // keepCredentialKey creates the key before the first cluster exists, because the console mounts it, and again after an
-// administrator has deleted it.
+// administrator has deleted it. It reports a key that nobody can read.
 func (r *Reconciler) keepCredentialKey(ctx context.Context) error {
 	wait.UntilWithContext(ctx, func(ctx context.Context) {
-		if _, err := r.credentialKey(ctx); err != nil {
+		trust, err := r.trust(ctx, controlplane.Addresses{})
+		if err != nil {
 			log.FromContext(ctx).Error(err, "Cannot keep the key for credentials")
+		}
+		if trust.Keep {
+			r.Events.Eventf(r.self(), nil, corev1.EventTypeWarning, "CredentialKeyDamaged", "Publish", "Secret %s cannot be read, so the clusters keep the key that they have; delete it to get a new key", names.CredentialKeySecret)
 		}
 	}, keyPeriod)
 	return nil
 }
 
 // credentialKey returns the data of the Secret with the signing key and creates it when it is missing. It never changes
-// an existing one. Without a console there is no key.
+// an existing one.
 func (r *Reconciler) credentialKey(ctx context.Context) (map[string][]byte, error) {
-	if r.Settings.ConsoleURL == "" {
-		return nil, nil
-	}
 	secret := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: r.Settings.OperatorNamespace, Name: names.CredentialKeySecret}
 	err := r.APIReader.Get(ctx, key, secret)
@@ -85,16 +86,22 @@ func (r *Reconciler) credentialKey(ctx context.Context) (map[string][]byte, erro
 	return data, err
 }
 
-func (r *Reconciler) issuerFiles(ctx context.Context, addresses controlplane.Addresses) (map[string][]byte, error) {
+// trust is what the clusters get to know of the key. A damaged key is no error, because everything else of a cluster, its
+// certificates above all, must go on.
+func (r *Reconciler) trust(ctx context.Context, addresses controlplane.Addresses) (controlplane.Trust, error) {
+	if r.Settings.ConsoleURL == "" {
+		return controlplane.Trust{}, nil
+	}
 	key, err := r.credentialKey(ctx)
-	if key == nil || err != nil {
-		return nil, err
-	}
-	files, err := controlplane.IssuerFiles(r.Settings, addresses, key)
 	if err != nil {
-		return nil, fmt.Errorf("secret %s/%s is damaged, delete it to get a new key: %w", r.Settings.OperatorNamespace, names.CredentialKeySecret, err)
+		return controlplane.Trust{}, err
 	}
-	return files, nil
+	trust, err := controlplane.NewTrust(r.Settings, addresses, key)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "The key for credentials is damaged, delete the Secret to get a new one", "namespace", r.Settings.OperatorNamespace, "secret", names.CredentialKeySecret)
+		return controlplane.Trust{Keep: true}, nil
+	}
+	return trust, nil
 }
 
 // removeAPIRoute deletes the route of a cluster that has no address on the Gateway any more.
@@ -117,7 +124,7 @@ type certificates struct {
 }
 
 // syncSecrets creates the CA keys once and issues what the components and the administrator need.
-func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, issuer map[string][]byte, now time.Time) (*certificates, error) {
+func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, trust controlplane.Trust, now time.Time) (*certificates, error) {
 	root, err := r.liveSecret(ctx, vc, names.PKISecret)
 	if err != nil {
 		return nil, err
@@ -148,7 +155,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 	}
 	apiServerName, managerName := controlplane.SecretNames()
 	apiServer, err := issue(apiServerName, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.APIServerSecret(vc, r.Settings, cidrs, addresses, root, current, now)
+		return controlplane.APIServerSecret(vc, r.Settings, cidrs, addresses, trust, root, current, now)
 	})
 	if err != nil {
 		return nil, err
@@ -166,7 +173,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 		return nil, err
 	}
 	syncer, err := issue(names.ComponentSyncer, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.SyncerSecret(vc, addresses, issuer, root, current, now)
+		return controlplane.SyncerSecret(vc, addresses, trust, root, current, now)
 	})
 	if err != nil {
 		return nil, err

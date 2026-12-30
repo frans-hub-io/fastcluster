@@ -18,6 +18,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -85,7 +86,7 @@ func (c Cluster) inspect(object runtime.Object) review {
 		r.refused = findings("spec", problems, noVolume)
 	case *networkingv1.NetworkPolicy:
 		_, problems := translate.NetworkPolicy(o, nil, c.options())
-		r.refused = findings("spec", problems, "the Pods stay closed for this peer")
+		r.refused = findings("spec", problems, "the Pods stay closed for it")
 	case *unstructured.Unstructured:
 		if c.AppGateway != nil && o.GroupVersionKind() == routeKind {
 			r.object = &gatewayv1.HTTPRoute{}
@@ -180,7 +181,9 @@ func shortPath(path string, limit int) string {
 // returns an HTTP error, which the API server ignores.
 type Warnings struct {
 	Cluster Cluster
-	slots   chan struct{}
+	// Host has the allowance for egress. Without it the one of Cluster holds.
+	Host  client.Reader
+	slots chan struct{}
 }
 
 // NewWarnings returns the handler.
@@ -212,7 +215,7 @@ func (h *Warnings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: admissionv1.SchemeGroupVersion.String(), Kind: "AdmissionReview"}, Response: &admissionv1.AdmissionResponse{UID: in.Request.UID, Allowed: true}}
-	out.Response.Warnings = h.warnings(object, in.Request.Namespace)
+	out.Response.Warnings = h.warnings(r.Context(), object, in.Request.Namespace)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
 }
@@ -227,7 +230,7 @@ func decode(raw []byte) (runtime.Object, error) {
 	return route, route.UnmarshalJSON(raw)
 }
 
-func (h *Warnings) warnings(object runtime.Object, namespace string) []string {
+func (h *Warnings) warnings(ctx context.Context, object runtime.Object, namespace string) []string {
 	if _, ok := object.(*networkingv1.Ingress); ok {
 		if h.Cluster.AppGateway != nil {
 			return []string{"spec: an Ingress has no effect here; use an HTTPRoute"}
@@ -240,7 +243,14 @@ func (h *Warnings) warnings(object runtime.Object, namespace string) []string {
 	if accepted(object) {
 		return nil
 	}
-	r := h.Cluster.inspect(object)
+	cluster := h.Cluster
+	if _, ok := object.(*networkingv1.NetworkPolicy); ok && h.Host != nil {
+		var err error
+		if cluster, err = cluster.withEgress(ctx, h.Host); err != nil {
+			return nil
+		}
+	}
+	r := cluster.inspect(object)
 	return r.warnings()
 }
 
@@ -265,16 +275,21 @@ func waiting(object runtime.Object) bool {
 	return !ok || !prebound(pod.Spec) && len(pod.Spec.SchedulingGates) == 0
 }
 
-// refusedFields lists the fields that are refused now, one in a line, with their kind and the number of objects.
-func (g *Guard) refusedFields(ctx context.Context) (string, error) {
+// refusedFields lists the fields that are refused now, one in a line, with their kind and the number of objects. It also
+// reports whether the cluster has routes that the syncer cannot read.
+func (g *Guard) refusedFields(ctx context.Context) (refused string, unreadable bool, err error) {
 	type entry struct{ kind, path string }
 	counts := map[entry]int{}
+	cluster, err := g.Cluster.withEgress(ctx, g.Host)
+	if err != nil {
+		return "", false, err
+	}
 	lists := map[string]client.ObjectList{
 		"Pod": &corev1.PodList{}, "PersistentVolumeClaim": &corev1.PersistentVolumeClaimList{}, "NetworkPolicy": &networkingv1.NetworkPolicyList{},
 	}
 	for _, list := range lists {
 		if err := g.Virtual.List(ctx, list); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if g.Cluster.AppGateway != nil {
@@ -283,9 +298,12 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 		routes.SetGroupVersionKind(routeKind.GroupVersion().WithKind("HTTPRouteList"))
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if g.Virtual.Live.List(ctx, routes) == nil {
+		err := g.Virtual.Live.List(ctx, routes)
+		if err == nil {
 			lists[routeKind.Kind] = routes
 		}
+		// The operator itself reports a kind that is missing.
+		unreadable = g.routesBlocked.Load() || err != nil && !meta.IsNoMatchError(err) && !apierrors.IsNotFound(err)
 	}
 	for kind, list := range lists {
 		if err := meta.EachListItem(list, func(object runtime.Object) error {
@@ -293,7 +311,7 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 				return nil
 			}
 			seen := map[entry]bool{}
-			result := g.Cluster.inspect(object)
+			result := cluster.inspect(object)
 			for _, f := range result.refused {
 				if e := (entry{kind, translate.AnyIndex(translate.FieldPath(result.object, f.path))}); !seen[e] {
 					seen[e] = true
@@ -302,7 +320,7 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 			}
 			return nil
 		}); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	entries := make([]entry, 0, len(counts))
@@ -316,5 +334,5 @@ func (g *Guard) refusedFields(ctx context.Context) (string, error) {
 	for _, e := range entries[:min(len(entries), names.MaxRefused)] {
 		lines = append(lines, fmt.Sprintf("%s %d %s", e.kind, counts[e], e.path))
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), unreadable, nil
 }

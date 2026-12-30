@@ -80,6 +80,18 @@ func ParseGateway(listener, domain, pods string) (Gateway, error) {
 	return Gateway{Listener: l, Domain: domain, PodNamespace: namespace, Pods: selector}, nil
 }
 
+// SeparateDomains refuses an API domain and an application domain that are equal or one inside the other. A browser would
+// give an application the cookies of the other domain, and one name could belong to both.
+func SeparateDomains(api, app Gateway) error {
+	if !api.Enabled() || !app.Enabled() {
+		return nil
+	}
+	if a, b := "."+api.Domain, "."+app.Domain; strings.HasSuffix(a, b) || strings.HasSuffix(b, a) {
+		return fmt.Errorf("the API domain %s and the application domain %s must be separate, neither equal nor one inside the other", api.Domain, app.Domain)
+	}
+	return nil
+}
+
 // ParseConsoleURL returns the origin of the console in the form that browsers use. Tokens carry it, so both sides must
 // write it the same way.
 func ParseConsoleURL(text string) (string, error) {

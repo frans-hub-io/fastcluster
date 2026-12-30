@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/base64"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -42,6 +43,33 @@ func TestParseGateway(t *testing.T) {
 		if got, err := ParseGateway(c[0], c[1], c[2]); err == nil {
 			t.Errorf("%q: %+v", c, got)
 		}
+	}
+}
+
+func TestSeparateDomains(t *testing.T) {
+	gateway := func(domain string) Gateway {
+		g, err := ParseGateway("gateways/shared/https", domain, "proxies/app=x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	for _, c := range []struct {
+		api, app string
+		allowed  bool
+	}{
+		{"api.example.com", "apps.example.com", true},
+		{"api.example.com", "myapi.example.com", true},
+		{"example.com", "example.com", false},
+		{"api.apps.example.com", "apps.example.com", false},
+		{"example.com", "apps.example.com", false},
+	} {
+		if err := SeparateDomains(gateway(c.api), gateway(c.app)); (err == nil) != c.allowed {
+			t.Errorf("%s and %s: %v", c.api, c.app, err)
+		}
+	}
+	if err := errors.Join(SeparateDomains(gateway("example.com"), Gateway{}), SeparateDomains(Gateway{}, gateway("example.com")), SeparateDomains(Gateway{}, Gateway{})); err != nil {
+		t.Error(err)
 	}
 }
 

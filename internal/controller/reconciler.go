@@ -39,12 +39,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
 )
 
@@ -86,27 +88,53 @@ type Reconciler struct {
 
 	updates     updates
 	badActivity sync.Map // UID to the last annotation that was reported
+	narrowed    sync.Map // UID to narrowedPolicies
 }
 
-// CacheOptions limits the cache to objects that belong to virtual clusters.
+// CacheOptions limits the cache to what the operator needs of virtual clusters. A syncer writes Services, claims and
+// NetworkPolicies too, and all clusters share the memory of the operator. Only the operator marks objects as a component.
 func CacheOptions() (cache.Options, error) {
 	owned, err := labels.NewRequirement(names.LabelClusterUID, selection.Exists, nil)
 	if err != nil {
 		return cache.Options{}, err
 	}
-	selector := cache.ByObject{Label: labels.NewSelector().Add(*owned)}
-	byObject := map[client.Object]cache.ByObject{}
+	component, err := labels.NewRequirement(names.LabelComponent, selection.Exists, nil)
+	if err != nil {
+		return cache.Options{}, err
+	}
+	byObject := map[client.Object]cache.ByObject{&networkingv1.NetworkPolicy{}: {Label: labels.NewSelector().Add(*owned), Transform: policyMark}}
 	for _, obj := range children() {
-		byObject[obj] = selector
+		byObject[obj] = cache.ByObject{Label: labels.NewSelector().Add(*owned)}
+		switch obj.(type) {
+		case *corev1.Service, *corev1.PersistentVolumeClaim:
+			byObject[obj] = cache.ByObject{Label: labels.NewSelector().Add(*owned, *component)}
+		}
 	}
 	return cache.Options{ByObject: byObject}, nil
 }
 
+// policyMark keeps what narrowPolicies and the watch read of a NetworkPolicy.
+func policyMark(obj any) (any, error) {
+	p, ok := obj.(*metav1.PartialObjectMetadata)
+	if !ok {
+		return nil, fmt.Errorf("the cache takes only the metadata of NetworkPolicies, got %T", obj)
+	}
+	kept := &metav1.PartialObjectMetadata{TypeMeta: p.TypeMeta, ObjectMeta: metav1.ObjectMeta{
+		Namespace: p.Namespace, Name: p.Name, UID: p.UID, ResourceVersion: p.ResourceVersion,
+		Labels: map[string]string{names.LabelCluster: p.Labels[names.LabelCluster], names.LabelClusterUID: p.Labels[names.LabelClusterUID]},
+	}}
+	if translated(p) {
+		kept.Annotations = map[string]string{translate.AnnotationUID: ""}
+	}
+	return kept, nil
+}
+
+// children are the kinds in the cache, except NetworkPolicies.
 func children() []client.Object {
 	return []client.Object{
 		&corev1.Namespace{}, &corev1.Service{}, &corev1.ServiceAccount{},
 		&corev1.PersistentVolumeClaim{}, &corev1.ResourceQuota{}, &corev1.LimitRange{},
-		&networkingv1.NetworkPolicy{}, &appsv1.StatefulSet{}, &appsv1.Deployment{},
+		&appsv1.StatefulSet{}, &appsv1.Deployment{},
 		&rbacv1.RoleBinding{}, &rbacv1.ClusterRoleBinding{},
 	}
 }
@@ -123,11 +151,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("virtualcluster").
 		For(&v1alpha1.VirtualCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency})
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency}).
+		WatchesMetadata(&networkingv1.NetworkPolicy{}, toCluster)
 	for _, obj := range children() {
 		b = b.Watches(obj, toCluster)
 	}
-	if err := mgr.Add(manager.RunnableFunc(r.keepCredentialKey)); err != nil {
+	if err := errors.Join(mgr.Add(manager.RunnableFunc(r.keepCredentialKey)), metrics.Registry.Register(updateMetrics{r})); err != nil {
 		return err
 	}
 	return b.Complete(r)
@@ -177,7 +206,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		setCondition(vc, v1alpha1.ConditionReady, false, "ReconcileFailed", syncErr.Error())
 	}
 	r.announce(before, vc)
-	vc.Status.ObservedGeneration = vc.Generation
+	if syncErr == nil {
+		vc.Status.ObservedGeneration = vc.Generation
+	}
 	if untilEnd > 0 {
 		result.RequeueAfter = min(result.RequeueAfter, untilEnd)
 	}
@@ -189,35 +220,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // sync creates and corrects everything on the host. It returns when to look again.
 func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (time.Duration, error) {
-	cidrs, err := r.serviceCIDRs(ctx)
+	// Isolation comes before anything that can run.
+	cidrs, err := r.isolate(ctx, vc)
 	if err != nil {
 		return 0, err
 	}
-	egress, problems := controlplane.Egress(vc, r.Settings, cidrs)
-	if len(problems) == 0 {
-		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
-	} else {
-		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
-	}
-	for _, ns := range controlplane.Namespaces(vc, r.Settings, egress) {
-		if err := r.applyNamespace(ctx, vc, ns); err != nil {
-			return 0, err
-		}
-	}
 	meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionNamespaceRetained)
 
-	if err := r.bindOperator(ctx, vc, names.WorkloadNamespace(vc.Name), names.SystemNamespace(vc.Name)); err != nil {
-		return 0, err
-	}
 	if err := r.unbindConsole(ctx, vc); err != nil {
 		return 0, err
-	}
-
-	// Isolation comes before anything that can run.
-	for _, policy := range controlplane.NetworkPolicies(vc, r.Settings, egress) {
-		if err := r.apply(ctx, policy); err != nil {
-			return 0, err
-		}
 	}
 	for _, obj := range []client.Object{controlplane.Quota(vc), controlplane.Limits(vc), controlplane.WorkloadServiceAccount(vc)} {
 		if err := r.apply(ctx, obj); err != nil {
@@ -252,13 +263,14 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
-		controlplane.Syncer(vc, r.Images, settings, egress, addresses, certs.syncerHash),
+		controlplane.Syncer(vc, r.Images, settings, addresses, certs.syncerHash),
 	})
 	if err != nil {
 		return 0, err
 	}
 
-	if err := r.readSyncerState(ctx, vc); err != nil {
+	state, err := r.readSyncerState(ctx, vc)
+	if err != nil {
 		return 0, err
 	}
 
@@ -271,7 +283,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 			return 0, virtualapi.Error(err)
 		}
 		if controlplane.Routed(vc, settings) {
-			r.installRoutes(ctx, vc, certs.root)
+			r.installRoutes(ctx, vc, certs.root, state[names.StateRoutes] == "")
 		}
 		// These two can start only after bootstrap has given them their rights.
 		for _, name := range []string{names.ComponentSyncer, names.ComponentDNS} {
@@ -489,6 +501,12 @@ var stateKeys = map[string]func(string) string{
 	},
 	names.StateHeld:    func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
 	names.StateRefused: refusedRecord,
+	names.StateRoutes: func(v string) string {
+		if v == names.RoutesUnreadable {
+			return v
+		}
+		return ""
+	},
 }
 
 func knownState(data map[string]string) map[string]string {
@@ -501,10 +519,10 @@ func knownState(data map[string]string) map[string]string {
 
 // readSyncerState copies the record of the syncer into conditions. The syncer talks to an API that a developer controls,
 // so its record is not trusted: only known keys, only the expected form, and never more than fits into a condition.
-func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) (map[string]string, error) {
 	state := &corev1.ConfigMap{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(controlplane.SyncerState(vc)), state); err != nil {
-		return err
+		return nil, err
 	}
 	known := knownState(state.Data)
 	paused, reason, message := known[names.StatePaused] != "", "DatabaseKnown", ""
@@ -524,7 +542,7 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	setCondition(vc, v1alpha1.ConditionHostObjectsHeld, held, reason, message)
 	refusals(vc, known)
-	return nil
+	return known, nil
 }
 
 var acceptTokenForm = regexp.MustCompile(`^[0-9a-f]{64}$`)

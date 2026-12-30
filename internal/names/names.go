@@ -41,6 +41,9 @@ const (
 	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
 	// admission policy for NetworkPolicies reads it.
 	AnnotationEgress = Prefix + "egress"
+	// AnnotationReleasePlace on a VirtualCluster, with the value true, frees the place that the cluster holds while it is
+	// stalled after an update. An administrator writes it.
+	AnnotationReleasePlace = Prefix + "release-update-place"
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 
@@ -61,6 +64,9 @@ const (
 	APIService = "kube-apiserver"
 	// WorkloadServiceAccount is the powerless ServiceAccount of developer Pods.
 	WorkloadServiceAccount = "workload"
+	// EgressPolicy is the NetworkPolicy of the operator with the addresses outside the cluster that Pods may reach. The
+	// syncer reads them there.
+	EgressPolicy = "workload-egress"
 	// StatePVC is the database volume.
 	StatePVC = "state"
 	// PKISecret holds the CA keys. No Pod mounts it.
@@ -77,6 +83,9 @@ const (
 	StateHeldCount   = "heldCount"
 	StateAcceptToken = "acceptToken"
 	StateRefused     = "refused"
+	StateRoutes      = "routes"
+	// RoutesUnreadable is the only value of StateRoutes.
+	RoutesUnreadable = "unreadable"
 	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
 	MaxRefused = 20
 	// GatewayPolicy is the NetworkPolicy that lets the shared Gateway reach the Pods of a cluster.

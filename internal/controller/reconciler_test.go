@@ -43,7 +43,6 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
-	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
@@ -216,13 +215,13 @@ func (h *harness) controlPlaneUp(name string) {
 	sts := &appsv1.StatefulSet{}
 	h.get(sts, ns, names.ComponentAPIServer)
 	n := *sts.Spec.Replicas
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
 	objects := []client.Object{sts}
 	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, ns, component)
 		n := *deploy.Spec.Replicas
-		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
+		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
 		objects = append(objects, deploy)
 	}
 	for _, obj := range objects {
@@ -401,6 +400,7 @@ func TestSpecRules(t *testing.T) {
 		{cidr("169.254.169.254/32"), never},
 		{cidr("169.0.0.0/8"), never},
 		{cidr("224.0.0.0/24"), never},
+		{cidr("240.1.0.0/16"), never},
 		{cidr("::1/128"), never},
 		{cidr("::/128"), never},
 		{cidr("fe80::/64"), never},
@@ -605,14 +605,6 @@ func TestSettingsReachTheSyncer(t *testing.T) {
 		command := deploy.Spec.Template.Spec.Containers[0].Command
 		if got := slices.Contains(command, "--app-gateway=gateways/shared/https") && slices.Contains(command, "--app-domain=apps.example.com"); got != (value == v1alpha1.RoutingShared) {
 			t.Errorf("%s: %q", name, command)
-		}
-		i := slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--egress=") })
-		if i < 0 {
-			t.Fatalf("%s: no --egress in %q", name, command)
-		}
-		var egress []translate.Allowance
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || len(egress) != 2 || egress[0].CIDR != "0.0.0.0/0" {
-			t.Errorf("%s: egress %+v: %v", name, egress, err)
 		}
 	}
 }

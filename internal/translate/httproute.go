@@ -89,6 +89,9 @@ func HTTPRoute(virtual *unstructured.Unstructured, opts Options) (*gatewayv1.HTT
 	host := &gatewayv1.HTTPRoute{ObjectMeta: opts.objectMeta(virtual)}
 	var backends []string
 	host.Spec, backends = t.route(path, virtual.GetNamespace(), in)
+	if tooLarge(host.Spec) {
+		t.deny(path, tooLargeText)
+	}
 	if len(t.errs) > 0 {
 		return nil, nil, t.errs
 	}
@@ -207,7 +210,7 @@ func (t *translator) routeBackend(path *field.Path, namespace string, in gateway
 	}
 	out := gatewayv1.HTTPBackendRef{BackendRef: gatewayv1.BackendRef{
 		BackendObjectReference: gatewayv1.BackendObjectReference{
-			Group: new(gatewayv1.Group(corev1.GroupName)), Kind: new(gatewayv1.Kind("Service")), Name: gatewayv1.ObjectName(HostName(namespace, name)), Port: port,
+			Group: new(gatewayv1.Group(corev1.GroupName)), Kind: new(gatewayv1.Kind("Service")), Name: gatewayv1.ObjectName(ServiceName(namespace, name, true)), Port: port,
 		},
 		Weight: take(&in.Weight),
 	}}

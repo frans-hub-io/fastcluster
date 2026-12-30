@@ -140,20 +140,65 @@ func TestCredentialKeyReachesTheClusters(t *testing.T) {
 		t.Errorf("after a new key %s: %s", second, published("cred-a"))
 	}
 
-	damaged := h.secret(operatorNamespace, names.CredentialKeySecret)
-	damaged.Data[controlplane.CredentialKeyFile] = []byte("x")
-	if err := api.Update(t.Context(), damaged); err != nil {
-		t.Fatal(err)
+	if second := key(); !strings.Contains(server("cred-a"), "/credentials/"+second+"/.well-known/") {
+		t.Errorf("the configuration does not name the new key %s:\n%s", second, server("cred-a"))
 	}
-	refused(t, "a damaged key", "is damaged, delete it to get a new key", h.reconcile("cred-a"))
-	h.forgetKey()
 
+	unchanged := func(when string) {
+		t.Helper()
+		if after := h.workloads("cred-a"); !reflect.DeepEqual(before, after) {
+			t.Errorf("%s restarts a workload: %v, then %v", when, before, after)
+		}
+	}
+	unchanged("a new key")
+	trusted, keys := server("cred-a"), published("cred-a")
+	for what, data := range map[string]map[string][]byte{"a damaged key": {controlplane.CredentialKeyFile: []byte("x")}, "a Secret without data": nil} {
+		damaged := h.secret(operatorNamespace, names.CredentialKeySecret)
+		damaged.Data = data
+		if err := api.Update(t.Context(), damaged); err != nil {
+			t.Fatal(err)
+		}
+		certificate := func() string {
+			return string(h.secret(names.SystemNamespace("cred-a"), names.ComponentSyncer).Data["tls.crt"])
+		}
+		old := certificate()
+		h.now = h.now.Add(70 * 24 * time.Hour)
+		h.mustReconcile("cred-a")
+		if server("cred-a") != trusted || published("cred-a") != keys {
+			t.Errorf("%s changes the trust of a cluster:\n%s", what, server("cred-a"))
+		}
+		if certificate() == old {
+			t.Errorf("%s stops the renewal of certificates", what)
+		}
+		h.events.Events = make(chan string, 100)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_ = h.keepCredentialKey(ctx)
+		cancel()
+		if len(h.events.Events) != 1 || !strings.Contains(<-h.events.Events, "CredentialKeyDamaged") {
+			t.Errorf("%s is not reported", what)
+		}
+		if changed := h.secret(operatorNamespace, names.CredentialKeySecret); changed.ResourceVersion != damaged.ResourceVersion {
+			t.Errorf("%s: the operator changed the Secret", what)
+		}
+	}
+	h.create(cluster("cred-new"))
+	h.ready("cred-new")
+	if strings.Contains(server("cred-new"), "jwt") || published("cred-new") != "" {
+		t.Errorf("a new cluster trusts a damaged key:\n%s", server("cred-new"))
+	}
+	h.forgetKey()
+	h.mustReconcile("cred-new")
+	if !strings.Contains(server("cred-new"), key()) {
+		t.Errorf("a new cluster does not get the new key:\n%s", server("cred-new"))
+	}
+
+	h.mustReconcile("cred-a")
+	h.forgetKey()
+	before = h.workloads("cred-a")
 	h.Settings.ConsoleURL = ""
 	h.mustReconcile("cred-a")
 	missing("after the console is gone")
-	if after := h.workloads("cred-a"); !reflect.DeepEqual(before, after) {
-		t.Errorf("the console and its key restart a workload: %v, then %v", before, after)
-	}
+	unchanged("the end of the console")
 }
 
 func TestCredentialKeyIsMadeBeforeTheFirstCluster(t *testing.T) {

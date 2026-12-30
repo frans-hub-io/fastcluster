@@ -102,6 +102,10 @@ appear in either part, so the input is unambiguous. `slug` is `<name>` cut to 46
 63-character DNS label. The hash is always present. Adding it only for long names would let `a-b` in `c` collide
 with `a` in `b-c`.
 
+A Service without a selector is `unselected-<slug>-<hash>`. The prefix says in the object itself that its endpoints are
+copied from the virtual cluster and not computed by the host, and the host policies read it there. No other Service gets a
+name that begins with it. A Service keeps the name that it got when it was created.
+
 Every host object carries:
 
 | Key | Kind | Value |
@@ -297,7 +301,9 @@ critical path for every request).
 |---|---|
 | Selector | Translated labels plus the virtual namespace label; the host computes endpoints |
 | Headless | Not created on the host; DNS only |
-| No selector | The host Service gets a selector that matches no Pod, so that the host removes the endpoints of an earlier selector. Once the host has that selector, virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
+| No selector | The host Service has the prefix from section 4 and a selector that matches no Pod. Virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
+| A selector that is added later | The host computes the endpoints from then on, and the copies are removed. The name keeps its prefix, so the Service cannot be a backend of a route; that needs a new Service |
+| A selector that is removed later | The host Service matches no Pod any more. The name has no prefix, so no EndpointSlice is copied. An Event `ServiceSelectorRemoved` tells the developer to create the Service again |
 | `NodePort`, `LoadBalancer` | Host Service stays `ClusterIP`; an Event explains it. Host quota sets both counts to 0 |
 | `externalIPs`, `externalName` on the host | Never copied |
 | `default/kubernetes` | Its virtual ClusterIP is the first address of the CIDR, which on the host is the host API. DNS returns the virtual API Service IP instead, and NetworkPolicy closes the host address |
@@ -441,7 +447,7 @@ key in its own namespace (section 19). A `ValidatingAdmissionPolicy` limits its 
 key is the only Secret it can create, and to namespaces with a cluster UID label. The right on the key exists only when
 the chart installs a console.
 
-**Host admission policies.** Two more policies hold for every user in workload namespaces, and a third for the syncers: Pods need the `workload`
+**Host admission policies.** Two more policies hold for every user in workload namespaces, and others for the syncers: Pods need the `workload`
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
 volume type outside the list; Secrets cannot have the type `kubernetes.io/service-account-token`; Services have the type
 `ClusterIP` and no external addresses; PVCs ask for a new and empty volume. They repeat the most
@@ -449,8 +455,25 @@ important rules of the translator independently of it. A third policy does the s
 namespace the only Gateway API object is an `HTTPRoute` with host names of its own cluster, the shared Gateway as its
 only parent and Services of its own namespace as backends (section 20).
 
-The policy for PVCs also keeps a syncer from choosing the volume later. The policy for syncers lets them write only
-translated NetworkPolicies, with the peers from the table in section 10.
+The policy for PVCs also keeps a syncer from choosing the volume later. The policy for NetworkPolicies lets syncers write only
+translated ones that carry the labels of their cluster, with the peers from the table above.
+
+The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
+
+- An EndpointSlice carries the label of the syncer as its manager and names a Service with the prefix `unselected-`, before
+  and after the change. So the syncer cannot touch the slices that the host computes, and a Service of the host with
+  endpoints from a syncer can be told from its name alone.
+- No object carries the component label, which marks the objects of the operator.
+- NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, no finalizers, no owners and
+  at most 16 field managers.
+
+**Sizes.** The operator serves all clusters from one process, so it never holds more than a few objects that a syncer wrote.
+Its cache has only the metadata of NetworkPolicies, reduced to the labels and the mark of a translated one, and of Services
+and claims only its own. It reads whole NetworkPolicies one at a time, only when the resource version or the allowance has
+changed, and routes ten at a time. The spec of a translated NetworkPolicy or route has at most 64 KiB as JSON. A larger
+route is refused; a larger policy becomes one without rules that closes all Pods of its virtual namespace, because its
+own selector may be what is large. Both are reported by an Event and a warning. The host policies bound the same objects
+by the number and the length of their parts, without the translator.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -565,6 +588,8 @@ Found during design, and visible to developers:
 | Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
+| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix | P7 |
+| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB | P7 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
 
 ## 16. Open questions
@@ -639,6 +664,7 @@ display and for the annotation on a retained namespace.
 | `team` | The caller's choice among the teams in which the caller may create clusters. For a robot, its team |
 | `budget`, `storageClasses`, `nodeSelector`, `isolation`, `egress`, `routing`, `lifetime`, `deletionPolicy`, `kubernetesVersion` | The profile, which the administrator writes. A caller chooses a profile, never a value |
 | Annotation `fastcluster.franshub.io/last-activity` | The console alone (section 22) |
+| Annotation `fastcluster.franshub.io/release-update-place` | An administrator of the host (section 23). The console never writes it |
 
 **Rules of the console.** "Member" is somebody with the named permission in the team of the cluster.
 
@@ -695,7 +721,7 @@ the console who it is, and the console gives out a credential for one virtual cl
 | Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it at its start, before the first cluster, and never changes it; the console mounts it read-only and has no API right on Secrets | One file, `key.pem`: an ECDSA P-256 key as PKCS #8. The key id is its thumbprint after RFC 7638, so both sides derive it and no second file can disagree |
 | Credential | Made by the console for one principal and one cluster | A signed token (JWT, ES256) |
 | Trust | `authentication.yaml` of every virtual API server, written by the operator | One token issuer: the audience of this cluster, where the key is, and the rules below |
-| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
+| Key address | The syncer, port 9444, `/credentials/<key id>/.well-known/openid-configuration` and `/credentials/<key id>/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
 | `fastcluster` | A program on the machine of the developer, the pipeline or the agent | Signs in, writes the kubeconfig and is the `exec` plugin that kubectl calls |
 
 kube-apiserver accepts the key of a token issuer only from an HTTPS address; a file is not possible. The syncer serves
@@ -703,18 +729,26 @@ it because the API server already connects to the syncer, so there is no new pat
 server never connects to the console. The port asks for no client certificate and answers `GET` with two fixed
 documents. The serving certificate is the one the syncer already has.
 
+The key id in the path ends the trust in a replaced key. kube-apiserver reads the keys of an issuer again only after a
+signature that it cannot check, so with a fixed address a cluster that nobody visits would keep the old key. A new key
+changes the address in `authentication.yaml`, so the API server builds a new authenticator, which knows only the new
+key. The syncer answers 404 for every other key id. The console sees nothing of this: `iss` has no key id, and the
+console only signs with the key in the Secret and puts the key id into the header `kid`, as RFC 7638 defines it.
+
 | Claim | Value |
 |---|---|
 | `iss` | `<origin of the console>/credentials`. The operator gets the public URL with the flag `--console-url` and writes it as browsers write an origin: lower case, no slash at the end, no port 443. The console must send the same text |
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
-| `sub` | `user:<name>` or `robot:<team>/<name>`. A user name has neither colon nor slash, so the two cannot collide |
+| `sub` | `user:<name>` or `robot:<team>/<name>`, with the characters that `spec.owner` allows: letters, digits and `. _ % + @ -` for a user, a letter or digit first; DNS labels for a team and a robot. So the two cannot collide, and no name looks like another |
 | `groups` | `["admins"]`, a list with this one entry |
 | `iat`, `nbf`, `exp` | Integers. The console sets a lifetime of 10 minutes, which is not a setting. `nbf` is required, and `exp` is at most one hour after it |
 | `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, with the prefix `JTI=`, so the audit events of the virtual cluster name the credential |
 
 Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcluster:admins`. The mapping uses
-`claim` and `prefix`. Four rules hold whatever was signed:
+`claim` and `prefix`. Five rules hold whatever was signed:
 
+- `0 <= nbf <= exp`, and `exp` is not after the year 9999. kube-apiserver computes with these numbers in other types
+  than its rules do; within these bounds both get the same result.
 - `claims.exp - claims.nbf <= 3600`: no token works longer than one hour. The rule counts from `nbf`, because kube-apiserver
   compares `nbf` with its clock and does not compare `iat`.
 - `exp` and `nbf` are written in lower case only, so that every part of kube-apiserver reads the same times.
@@ -803,6 +837,9 @@ sees no credential. The administrator lets the listener accept routes only from 
 for administrators who publish the API another way; then the operator creates no route and removes the one it made, as
 it does when the flags are gone.
 
+The API domain serves nothing but the virtual API servers. The operator does not start, and the chart does not render, when
+the API domain and the application domain (section 20) are equal or one is inside the other.
+
 ### What revocation means
 
 1. Revoking a token or a session, removing a robot, a change of owner, or "end access" of a person stops the console from
@@ -814,8 +851,9 @@ it does when the flags are gone.
    it themselves, as in any Kubernetes cluster, and FastCluster does not manage those. The documents for administrators
    say this where they describe how a person leaves. A cluster whose people are gone records no activity and ends by its
    idle time unless somebody takes it over (section 22).
-4. Deleting the signing key Secret makes the operator create a new key. Every credential of the installation ends
-   within one lifetime, and new ones are accepted as soon as the new key has reached the syncers.
+4. Deleting the signing key Secret makes the operator create a new key. Each virtual API server drops the old key when
+   the new one has reached it and its syncer, whether anybody signs in there or not. Every credential that was signed
+   with the old key ends then, and by its lifetime at the latest.
 
 ### Failure and restart
 
@@ -824,9 +862,9 @@ it does when the flags are gone.
 | Console down | No new credentials. Issued ones work until they end; then `fastcluster` reports that the console cannot be reached. Pods, their ServiceAccount tokens, addresses of applications and the syncer are not affected. Administrators of the host use the Secret `kubeconfig` |
 | Syncer down while its API server starts | Console credentials are refused until the syncer answers; the API server asks every 10 seconds. An API server that is running keeps the key in memory |
 | Operator down | Nothing changes for clusters that exist |
-| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. A virtual API server keeps the old key until it sees a token with the new one or restarts, and remembers an accepted token for 10 seconds. Old credentials end by their lifetime at the latest |
+| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. There a virtual API server changes to the new one without a restart. It keeps the old one while its syncer does not answer with the new one, and remembers an accepted token for 10 seconds |
 | No console installed | No signing key, no token issuer in the configuration; the key address answers 404. The Secret `kubeconfig` is the only way in. A key from an earlier console stays until somebody deletes it |
-| The Secret with the key is damaged | The operator reports it and changes nothing. Deleting the Secret makes a new key |
+| The Secret with the key is damaged or empty | The operator reports it in its log and with the Event `CredentialKeyDamaged`. Clusters keep the key that they have, and everything else goes on, the renewal of certificates included; a new cluster accepts no credentials of the console yet. Deleting the Secret makes a new key |
 
 | What somebody can try | What stops it |
 |---|---|
@@ -869,6 +907,11 @@ Requirements on the host:
    not have; it is not supported in version 1.
 4. The domain is used for nothing else and is not a subdomain of a domain whose cookies matter. A browser sends the
    cookies of a parent domain to every application below it.
+5. Applications below one domain can share cookies: an application of one cluster can set a cookie for the whole domain, and
+   the browser sends it to the applications of the other clusters. An application should name its cookies with the prefix
+   `__Host-`, which binds them to its own host name. When clusters must not share them at all, enter the domain into the
+   Public Suffix List or give the groups their own installation.
+6. It is separate from the API domain (section 19).
 
 ### Host names
 
@@ -889,7 +932,10 @@ The operator installs the `HTTPRoute` CRD of Gateway API 1.7.0 into the virtual 
 updates one that is there. If that fails, or if the one that is there does not serve `v1`, `RoutingReady` is false and the
 rest of the cluster works: the syncer watches routes from the moment that their kind is served. A static policy
 `route-crd.static.k8s.io`, only in clusters with `routing.gateway: Shared`, refuses to delete that CRD or to stop serving
-`v1`; a developer can still replace it with a newer one. The virtual cluster has no
+`v1`; a developer can still replace it with a newer one. In these clusters another API server cannot take over the group
+`gateway.networking.k8s.io` either (section 10). If the syncer still cannot list or watch the routes, for example because
+the CRD asks a conversion webhook that does not answer, it goes on with everything else, tries again and says so in its
+record. The virtual cluster has no
 Gateway object. A route is ours when a parent is `{name: shared, namespace: fastcluster}`; routes for other parents
 are left to whatever controller the developer runs.
 
@@ -906,18 +952,16 @@ for a field without a rule.
 | `rules[].timeouts` | Copied |
 | Everything else | Refused |
 
-A backend must be a Service that the syncer has created on the host and that has a selector. The host then computes
-the endpoints from Pods of this namespace only. A headless or `ExternalName` Service has no host object and cannot be
-a backend. A Service without selector is refused as a backend, although its EndpointSlices are filtered (section 7): a
-slice that goes stale while the syncer is down could name the address of a Pod that belongs to another cluster by
-then, and the Gateway is allowed to reach every cluster. The syncer does not pass the removal of a selector to the
-host while a host route names that Service; it reports `ServiceInUseByRoute`. For the same reason it copies no
-EndpointSlice for a Service that a host route names, also when the Service was deleted and created again without a
-selector. One lock covers each of these checks together with its write.
+A backend must be a Service that was created with a selector and still has one. The host then computes the endpoints from
+Pods of this namespace only. A headless or `ExternalName` Service has no host object and cannot be a backend. A Service
+without selector is refused as a backend, although its EndpointSlices are filtered (section 7): a slice can be older than
+the Pods, and the Gateway is allowed to reach every cluster. The names from section 4 keep the two kinds apart. The
+translator writes only names without the prefix `unselected-`, the host refuses a route with one that has it, and it
+refuses a slice of the syncer for a Service without it. So a Service that a route names never has endpoints from the
+virtual cluster, in whatever order the objects change.
 
-The host route is written once every backend exists; until then the virtual route shows `ResolvedRefs=False` with the
-reason `BackendNotFound`. If a backend goes away later, the host route keeps naming it and the Gateway answers with an
-error for that share of requests, as Gateway API defines.
+The host route is written also while a backend does not exist. The virtual route then shows `ResolvedRefs=False` with the
+reason `BackendNotFound`, and the Gateway answers with an error for that share of requests, as Gateway API defines.
 
 Labels and annotations of the virtual route are not copied, so nothing a developer writes can steer a controller on
 the host that reads annotations.
@@ -926,7 +970,7 @@ the host that reads annotations.
 
 | Object | Made by | Note |
 |---|---|---|
-| `HTTPRoute` in `vc-<name>` | Syncer | Name from section 4, with cluster UID and virtual UID. Rights: the row in section 11. The operator may list them, for the status, and delete them all when the feature is turned off or the namespace is retained |
+| `HTTPRoute` in `vc-<name>` | Syncer | Name from section 4, with cluster UID and virtual UID. Rights: the row in section 11. The operator may list and delete them, for the status and for the cases below |
 | NetworkPolicy `workload-gateway` in `vc-<name>` | Operator | From the Pods of the Gateway to all Pods of the cluster. The operator may delete the policy of this name, and no other one |
 | Annotations `route-domain` and `route-parent` on the namespace `vc-<name>` | Operator | The values that the host policy compares with |
 | Quota `count/httproutes.gateway.networking.k8s.io: 50` | Operator | |
@@ -938,8 +982,10 @@ finalizer on virtual routes.
 The host policy `fastcluster-workload-routes` holds for every user in workload namespaces, the syncer included: the
 only Gateway API kind is `HTTPRoute`; every host name follows the rule above for the cluster and domain written on
 the namespace; the only parent is the one written on the namespace; a backend is a Service and never one of another
-namespace; filter types are from the list. Without the annotations every route is refused. An update that leaves the spec as
-it is passes, so that an old route can lose its finalizers. It was tried against kube-apiserver 1.37.0 with 24 cases. A syncer that is wrong
+namespace or one with the prefix `unselected-`; filter types are from the list; no match is a regular expression; a rule has
+no other fields than those of the table above; the route carries the labels of its cluster, and no other labels and
+annotations than ours. Without the annotations every route is refused. An update that leaves the spec, the labels and the
+annotations as they are passes, so that an old route can lose its finalizers. A syncer that is wrong
 or taken over can therefore not claim a foreign name, attach to another Gateway or listener, or create a
 `ReferenceGrant`.
 
@@ -958,7 +1004,7 @@ reconcile, so a new name can take two minutes to appear there.
 
 `RoutingReady` is true while applications can get addresses. The reasons for false are `NoGateway` (the operator has no
 Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `v1`), `KindNotInstalled` and
-`KindNotServed` (the CRD in the virtual cluster). With `routing.gateway: None` there is no such condition.
+`KindNotServed` (the CRD in the virtual cluster), and `KindNotReadable` (the syncer cannot list or watch the routes). With `routing.gateway: None` there is no such condition.
 
 ### What an administrator of a virtual cluster can try
 
@@ -983,7 +1029,8 @@ Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `
 | Syncer down or paused | Host routes stay; applications stay reachable. Changes wait |
 | The virtual database is not the known one | No route is created or removed (section 13) |
 | The Gateway refuses a route | The reason is copied to the virtual route |
-| `routing.gateway` set back to `None` | The operator removes the routes, the policy and the annotations |
+| `routing.gateway` set back to `None` | The operator removes every route of the namespace, the policy and the annotations |
+| Another domain or Gateway | The operator removes every route that does not have the labels of the cluster, the new parent and host names below the new domain. It does so whenever it looks at the cluster and needs no syncer. New routes come from the syncer once it runs with the new settings |
 | Gateway API missing on the host | `RoutingReady=False`; the syncer is started without the feature, the rest of the cluster works |
 
 Deviations from Gateway API, on purpose: a route without host names is refused; a backend in another namespace is
@@ -1015,20 +1062,25 @@ egress:
 
 | Field | Validation |
 |---|---|
-| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, link-local, unique local). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
+| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, unique local, and the ranges that are never opened). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
 | `allow` | At most 32 entries |
-| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: loopback, link-local, multicast and unspecified (`0.0.0.0/8`, `::/128`), in both address families |
+| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: unspecified (`0.0.0.0/8`, `::/128`), loopback, link-local, multicast and reserved (`240.0.0.0/4`), in both address families |
 | `allow[].ports` | At most 8; `protocol` is `TCP` or `UDP` and has no default; `port` 1 to 65535; `endPort` not below `port`. Empty means every port |
 
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
-the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
+the flag `--host-cidrs`. They and the ranges that are never opened are cut out of every rule, the internet rule included,
+as `except` entries. An entry
 that lies inside a host range is not applied and sets `EgressApplied=False` with the entry in the message; the other
 entries apply. Without the flag no entry of `allow` is applied, because nothing could keep it away from nodes and Pods.
 The operator reads the `ServiceCIDR` named `kubernetes`; an administrator who adds others lists them in the flag too. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
 design does not rely on it.
 
+`--host-cidrs` is also the place for every other address that belongs to the platform and not to the internet. Some clouds
+serve DNS, health checks or metadata from an address in public space. The operator cannot know them, so the administrator
+adds them to the flag, like the public addresses of the nodes and of the host API.
+
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
-NetworkPolicy closes. For the others, the syncer gets the same allowance as the flag `--egress` and cuts every
+NetworkPolicy closes. For the others, the syncer reads the allowance from that same policy and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports
 that both allow. A port with a name matches nothing in an entry with ports. A peer that leaves nothing allows nothing and
 is reported. A virtual policy can so only narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
@@ -1036,11 +1088,24 @@ name needs its resolver there and its address range here.
 
 The host admission policy for NetworkPolicies of syncers compares each address block with the same allowance. The operator
 writes it as the annotation `fastcluster.franshub.io/egress` on the workload namespace, which neither a syncer nor a
-developer can change. Without the annotation no address block is accepted. A virtual policy that becomes too large to check
-is refused and reported, and its Pods stay closed.
+developer can change. Without the annotation no address block is accepted. A virtual policy whose translation the host
+does not take is reported. If an earlier version of it is on the
+host, the syncer removes its rules, so its Pods stay closed.
 
-A change of `spec.egress` applies to running Pods: the operator rewrites its policy, and the syncer restarts with the
-new flag and translates every virtual policy again.
+A change of `spec.egress` or of a host range applies to running Pods and restarts nothing. The operator goes in this order:
+
+1. The annotation on the workload namespace. From then on the host refuses a wider policy of the syncer, also one that is
+   there already and is written again without a change.
+2. The policy `workload-egress`. The syncer watches it and translates every virtual policy again.
+3. The policies that the syncer has written before: every one that has the annotation `virtual-uid`, whatever its value, and
+   the host refuses an empty value. The operator cuts each address block that is outside the allowance down
+   to it. When the result is too large, it removes all egress rules and leaves the policy, which still closes its Pods. This
+   needs neither the syncer nor the virtual API, so an allowance that is taken away ends also for a cluster whose syncer is
+   paused, broken or old. The operator looks at these policies whenever it looks at the cluster.
+
+`EgressApplied` is `True` only after all three, when every entry is in force and no policy exceeds the allowance. It is
+`False` with the reason `EntryNotApplied` for an entry inside a host range, and `ApplyFailed` when a write failed.
+`status.observedGeneration` stays behind too until the operator has applied the whole `spec` without an error.
 
 | What an administrator of a virtual cluster can try | What stops it |
 |---|---|
@@ -1056,8 +1121,9 @@ Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port,
 another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
 more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
-and port ranges as a table test, which is also the proof for node addresses, because Cilium never matches them with a
-range; random virtual policies under random allowances, where the host opens exactly what both allow.
+and port ranges as a table test; nodes stay closed inside an allowed range, with Cilium set to match nodes with address
+blocks; after a change of the allowance nodes, the host API and Pods of others are still closed; an allowance that is taken
+away also closes in a translated policy while no syncer runs; random virtual policies under random allowances, where the host opens exactly what both allow.
 
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.
@@ -1092,8 +1158,9 @@ leaves, and `maxAge` bounds it.
 ### Rules of the operator
 
 - `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
-  an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
-  value in the future counts as now, in steps of five minutes. `lastActivity` goes back only when the API server confirms
+  an annotation that is lost or overwritten takes no time away. A value that does not parse, or that is more than three
+  minutes in the future, is ignored with the Event `InvalidActivity`. One that is less far in the future counts as now, in
+  steps of five minutes. `lastActivity` goes back only when the API server confirms
   that it is in the future.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
   `MaxAge` or `Idle`. `Expiring` is true in the last 7 days before `MaxAge`, and for `Idle` from the start of the notice
@@ -1120,7 +1187,8 @@ leaves, and `maxAge` bounds it.
   holder returns, so it must not use this Lease. The chart creates the Lease, and every replica of the console renews it
   while it reaches the Kubernetes API and its database. Its only right on Leases is to read and update this one.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
-  the operator compares its clock with the one of the API server, which sets the creation time of an object in a dry run.
+  the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
+  creation time of an object in a dry run.
   When they differ by more than three minutes, or there is no answer, it does none of these. The condition `Expiring` and
   an Event say that a deletion or a notice period is held back, and why.
 - A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
@@ -1176,7 +1244,7 @@ revision of a cluster is a hash over the Pod templates of its four workloads.
 |---|---|
 | absent | A new control plane has not been ready yet |
 | `True`, `Current` | The workloads have the revision that the operator wants, and all of them have been ready with it |
-| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place |
+| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place. The message says when updates are stopped |
 | `False`, `Updating` | The new templates are written and not all ready yet |
 | `False`, `Stalled` | Not ready ten minutes after the update |
 
@@ -1185,16 +1253,27 @@ The transition time of this condition changes with the reason too, because the t
 1. A new cluster needs no place, and neither does one that has never been ready or has lost its API server workload. Any
    other lost workload is created again at once, also while the cluster waits.
 2. A change that comes from the cluster itself is written at once and takes a place: a change of its `spec` that reaches
-   the workloads, or a new address of one of its Services.
+   the workloads, or a new address of one of its Services. While updates are stopped (rule 5), it waits too if a revision of
+   the operator may be pending for the cluster, because it would bring that revision with it. The message of the condition
+   says so.
 3. Every other change waits until fewer clusters than the limit are `Updating` or `Stalled`, counted together. A bad
    image therefore stops after as many clusters as the limit, and the rest keep running the old one.
-4. `Updating` ends when every replica of the four workloads is ready on the new revision, or after ten minutes as
-   `Stalled`. A stalled cluster keeps its place and becomes current when it is ready. Because it holds a place, the next
+4. `Updating` ends when every replica of the four workloads is available on the new revision, that is, ready for 30 seconds
+   (`minReadySeconds`), or after ten minutes as `Stalled`. An image that starts and then crashes so stalls too. A stalled
+   cluster keeps its place and becomes current when it is available. Because it holds a place, the next
    revision is written to it at once; otherwise a corrected image could never reach the clusters that need it. A cluster
-   that was not ready before its update says so in the message, and gives its place back when it stalls, so clusters that
-   are broken for another reason cannot stop the update of the others.
-5. Clusters go in the order of their names, as far as they have asked. There are no maintenance windows.
-6. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
+   that was not ready, or was stalled, before its update says so in the message, and gives its place back when it stalls
+   again. So clusters that are broken for another reason cannot keep a correction from the others, and every bad revision
+   still stops after as many healthy clusters as the limit.
+5. When stalled clusters hold every place, updates are stopped until one of them recovers, a new revision comes or an
+   administrator acts. The metric `fastcluster_updates_stopped` is 1 then, and the operator records the Event
+   `UpdatesStopped` with the number of stalled clusters on its ServiceAccount, again every 30 minutes, whether or not another
+   cluster waits. The metrics
+   `fastcluster_updates_running`, `_stalled` and `_waiting` count the clusters.
+6. Clusters go in the order of their names, as far as they have asked. The first ones in the queue ask every 15 seconds, the
+   others every minute, and while updates are stopped all of them every two minutes, as often as the operator looks at any
+   cluster. There are no maintenance windows.
+7. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
    written before the templates, so a restart of the operator loses nothing. A cluster that is being deleted does not
    count.
 
@@ -1205,13 +1284,35 @@ Only the four workloads wait. NetworkPolicies, quota, Secrets and the authentica
 API server reads that file without a restart. Certificates are renewed at two thirds of 90 days, so waiting for a
 place cannot let one expire.
 
-Kubernetes sets one limit that this does not remove: a control plane with one API server on a volume that one node
-mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
+**A cluster that does not get ready again holds its place, whatever the reason.** The operator cannot tell a bad image from a
+control plane that its own cluster has overloaded or from a full volume. A few such clusters can so stop the updates of all
+others, including those that correct a fault of the platform. Administrators therefore need an alert on the metric
+`fastcluster_updates_stopped`, for example when it is 1 for 15 minutes, and should look at `fastcluster_updates_stalled` before
+they start an update. Only an administrator releases a place, as described in step 3.
+
+**When updates are stopped.** For administrators of the host:
+
+1. `kubectl get virtualclusters -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type == "ControlPlaneCurrent" and .reason != "Current") | [$c.metadata.name, .reason, .message] | @tsv'`
+   lists the clusters that are not current.
+2. Look at the Pods and Events in `vc-<name>-system` of the stalled ones. If the image or a flag is the reason, correct it in
+   the values of the chart. The stalled clusters get the correction first and the others follow, also when some of the
+   stalled ones do not recover.
+3. If a cluster is stalled for a reason of its own, release its place:
+   `kubectl annotate virtualcluster <name> fastcluster.franshub.io/release-update-place=true`. The next cluster goes on within
+   a few minutes. The annotation works only while the cluster is stalled, and it stays until it is removed. Remove it when the
+   cluster is current again, because otherwise the cluster does not count when a later revision breaks it.
+4. Do not raise `--max-concurrent-updates` to get past stalled clusters before the reason is known. It lets the same revision
+   reach more clusters.
+
+**Availability during an update.** Kubernetes sets one limit that this does not remove: a control plane with one API
+server on a volume that one node mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
 that is not in version 1.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep
-the old template; a corrected image then reaches the stalled clusters first; a change of `spec` is not delayed; the limit
+the old template; a corrected image then reaches the stalled clusters first, and the others also when the stalled ones
+never recover; a second bad image stops at the limit too; an image that gets ready and then crashes stops there; a change of
+`spec` is not delayed, but waits while updates are stopped; a place that an administrator releases is used; the limit
 holds across a restart of the operator; a new cluster is created during an update; a deleted cluster gives its place back.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.

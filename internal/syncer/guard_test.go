@@ -212,6 +212,10 @@ func TestHeldObjectsAreReportedWithoutRefusedFields(t *testing.T) {
 		}
 		return state.Data
 	}
+	allowance := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: g.Cluster.workload(), Name: names.EgressPolicy}}
+	if err := s.host.Create(t.Context(), allowance); err != nil {
+		t.Fatal(err)
+	}
 	bad := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "bad"}, Spec: podSpec(hostNetwork)}
 	if err := s.virtual.Create(t.Context(), bad); err != nil {
 		t.Fatal(err)

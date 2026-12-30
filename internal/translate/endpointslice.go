@@ -15,7 +15,7 @@ const SliceManager = "syncer.fastcluster.franshub.io"
 // stays only when podOf finds a host Pod of this cluster for it.
 func EndpointSlice(virtual *discoveryv1.EndpointSlice, service string, podOf func(address string) *corev1.Pod, opts Options) (*discoveryv1.EndpointSlice, []string) {
 	host := &discoveryv1.EndpointSlice{ObjectMeta: opts.objectMeta(virtual), AddressType: virtual.AddressType}
-	host.Labels[discoveryv1.LabelServiceName] = HostName(virtual.Namespace, service)
+	host.Labels[discoveryv1.LabelServiceName] = ServiceName(virtual.Namespace, service, false)
 	host.Labels[discoveryv1.LabelManagedBy] = SliceManager
 	for _, p := range virtual.Ports {
 		host.Ports = append(host.Ports, discoveryv1.EndpointPort{Name: p.Name, Protocol: p.Protocol, Port: p.Port, AppProtocol: p.AppProtocol})

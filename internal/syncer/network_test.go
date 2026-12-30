@@ -16,7 +16,9 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -110,7 +112,7 @@ func TestHostPolicyForSyncer(t *testing.T) {
 	anyPort := to(system("apiserver"))
 	anyPort.Egress[0].Ports = nil
 	pods := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
-	private := []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
+	private := translate.Internet()[0].Except
 	for name, c := range map[string]struct {
 		spec   networkingv1.NetworkPolicySpec
 		reason string
@@ -137,16 +139,29 @@ func TestHostPolicyForSyncer(t *testing.T) {
 	} {
 		c.spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
 		err := syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Annotations: map[string]string{translate.AnnotationUID: "u"}}, Spec: c.spec,
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}, Spec: c.spec,
 		}, client.DryRunAll)
 		if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 
+	for name, labels := range map[string]map[string]string{
+		"no labels":       nil,
+		"another cluster": {names.LabelCluster: w.Name, names.LabelClusterUID: "other"},
+		"another name":    {names.LabelCluster: "other", names.LabelClusterUID: w.UID},
+	} {
+		err := syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: labels, Annotations: map[string]string{translate.AnnotationUID: "u"}},
+		}, client.DryRunAll)
+		if err == nil || !strings.Contains(err.Error(), "the labels of its cluster") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
 	open := base.DeepCopy()
 	open.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
-	open.Annotations = map[string]string{translate.AnnotationUID: "u"}
+	open.Labels, open.Annotations = w.labels(), map[string]string{translate.AnnotationUID: "u"}
 	for name, err := range map[string]error{
 		"change": syncer.Patch(t.Context(), open, client.MergeFrom(base)),
 		"delete": syncer.Delete(t.Context(), base),
@@ -168,22 +183,14 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 	allow := func(egress v1alpha1.Egress) []translate.Allowance {
 		t.Helper()
 		vc.Spec.Egress = egress
-		allowed, problems := controlplane.Egress(vc, settings, []string{"10.96.0.0/12"})
-		if len(problems) > 0 {
-			t.Fatal(problems)
-		}
-		live := &corev1.Namespace{}
-		w.must(w.host.Get(t.Context(), client.ObjectKey{Name: w.workload()}, live))
-		live.Annotations = controlplane.Namespaces(vc, settings, allowed)[1].Annotations
-		w.must(w.host.Update(t.Context(), live))
-		return allowed
+		return w.allow(vc, settings)
 	}
 	try := func(spec networkingv1.NetworkPolicySpec, annotations map[string]string) error {
 		spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
 		all := map[string]string{translate.AnnotationUID: "u"}
 		maps.Copy(all, annotations)
 		return syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Annotations: all}, Spec: spec,
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: all}, Spec: spec,
 		}, client.DryRunAll)
 	}
 	to := func(ports []networkingv1.NetworkPolicyPort, cidr string, except ...string) networkingv1.NetworkPolicySpec {
@@ -236,7 +243,7 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 		"a node over IPv6":           {to(nil, "2001:db8:1::5/128"), refused},
 		"a wider range":              {to(nil, "198.51.0.0/16"), refused},
 		"another range":              {to(nil, "203.0.113.0/24"), refused},
-		"the internet":               {to(nil, "0.0.0.0/0", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"), refused},
+		"the internet":               {to(nil, "0.0.0.0/0", translate.Internet()[0].Except...), refused},
 		"metadata":                   {to(nil, "169.254.169.254/32"), refused},
 	} {
 		err := try(c.spec, nil)
@@ -288,6 +295,327 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 	w.eventually("without an allowance everything is closed", func() bool { return closed(to(nil, "203.0.113.0/24")) })
 }
 
+// allow does what the operator does for spec.egress on the host, without cutting translated policies.
+func (w *world) allow(vc *v1alpha1.VirtualCluster, settings controlplane.Settings) []translate.Allowance {
+	w.Helper()
+	allowed, problems := controlplane.Egress(vc, settings, []string{"10.96.0.0/12"})
+	if len(problems) > 0 {
+		w.Fatal(problems)
+	}
+	namespace := &corev1.Namespace{}
+	w.must(w.host.Get(w.Context(), client.ObjectKey{Name: w.workload()}, namespace))
+	namespace.Annotations = controlplane.Namespaces(vc, settings, allowed)[1].Annotations
+	w.must(w.host.Update(w.Context(), namespace))
+	for _, p := range controlplane.NetworkPolicies(vc, settings, allowed) {
+		if p.Name == names.EgressPolicy {
+			live := &networkingv1.NetworkPolicy{}
+			w.must(w.host.Get(w.Context(), client.ObjectKeyFromObject(p), live))
+			live.Spec = p.Spec
+			w.must(w.host.Update(w.Context(), live))
+		}
+	}
+	return allowed
+}
+
+func (w *world) cluster(allow ...string) (*v1alpha1.VirtualCluster, controlplane.Settings) {
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
+	for _, cidr := range allow {
+		vc.Spec.Egress.Allow = append(vc.Spec.Egress.Allow, v1alpha1.EgressRange{CIDR: cidr})
+	}
+	return vc, controlplane.Settings{HostCIDRs: []string{"10.244.0.0/16"}}
+}
+
+// hostOpens reports whether the host policy of a virtual one has a rule for exactly this range.
+func (w *world) hostOpens(policy, cidr string) bool {
+	host := &networkingv1.NetworkPolicy{}
+	return w.onHost(policy, host) && slices.ContainsFunc(host.Spec.Egress, func(r networkingv1.NetworkPolicyEgressRule) bool {
+		return slices.ContainsFunc(r.To, func(p networkingv1.NetworkPolicyPeer) bool { return p.IPBlock != nil && p.IPBlock.CIDR == cidr })
+	})
+}
+
+func toPeers(count int, peer networkingv1.NetworkPolicyPeer) networkingv1.NetworkPolicySpec {
+	return networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, Egress: []networkingv1.NetworkPolicyEgressRule{
+		{To: slices.Repeat([]networkingv1.NetworkPolicyPeer{peer}, count)},
+	}}
+}
+
+var toEverything = networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}
+
+// TestPoliciesFollowTheAllowance changes spec.egress while the syncer runs.
+func TestPoliciesFollowTheAllowance(t *testing.T) {
+	const first, second = "10.20.0.0/16", "10.30.0.0/16"
+	w := newWorld(t)
+	w.allow(w.cluster(first))
+	w.start()
+	w.policy("wide", toPeers(1, toEverything))
+	w.eventually("the first range is open", func() bool { return w.hostOpens("wide", first) })
+	for _, step := range []struct{ open, closed string }{{second, first}, {first, second}} {
+		w.allow(w.cluster(step.open))
+		w.eventually(step.open+" is open", func() bool {
+			return w.hostOpens("wide", step.open) && !w.hostOpens("wide", step.closed) && w.hostOpens("wide", "0.0.0.0/0")
+		})
+	}
+	if w.hasEvent(reasonRejected, "") {
+		t.Error("a change of the allowance is reported as a refusal")
+	}
+}
+
+// TestHostStopsAnOldAllowance has a syncer that still translates with an allowance that was taken away.
+func TestHostStopsAnOldAllowance(t *testing.T) {
+	const private = "10.20.0.0/16"
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	c := w.Cluster
+	c.Egress = w.allow(w.cluster(private))
+	virtual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "old", UID: "u"}, Spec: toPeers(1, toEverything)}
+	wide, _ := translate.NetworkPolicy(virtual, nil, c.options())
+	w.eventually("the host takes it", func() bool { return syncer.Create(t.Context(), wide.DeepCopy()) == nil })
+	c.Egress = w.allow(w.cluster())
+	narrow, _ := translate.NetworkPolicy(virtual, nil, c.options())
+	live := &networkingv1.NetworkPolicy{}
+	w.must(w.host.Get(t.Context(), client.ObjectKeyFromObject(wide), live))
+	refused := func(change func(*networkingv1.NetworkPolicy)) bool {
+		updated := live.DeepCopy()
+		change(updated)
+		err := syncer.Patch(t.Context(), updated, client.MergeFrom(live), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "spec.egress of the cluster")
+	}
+	w.eventually("the host refuses it as it is", func() bool { return refused(func(*networkingv1.NetworkPolicy) {}) })
+	if !refused(func(p *networkingv1.NetworkPolicy) { p.Annotations["example.com/note"] = "x" }) {
+		t.Error("a change of something else keeps the old rules")
+	}
+	if refused(func(p *networkingv1.NetworkPolicy) { p.Spec = narrow.Spec }) || refused(func(p *networkingv1.NetworkPolicy) { p.Spec.Egress = nil }) {
+		t.Error("the host refuses a narrower policy")
+	}
+	live.Spec = narrow.Spec
+	w.must(w.host.Update(t.Context(), live))
+	if !refused(func(p *networkingv1.NetworkPolicy) { p.Spec = wide.Spec }) {
+		t.Error("the old syncer widens a policy again")
+	}
+}
+
+// TestPolicyThatCannotBeWrittenIsClosed changes a policy to one that the translator or the host does not take.
+func TestPolicyThatCannotBeWrittenIsClosed(t *testing.T) {
+	selected := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}}}
+	for name, c := range map[string]struct {
+		spec         networkingv1.NetworkPolicySpec
+		refuse       bool
+		reason, text string
+	}{
+		"many blocks":         {toPeers(1000, toEverything), false, reasonPolicy, "larger than 64 KiB"},
+		"many selectors":      {toPeers(7000, selected), false, reasonPolicy, "larger than 64 KiB"},
+		"refused by the host": {toPeers(3, selected), true, reasonRejected, "refused by a host policy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			if c.refuse {
+				w.refuse(func(_ string, obj client.Object, host bool) error {
+					if p, ok := obj.(*networkingv1.NetworkPolicy); ok && host && len(p.Spec.Egress) > 0 && len(p.Spec.Egress[0].To) == 3 {
+						return forbidden(obj)
+					}
+					return nil
+				})
+			}
+			change := func(p *networkingv1.NetworkPolicy, spec networkingv1.NetworkPolicySpec) {
+				t.Helper()
+				w.must(w.virtual.Get(t.Context(), client.ObjectKeyFromObject(p), p))
+				p.Spec = spec
+				w.must(w.virtual.Update(t.Context(), p))
+			}
+			p := w.policy("keep", toPeers(1, toEverything))
+			w.eventually("the policy is on the host", func() bool { return w.hostOpens("keep", "0.0.0.0/0") })
+			change(p, c.spec)
+			host := &networkingv1.NetworkPolicy{}
+			w.eventually("the policy is closed", func() bool { return w.onHost("keep", host) && len(host.Spec.Egress) == 0 })
+			if host.Spec.PodSelector.MatchLabels[names.LabelClusterUID] != w.UID || !slices.Equal(host.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}) {
+				t.Errorf("the closed policy is %+v", host.Spec)
+			}
+			w.eventually("the refusal is reported", func() bool { return w.hasEvent(c.reason, c.text) })
+			change(p, toPeers(2, toEverything))
+			w.eventually("the next version is open", func() bool { return w.hostOpens("keep", "0.0.0.0/0") })
+		})
+	}
+}
+
+// sliceStaysAway waits long enough for the syncer to copy a slice.
+func (w *world) sliceStaysAway(name string) {
+	w.Helper()
+	for range 30 {
+		if w.onHost(name, &discoveryv1.EndpointSlice{}) {
+			w.Fatalf("the slice %s is on the host", name)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestHostPolicyForSlices uses the rights of the syncer directly. A slice must never reach a Service that a route can name.
+func TestHostPolicyForSlices(t *testing.T) {
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	slice := func(service, manager string) *discoveryv1.EndpointSlice {
+		return &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), GenerateName: "s-", Labels: map[string]string{
+				discoveryv1.LabelServiceName: service, discoveryv1.LabelManagedBy: manager,
+			}},
+			AddressType: discoveryv1.AddressTypeIPv4, Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"203.0.113.10"}}},
+		}
+	}
+	const only, unselected = "only for Services that were created without a selector", translate.UnselectedPrefix + "x"
+	refused := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), only) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	w.eventually("the policy is active", func() bool {
+		return syncer.Create(t.Context(), slice("web", translate.SliceManager), client.DryRunAll) != nil
+	})
+	refused("a slice for a Service with a selector", syncer.Create(t.Context(), slice("web", translate.SliceManager)))
+	refused("a slice without a manager", syncer.Create(t.Context(), slice(unselected, "")))
+	bare := slice(unselected, translate.SliceManager)
+	bare.Labels = nil
+	refused("a slice without labels", syncer.Create(t.Context(), bare))
+
+	own := slice(unselected, translate.SliceManager)
+	w.must(syncer.Create(t.Context(), own))
+	moved := own.DeepCopy()
+	moved.Labels[discoveryv1.LabelServiceName] = "web"
+	refused("a slice that moves to another Service", syncer.Patch(t.Context(), moved, client.MergeFrom(own)))
+	changed := own.DeepCopy()
+	changed.Endpoints = nil
+	w.must(syncer.Patch(t.Context(), changed, client.MergeFrom(own)))
+	w.must(syncer.Delete(t.Context(), own))
+
+	for _, service := range []string{"web", unselected} {
+		made := slice(service, "endpointslice-controller.k8s.io")
+		w.must(w.host.Create(t.Context(), made))
+		changed := made.DeepCopy()
+		changed.Endpoints = nil
+		refused("a change of a slice of the host", syncer.Patch(t.Context(), changed, client.MergeFrom(made)))
+		taken := made.DeepCopy()
+		taken.Labels = slice(unselected, translate.SliceManager).Labels
+		refused("taking over a slice of the host", syncer.Patch(t.Context(), taken, client.MergeFrom(made)))
+		refused("deleting a slice of the host", syncer.Delete(t.Context(), made))
+		w.must(w.host.Delete(t.Context(), made))
+	}
+}
+
+// TestHostPolicyForSizes uses the rights of the syncer directly. The operator reads these objects of every cluster.
+func TestHostPolicyForSizes(t *testing.T) {
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	const size, metadata, others = "at most 64 KiB", "metadata of the object is too large", "finalizers, owners or too many"
+	values := func(text string, count int) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "a", Operator: metav1.LabelSelectorOpIn, Values: slices.Repeat([]string{text}, count)},
+		}}}
+	}
+	labels := map[string]string{}
+	for i := range 1000 {
+		labels[fmt.Sprintf("example.com/%060d", i)] = strings.Repeat("x", 63)
+	}
+	many := func(set map[string]string) map[string]string {
+		out := maps.Clone(set)
+		for i := range 8 {
+			out[fmt.Sprintf("example.com/%d", i)] = "x"
+		}
+		return out
+	}
+	w.eventually("both policies are active", func() bool {
+		probe := func(change func(*networkingv1.NetworkPolicy)) bool {
+			p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}}
+			change(p)
+			return syncer.Create(t.Context(), p, client.DryRunAll) != nil
+		}
+		return probe(func(p *networkingv1.NetworkPolicy) { p.Finalizers = []string{"example.com/x"} }) && probe(func(p *networkingv1.NetworkPolicy) { p.Annotations = nil })
+	})
+	port := networkingv1.NetworkPolicyPort{Port: new(intstr.FromInt32(80))}
+	for name, c := range map[string]struct {
+		change func(*networkingv1.NetworkPolicy)
+		reason string
+	}{
+		"small": {func(p *networkingv1.NetworkPolicy) { p.Spec = toPeers(300, values("x", 10)) }, ""},
+		"many peers": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec = toPeers(4000, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}})
+		}, size},
+		"many rules": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec.Ingress = slices.Repeat([]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{values("x", 1)}}}, 4000)
+		}, size},
+		"many ports": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec = toPeers(1, values("x", 1))
+			p.Spec.Egress[0].Ports = slices.Repeat([]networkingv1.NetworkPolicyPort{port}, 7000)
+		}, size},
+		"many exceptions": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec = toPeers(1, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "203.0.113.0/24", Except: slices.Repeat([]string{"203.0.113.128/25"}, 4000)}})
+		}, size},
+		"a large selector of a peer": {func(p *networkingv1.NetworkPolicy) { p.Spec = toPeers(1, values(strings.Repeat("x", 60), 1100)) }, size},
+		"labels of a peer": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec = toPeers(1, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: labels}})
+		}, size},
+		"a large selector of the policy": {func(p *networkingv1.NetworkPolicy) {
+			p.Spec.PodSelector = *values(strings.Repeat("x", 60), 1100).PodSelector
+		}, size},
+		"many labels":        {func(p *networkingv1.NetworkPolicy) { p.Labels = many(p.Labels) }, metadata},
+		"many annotations":   {func(p *networkingv1.NetworkPolicy) { p.Annotations = many(p.Annotations) }, metadata},
+		"a large annotation": {func(p *networkingv1.NetworkPolicy) { p.Annotations["example.com/x"] = strings.Repeat("x", 300) }, metadata},
+		"a finalizer":        {func(p *networkingv1.NetworkPolicy) { p.Finalizers = []string{"example.com/x"} }, others},
+		"an owner": {func(p *networkingv1.NetworkPolicy) {
+			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: "x", UID: "x"}}
+		}, others},
+		"an empty mark": {func(p *networkingv1.NetworkPolicy) { p.Annotations[translate.AnnotationUID] = "" }, "only translated NetworkPolicies"},
+	} {
+		p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}}
+		c.change(p)
+		err := syncer.Create(t.Context(), p, client.DryRunAll)
+		if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%s: %.300v", name, err)
+		}
+	}
+
+	host, problems := translate.NetworkPolicy(&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "largest", UID: "u"},
+		Spec: toPeers(1, values("a", 16100))}, nil, w.options())
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	if err := syncer.Create(t.Context(), host, client.DryRunAll); err != nil {
+		t.Errorf("the host refuses a policy that the translator takes: %.300v", err)
+	}
+
+	// Every field manager is an entry in the metadata.
+	p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "managers", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}}
+	w.must(syncer.Create(t.Context(), p))
+	var err error
+	for i := 0; i < 40 && err == nil; i++ {
+		patch := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"labels": map[string]any{names.LabelCluster: w.Name}}}}
+		patch.SetAPIVersion("networking.k8s.io/v1")
+		patch.SetKind("NetworkPolicy")
+		patch.SetNamespace(p.Namespace)
+		patch.SetName(p.Name)
+		err = syncer.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(patch), client.FieldOwner(fmt.Sprintf("m%d", i)))
+	}
+	if err == nil || !strings.Contains(err.Error(), others) {
+		t.Errorf("40 field managers: %v", err)
+	}
+
+	for _, obj := range []client.Object{
+		&corev1.Service{Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}},
+		&corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}},
+	} {
+		obj.SetNamespace(w.workload())
+		obj.SetName("x")
+		obj.SetLabels(w.labels())
+		if err := syncer.Create(t.Context(), obj.DeepCopyObject().(client.Object), client.DryRunAll); err != nil {
+			t.Errorf("%T: %v", obj, err)
+		}
+		obj.GetLabels()[names.LabelComponent] = names.ComponentAPIServer
+		if err := syncer.Create(t.Context(), obj, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "only the operator marks") {
+			t.Errorf("%T as a component: %v", obj, err)
+		}
+	}
+}
+
 func TestEndpointSlices(t *testing.T) {
 	w := newWorld(t)
 	w.serve()
@@ -303,7 +631,7 @@ func TestEndpointSlices(t *testing.T) {
 	w.must(w.virtual.Create(t.Context(), slice))
 	host := &discoveryv1.EndpointSlice{}
 	w.eventually("the slice is on the host", func() bool { return w.onHost("ext-1", host) && len(host.Endpoints) == 1 })
-	if host.Endpoints[0].Addresses[0] != "198.51.100.77" || host.Labels[discoveryv1.LabelServiceName] != translate.HostName(w.namespace, "ext") {
+	if host.Endpoints[0].Addresses[0] != "198.51.100.77" || host.Labels[discoveryv1.LabelServiceName] != translate.ServiceName(w.namespace, "ext", false) {
 		t.Errorf("host slice %+v", host)
 	}
 	w.eventually("the foreign address is reported", func() bool { return w.hasEvent(reasonEndpoint, "10.96.0.1") })
@@ -335,11 +663,12 @@ func TestEndpointSlices(t *testing.T) {
 	before := selected.DeepCopy()
 	selected.Spec.Selector = nil
 	w.must(w.virtual.Patch(t.Context(), selected, client.MergeFrom(before)))
-	w.eventually("the slice of the developer is on the host", func() bool { return w.onHost("selected-1", &discoveryv1.EndpointSlice{}) })
-	service := &corev1.Service{}
 	w.eventually("the host Service selects no Pod", func() bool {
-		return w.onHost("selected", service) && service.Spec.Selector[names.Prefix+"no-pods"] != "" && service.Spec.Selector[translate.LabelKey("app")] == ""
+		service := w.hostService("selected")
+		return service.Spec.Selector[names.Prefix+"no-pods"] != "" && service.Spec.Selector[translate.LabelKey("app")] == ""
 	})
+	w.eventually("the developer learns why it has no endpoints", func() bool { return w.hasEvent(reasonSelector, "created with a selector") })
+	w.sliceStaysAway("selected-1")
 }
 
 // copied puts the address of a running Pod into a host slice.
@@ -432,15 +761,17 @@ func TestSlicesFollowTheHostService(t *testing.T) {
 	w.serve()
 	w.pod("db", nil)
 	w.run("db")
-	w.must(w.virtual.Create(t.Context(), w.service("s", nil)))
+	w.must(w.virtual.Create(t.Context(), w.service("s", func(s *corev1.Service) { s.Spec.Selector = nil })))
 	w.confirmed("s")
-	w.must(w.virtual.Create(t.Context(), w.slice("s")))
 	selector := func(value map[string]string) {
 		s := w.virtualService("s")
 		before := s.DeepCopy()
 		s.Spec.Selector = value
 		w.must(w.virtual.Patch(t.Context(), s, client.MergeFrom(before)))
 	}
+	selector(map[string]string{"app": "web"})
+	w.eventually("the host Service selects Pods", func() bool { return !translate.TakesSlices(w.hostService("s")) })
+	w.must(w.virtual.Create(t.Context(), w.slice("s")))
 	hold := func(verb string, obj client.Object, host bool) error {
 		if _, ok := obj.(*corev1.Service); ok && host {
 			return forbidden(obj)
@@ -450,7 +781,7 @@ func TestSlicesFollowTheHostService(t *testing.T) {
 	w.refuse(hold)
 	selector(nil)
 	time.Sleep(time.Second)
-	if !translate.SelectsNoPod(w.hostService("s")) && w.onHost("s-1", &discoveryv1.EndpointSlice{}) {
+	if translate.TakesSlices(w.hostService("s")) || w.onHost("s-1", &discoveryv1.EndpointSlice{}) {
 		t.Error("the copy is next to the endpoints of the host")
 	}
 	w.refuse(func(string, client.Object, bool) error { return nil })

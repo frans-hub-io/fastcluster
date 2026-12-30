@@ -9,8 +9,10 @@ package syncer
 
 import (
 	"context"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -50,7 +52,7 @@ type Cluster struct {
 	DefaultStorageClass string
 	// NodeSelector limits the host nodes.
 	NodeSelector map[string]string
-	// Egress is what Pods may reach outside the cluster.
+	// Egress is what Pods may reach outside the cluster. withEgress fills it in.
 	Egress []translate.Allowance
 	// AppGateway and AppDomain give applications an address. Without them the syncer handles no routes.
 	AppGateway *controlplane.Listener
@@ -81,6 +83,16 @@ func (c Cluster) options() translate.Options {
 		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
 		APIServer: apiServer, DNS: dns, Egress: c.Egress, Addresses: addresses,
 	}
+}
+
+// withEgress adds the allowance, which the operator writes on the host. A change of it needs no restart.
+func (c Cluster) withEgress(ctx context.Context, host client.Reader) (Cluster, error) {
+	policy := &networkingv1.NetworkPolicy{}
+	if err := host.Get(ctx, client.ObjectKey{Namespace: c.workload(), Name: names.EgressPolicy}, policy); err != nil {
+		return c, fmt.Errorf("allowance for egress: %w", err)
+	}
+	c.Egress = translate.Allowances(policy)
+	return c, nil
 }
 
 // Side is one of the two clusters. Client may read from a cache; Live never does.

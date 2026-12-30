@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -19,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -122,6 +125,9 @@ func TestRouting(t *testing.T) {
 	h.route(vc, "two", true, append(slices.Clone(many[:1]), "b00--routes.apps.example.com", "b01--routes.apps.example.com", "b02--routes.apps.example.com", "b03--routes.apps.example.com",
 		"b04--routes.apps.example.com", "b05--routes.apps.example.com", "b06--routes.apps.example.com", "b07--routes.apps.example.com", "b08--routes.apps.example.com", "routes.apps.example.com")...)
 	h.route(vc, "refused", false, "c--routes.apps.example.com")
+	for i := range routesPerPage {
+		h.route(vc, fmt.Sprintf("more-%d", i), i == 0, "a00--routes.apps.example.com")
+	}
 	vc = h.mustReconcile("routes")
 	if s := vc.Status.Routing; s.Count != 21 || len(s.Hostnames) != 20 || s.Hostnames[0] != string(many[0]) || slices.Contains(s.Hostnames, "c--routes.apps.example.com") {
 		t.Errorf("status %+v", s)
@@ -150,6 +156,102 @@ func TestRouting(t *testing.T) {
 	h.controlPlaneUp("routes")
 	h.mustReconcile("routes")
 	h.settled("routes")
+}
+
+// withoutPolicies lets the test write a route that the host refuses today and that an earlier version could have left.
+func withoutPolicies(t *testing.T, policy string) {
+	t.Helper()
+	binding := &admissionv1.ValidatingAdmissionPolicyBinding{}
+	if err := api.Get(t.Context(), client.ObjectKey{Name: policy}, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Delete(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		binding.ResourceVersion, binding.UID = "", ""
+		if err := api.Create(context.Background(), binding); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// eventuallyCreate waits until the host does what its policies say.
+func eventuallyCreate(t *testing.T, obj client.Object) {
+	t.Helper()
+	if err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		return api.Create(ctx, obj) == nil, nil
+	}); err != nil {
+		t.Fatal("the host does not take the object")
+	}
+}
+
+// TestRoutesFollowTheSettings has no syncer. The operator alone takes routes away that do not fit any more.
+func TestRoutesFollowTheSettings(t *testing.T) {
+	h := newHarness(t)
+	h.routed("moved")
+	vc := h.ready("moved")
+	workload := names.WorkloadNamespace("moved")
+	left := func() (out []string) {
+		t.Helper()
+		list := &gatewayv1.HTTPRouteList{}
+		if err := api.List(t.Context(), list, client.InNamespace(workload)); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range list.Items {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	h.route(vc, "web", true, "web--moved.apps.example.com")
+	h.mustReconcile("moved")
+	if got := left(); !slices.Equal(got, []string{"web"}) {
+		t.Fatalf("routes %q", got)
+	}
+
+	move := func(listener, domain string) {
+		t.Helper()
+		gateway, err := controlplane.ParseGateway(listener, domain, "gateways/app=proxy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Settings.AppGateway = gateway
+		vc = h.mustReconcile("moved")
+		if got := left(); len(got) != 0 || vc.Status.Routing == nil || vc.Status.Routing.Count != 0 {
+			t.Errorf("%s %s: routes %q, status %+v", listener, domain, got, vc.Status.Routing)
+		}
+	}
+	move("gateways/shared/https", "new.example.net")
+	h.controlPlaneUp("moved")
+	h.mustReconcile("moved")
+	h.settled("moved")
+	h.route(vc, "web", true, "web--moved.new.example.net")
+	h.mustReconcile("moved")
+	if got := left(); len(got) != 1 {
+		t.Fatalf("a route for the new domain: %q", got)
+	}
+	move("gateways/other/https", "new.example.net")
+
+	withoutPolicies(t, "fastcluster-workload-routes")
+	bare := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "bare"}, Spec: gatewayv1.HTTPRouteSpec{
+		CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{Namespace: new(gatewayv1.Namespace("gateways")), Name: "other", SectionName: new(gatewayv1.SectionName("https"))}}},
+		Hostnames:       []gatewayv1.Hostname{"web--moved.new.example.net"},
+	}}
+	eventuallyCreate(t, bare.DeepCopy())
+	h.mustReconcile("moved")
+	if got := left(); len(got) != 0 {
+		t.Errorf("a route without the labels of the cluster: %q", got)
+	}
+	eventuallyCreate(t, bare.DeepCopy())
+	before := vc.DeepCopy()
+	vc.Spec.Routing.Gateway = v1alpha1.RoutingNone
+	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("moved")
+	if got := left(); len(got) != 0 {
+		t.Errorf("a route without the labels of the cluster after None: %q", got)
+	}
 }
 
 func (h *harness) routes(namespace string) int {
@@ -206,6 +308,20 @@ func TestVirtualRouteDefinition(t *testing.T) {
 		t.Error(got)
 	}
 	h.settled("route-kind")
+
+	h.dynamic = dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), crd.DeepCopy())
+	state := &corev1.ConfigMap{}
+	h.get(state, names.SystemNamespace("route-kind"), names.StateConfigMap)
+	for value, want := range map[string]string{names.RoutesUnreadable: "False KindNotReadable", "anything else": "True Available"} {
+		state.Data = map[string]string{names.StateRoutes: value}
+		if err := api.Update(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		vc := h.mustReconcile("route-kind")
+		if got := routingReady(vc); got != want || vc.Status.Phase != v1alpha1.PhaseReady {
+			t.Errorf("%s: %s, phase %s", value, got, vc.Status.Phase)
+		}
+	}
 	h.dynamic.PrependReactor("get", "*", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("no answer") })
 	if got := routingReady(h.mustReconcile("route-kind")); got != "False KindNotInstalled" {
 		t.Error(got)

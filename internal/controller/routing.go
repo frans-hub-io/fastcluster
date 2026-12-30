@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
@@ -25,7 +27,11 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/virtualapi"
 )
 
-const maxHostnames = 20
+const (
+	maxHostnames = 20
+	// A route of a syncer has up to 64 KiB, so the operator holds only a few of them at a time.
+	routesPerPage = 10
+)
 
 // routing reports the addresses of applications and closes the way from the Gateway when a cluster does not have it any
 // more. It returns the settings for the syncer, which cannot start with a Gateway while the host has no Gateway API.
@@ -40,8 +46,7 @@ func (r *Reconciler) routing(ctx context.Context, vc *v1alpha1.VirtualCluster) (
 		}
 		return settings, r.closeRouting(ctx, vc)
 	}
-	routes := &gatewayv1.HTTPRouteList{}
-	err := r.APIReader.List(ctx, routes, ownRoutes(vc)...)
+	hostnames, err := r.acceptedHostnames(ctx, vc, settings.AppGateway)
 	if missingKind(err) {
 		vc.Status.Routing = nil
 		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "NoGatewayAPI", "the host does not serve HTTPRoute v1 of the Gateway API")
@@ -51,38 +56,64 @@ func (r *Reconciler) routing(ctx context.Context, vc *v1alpha1.VirtualCluster) (
 	if err != nil {
 		return settings, err
 	}
-	vc.Status.Routing = routingStatus(vc.Name, settings.AppGateway, routes.Items)
+	vc.Status.Routing = &v1alpha1.RoutingStatus{Count: int32(len(hostnames)), Hostnames: hostnames[:min(len(hostnames), maxHostnames)]}
 	return settings, nil
 }
 
-func ownRoutes(vc *v1alpha1.VirtualCluster) []client.ListOption {
-	return []client.ListOption{client.InNamespace(names.WorkloadNamespace(vc.Name)), client.MatchingLabels{names.LabelClusterUID: string(vc.UID)}}
-}
-
-func missingKind(err error) bool { return meta.IsNoMatchError(err) || apierrors.IsNotFound(err) }
-
-// routingStatus lists the names that the Gateway has accepted. The syncer has written the routes, so the names are checked.
-func routingStatus(cluster string, gateway controlplane.Gateway, routes []gatewayv1.HTTPRoute) *v1alpha1.RoutingStatus {
-	var hostnames []string
-	for _, route := range routes {
-		if !slices.ContainsFunc(route.Status.Parents, func(p gatewayv1.RouteParentStatus) bool {
-			ref := p.ParentRef
-			return ref.Namespace != nil && string(*ref.Namespace) == gateway.Listener.Namespace && string(ref.Name) == gateway.Listener.Name &&
-				ref.SectionName != nil && string(*ref.SectionName) == gateway.Listener.Section &&
-				meta.IsStatusConditionTrue(p.Conditions, string(gatewayv1.RouteConditionAccepted))
-		}) {
-			continue
+// acceptedHostnames returns the names that the Gateway has accepted. It deletes the routes that do not belong to the present
+// Gateway and domain. The host refuses new ones, but the syncer can be old, away or paused.
+func (r *Reconciler) acceptedHostnames(ctx context.Context, vc *v1alpha1.VirtualCluster, gateway controlplane.Gateway) ([]string, error) {
+	namespace := client.InNamespace(names.WorkloadNamespace(vc.Name))
+	var hostnames, unfit []string
+	for next := ""; ; {
+		routes := &gatewayv1.HTTPRouteList{}
+		if err := r.APIReader.List(ctx, routes, namespace, client.Limit(routesPerPage), client.Continue(next)); err != nil {
+			return nil, err
 		}
-		for _, hostname := range route.Spec.Hostnames {
-			if translate.OwnsHostname(string(hostname), cluster, gateway.Domain) {
-				hostnames = append(hostnames, string(hostname))
+		for i := range routes.Items {
+			switch route := &routes.Items[i]; {
+			case !route.DeletionTimestamp.IsZero():
+			case !fits(route, vc, gateway):
+				unfit = append(unfit, strings.Clone(route.Name))
+			case accepted(route, gateway):
+				for _, hostname := range route.Spec.Hostnames {
+					hostnames = append(hostnames, strings.Clone(string(hostname)))
+				}
 			}
+		}
+		if next = routes.Continue; next == "" {
+			break
+		}
+	}
+	for _, name := range unfit {
+		log.FromContext(ctx).Info("Deleting a route that does not belong to the present Gateway and domain", "route", name)
+		if err := r.DeleteAllOf(ctx, &gatewayv1.HTTPRoute{}, namespace, client.MatchingFields{metav1.ObjectNameField: name}); err != nil {
+			return nil, err
 		}
 	}
 	slices.Sort(hostnames)
-	hostnames = slices.Compact(hostnames)
-	return &v1alpha1.RoutingStatus{Count: int32(len(hostnames)), Hostnames: hostnames[:min(len(hostnames), maxHostnames)]}
+	return slices.Compact(hostnames), nil
 }
+
+func fits(route *gatewayv1.HTTPRoute, vc *v1alpha1.VirtualCluster, gateway controlplane.Gateway) bool {
+	return contains(route.Labels, controlplane.Labels(vc, "")) && len(route.Spec.ParentRefs) == 1 && attached(route.Spec.ParentRefs[0], gateway) &&
+		len(route.Spec.Hostnames) > 0 && !slices.ContainsFunc(route.Spec.Hostnames, func(h gatewayv1.Hostname) bool {
+		return !translate.OwnsHostname(string(h), vc.Name, gateway.Domain)
+	})
+}
+
+func attached(ref gatewayv1.ParentReference, gateway controlplane.Gateway) bool {
+	return ref.Namespace != nil && string(*ref.Namespace) == gateway.Listener.Namespace && string(ref.Name) == gateway.Listener.Name &&
+		ref.SectionName != nil && string(*ref.SectionName) == gateway.Listener.Section
+}
+
+func accepted(route *gatewayv1.HTTPRoute, gateway controlplane.Gateway) bool {
+	return slices.ContainsFunc(route.Status.Parents, func(p gatewayv1.RouteParentStatus) bool {
+		return attached(p.ParentRef, gateway) && meta.IsStatusConditionTrue(p.Conditions, string(gatewayv1.RouteConditionAccepted))
+	})
+}
+
+func missingKind(err error) bool { return meta.IsNoMatchError(err) || apierrors.IsNotFound(err) }
 
 // closeRouting takes back what routing has opened. Without the annotations the host refuses every new route, also from a
 // syncer that still runs with the old settings. That is why they go first.
@@ -100,15 +131,16 @@ func (r *Reconciler) closeRouting(ctx context.Context, vc *v1alpha1.VirtualClust
 		}
 	}
 	policy := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: names.GatewayPolicy}, policy)
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: names.GatewayPolicy}, policy)
 	if err == nil {
 		err = r.Delete(ctx, policy, client.Preconditions{UID: &policy.UID})
 	}
 	if client.IgnoreNotFound(err) != nil {
 		return err
 	}
+	// Every route of the namespace, also one without the labels of the cluster.
 	routes := &gatewayv1.HTTPRouteList{}
-	if err := r.APIReader.List(ctx, routes, append(ownRoutes(vc), client.Limit(1))...); err != nil || len(routes.Items) == 0 {
+	if err := r.APIReader.List(ctx, routes, client.InNamespace(ns.Name), client.Limit(1)); err != nil || len(routes.Items) == 0 {
 		if missingKind(err) {
 			return nil
 		}
@@ -127,14 +159,16 @@ func (r *Reconciler) deleteRoutes(ctx context.Context, namespace string) error {
 }
 
 // installRoutes gives the virtual cluster the HTTPRoute kind. A definition that is there already belongs to the developer
-// and stays as it is.
-func (r *Reconciler) installRoutes(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) {
+// and stays as it is. readable is what the syncer says about the routes.
+func (r *Reconciler) installRoutes(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte, readable bool) {
 	served, err := r.installRouteCRD(ctx, vc, root)
 	switch {
 	case err != nil:
 		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotInstalled", virtualapi.Error(err).Error())
 	case !served:
 		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotServed", "the definition of HTTPRoute in the virtual cluster does not serve v1")
+	case !readable:
+		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotReadable", "the syncer cannot read the HTTPRoutes of the virtual cluster; look at the definition of the kind there")
 	default:
 		setCondition(vc, v1alpha1.ConditionRoutingReady, true, "Available", "")
 	}

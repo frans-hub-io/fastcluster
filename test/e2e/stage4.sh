@@ -219,7 +219,10 @@ as_policy() {
   as_syncer "$A" create --dry-run=server -f - <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: wrong, annotations: {fastcluster.franshub.io/virtual-uid: u}}
+metadata:
+  name: wrong
+  labels: {fastcluster.franshub.io/cluster: $A, fastcluster.franshub.io/cluster-uid: $(kubectl get vc "$A" -o jsonpath='{.metadata.uid}')}
+  annotations: {fastcluster.franshub.io/virtual-uid: u}
 spec: {podSelector: {}, policyTypes: [Egress], egress: [$1]}
 YAML
 }
@@ -262,12 +265,9 @@ virtual_addresses() { va -n net get endpointslices -l kubernetes.io/service-name
 check "a Service with a selector has its Pod on the host" eventually value_is "$SERVER" host_addresses ""
 va -n net patch svc loses --type json -p '[{"op":"remove","path":"/spec/selector"}]' > /dev/null
 check "without its selector the host empties its own slice" eventually value_is "" host_addresses ",endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io"
-listed() { value_is "$(virtual_addresses)" host_addresses ""; }
-check "the host names only what the virtual cluster lists" eventually listed
-forget_endpoints() { va -n net delete endpoints loses --ignore-not-found && va -n net delete endpointslices -l kubernetes.io/service-name=loses; }
-check "the endpoints are deleted in the virtual cluster" forget_endpoints
-check "the virtual cluster lists nothing" eventually value_is "" virtual_addresses
-check "and the host names nothing" eventually value_is "" host_addresses ""
+check "the virtual cluster still lists the Pod" value_has "$SERVER" virtual_addresses
+check "the host takes no copy for a Service that had a selector" eventually event_has va "ServiceSelectorRemoved"
+check "and names nothing" value_is "" host_addresses ""
 check "and it gets no traffic" eventually no_endpoint va friend loses.net.svc.cluster.local:8080
 
 host_pod() { local uid; uid=$("$1" -n net get pod "$2" -o jsonpath='{.metadata.uid}'); kubectl -n "$3" get pods -o jsonpath='{range .items[*]}{.metadata.annotations.fastcluster\.franshub\.io/virtual-uid}{" "}{.metadata.name}{"\n"}{end}' | awk -v uid="$uid" '$1 == uid {print $2}'; }

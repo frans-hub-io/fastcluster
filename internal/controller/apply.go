@@ -65,10 +65,11 @@ func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 	return r.Update(ctx, updated)
 }
 
-// reader returns the API server for kinds that the operator may not list across namespaces or that the host may not have.
+// reader returns the API server for kinds that the operator may not list across namespaces, that the host may not have or
+// of which the cache has only the metadata.
 func (r *Reconciler) reader(obj client.Object) client.Reader {
 	switch obj.(type) {
-	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease, *gatewayv1.TLSRoute:
+	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease, *networkingv1.NetworkPolicy, *gatewayv1.TLSRoute:
 		return r.APIReader
 	}
 	return r.Client
@@ -123,10 +124,10 @@ func copySpec(desired, target client.Object) {
 	switch d := desired.(type) {
 	case *appsv1.StatefulSet:
 		t := target.(*appsv1.StatefulSet)
-		t.Spec.Replicas, t.Spec.Template = d.Spec.Replicas, d.Spec.Template
+		t.Spec.Replicas, t.Spec.Template, t.Spec.MinReadySeconds = d.Spec.Replicas, d.Spec.Template, d.Spec.MinReadySeconds
 	case *appsv1.Deployment:
 		t := target.(*appsv1.Deployment)
-		t.Spec.Replicas, t.Spec.Template, t.Spec.Strategy = d.Spec.Replicas, d.Spec.Template, d.Spec.Strategy
+		t.Spec.Replicas, t.Spec.Template, t.Spec.MinReadySeconds, t.Spec.Strategy = d.Spec.Replicas, d.Spec.Template, d.Spec.MinReadySeconds, d.Spec.Strategy
 	case *corev1.Service:
 		t := target.(*corev1.Service)
 		t.Spec.Type, t.Spec.Selector, t.Spec.Ports = d.Spec.Type, d.Spec.Selector, d.Spec.Ports

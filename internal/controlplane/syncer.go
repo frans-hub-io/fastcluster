@@ -5,7 +5,6 @@ package controlplane
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
-	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 const syncerHealthPort = 8081
@@ -82,7 +80,7 @@ func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
 }
 
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []translate.Allowance, addresses Addresses, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	var classes []string
@@ -109,7 +107,7 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []tra
 		"--default-storage-class=" + defaultClass,
 		"--node-selector=" + string(nodeSelector),
 	}
-	command = slices.Concat(command, egressArgs(egress), routingArgs(vc, s))
+	command = append(command, routingArgs(vc, s)...)
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -121,7 +119,7 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []tra
 	return &appsv1.Deployment{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentSyncer, names.ComponentSyncer),
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: new(int32(1)), MinReadySeconds: minReadySeconds,
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{

@@ -65,3 +65,17 @@ func TestConsoleHasTheKeyAndTheLeaseButNoRightOnSecrets(t *testing.T) {
 		t.Error("a role of the console names Secrets")
 	}
 }
+
+func TestChartRefusesNestedDomains(t *testing.T) {
+	if _, err := os.ReadFile("../../charts/fastcluster/templates/deployment.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	for domain, allowed := range map[string]bool{"apps.example.com": true, "api.example.com": false, "example.com": false, "x.api.example.com": false} {
+		out, err := exec.CommandContext(t.Context(), "helm", "template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.37.0", "--show-only", "templates/deployment.yaml",
+			"--set", "apiGateway.listener=gateways/shared/api,apiGateway.domain=api.example.com,apiGateway.pods=gateways/app=proxy",
+			"--set", "appGateway.listener=gateways/shared/apps,appGateway.pods=gateways/app=proxy,appGateway.domain="+domain).CombinedOutput()
+		if (err == nil) != allowed || !allowed && !strings.Contains(string(out), "must be separate") {
+			t.Errorf("%s: %v\n%.300s", domain, err, out)
+		}
+	}
+}

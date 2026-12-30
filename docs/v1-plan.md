@@ -85,7 +85,7 @@ needs another result; it does not need the functions of the others.
 | Place | Used by |
 |---|---|
 | `refusals` in `internal/controller/refusals.go`; `staticFiles` in `internal/controlplane/admission.go`, one line for each file | P2 |
-| `Egress`, `egressPolicies`, `egressAnnotations`, `egressArgs` in `internal/controlplane/egress.go`; `Cluster.Egress` in the syncer; `Settings.HostCIDRs` | P3 |
+| `Egress`, `egressPolicies`, `egressAnnotations` in `internal/controlplane/egress.go`; `isolate` in `internal/controller/egress.go`; `Cluster.withEgress` in the syncer; `Settings.HostCIDRs` | P3 |
 | `lifetime` in `internal/controller/lifetime.go`; `Reconciler.ConsoleLease` | P4 |
 | `rollout` in `internal/controller/rollout.go`, which alone writes the four workloads; `Reconciler.MaxConcurrentUpdates` | P5 |
 | `credentials` in `internal/controller/credentials.go`; `authenticationConfig`, `apiGatewayPeers` in `internal/controlplane/credentials.go`; `Settings.APIGateway`, `Settings.ConsoleURL`; `Servers.KeysAddress` in the syncer | P6 |

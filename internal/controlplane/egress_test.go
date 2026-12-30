@@ -4,11 +4,9 @@
 package controlplane
 
 import (
-	"encoding/json"
 	"net/netip"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -45,6 +43,7 @@ func TestEgressLeavesTheHostOut(t *testing.T) {
 		}
 		return out
 	}
+	never := list{"0.1.2.3", "127.0.0.1", "169.254.169.254", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "ff02::1"}
 	node, pod, service, public := "10.1.0.5", "192.0.2.9", "10.96.0.1", "203.0.113.7"
 	for name, c := range map[string]struct {
 		egress         v1alpha1.Egress
@@ -54,6 +53,8 @@ func TestEgressLeavesTheHostOut(t *testing.T) {
 		allowanceCount int
 	}{
 		"default":           {v1alpha1.Egress{}, testHost, list{public, "2001:db8::1"}, list{node, pod, service, "10.2.0.1", "169.254.169.254", "fd00::1", "fe80::1"}, nil, 2},
+		"never":             {v1alpha1.Egress{Internet: new(true), Allow: allow("0.0.0.0/1", "128.0.0.0/1", "::/1", "f000::/4")}, testHost, list{public, "10.2.0.1", "fd12::1"}, never, nil, 6},
+		"never by itself":   {v1alpha1.Egress{Internet: new(false), Allow: allow("169.254.169.254/32", "240.0.0.0/8")}, testHost, nil, never, list{"allow[0] 169.254.169.254/32 is inside a range that is never opened", "allow[1] 240.0.0.0/8 is inside a range that is never opened"}, 0},
 		"no flag":           {v1alpha1.Egress{Internet: new(true)}, Settings{}, list{public, pod}, list{node, service, "169.254.169.254"}, nil, 2},
 		"nothing":           {v1alpha1.Egress{Internet: new(false)}, testHost, nil, list{public, node, service, "2001:db8::1"}, nil, 0},
 		"private range":     {v1alpha1.Egress{Internet: new(false), Allow: allow("10.0.0.0/8")}, testHost, list{"10.2.0.1", "10.200.0.1"}, list{node, service, public}, nil, 1},
@@ -108,11 +109,7 @@ func TestEgressIsPassedOnWhole(t *testing.T) {
 	if got := egressAnnotations(allowed)[names.AnnotationEgress]; got != want {
 		t.Errorf("annotation %q, want %q", got, want)
 	}
-	var back []translate.Allowance
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(egressArgs(allowed)[0], "--egress=")), &back); err != nil || !reflect.DeepEqual(back, allowed) {
-		t.Errorf("flag %s: %+v %v", egressArgs(allowed)[0], back, err)
-	}
-	if got := egressArgs(nil)[0]; got != "--egress=[]" {
-		t.Error(got)
+	if back := translate.Allowances(egressPolicies(vc, allowed)[0]); !reflect.DeepEqual(back, allowed) {
+		t.Errorf("the syncer reads %+v, want %+v", back, allowed)
 	}
 }

@@ -166,6 +166,10 @@ func TestRefusedRoutes(t *testing.T) {
 		"a filter on a backend": {backend(func(b *gatewayv1.HTTPBackendRef) {
 			b.Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier}}
 		}), "spec.rules[0].backendRefs[0].filters"},
+		"64 KiB": {func(s *gatewayv1.HTTPRouteSpec) {
+			header := gatewayv1.HTTPHeader{Name: "x", Value: strings.Repeat("v", 4096)}
+			s.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{Set: slices.Repeat([]gatewayv1.HTTPHeader{header}, 16)}}}
+		}, "spec"},
 		"a retry": {func(s *gatewayv1.HTTPRouteSpec) { s.Rules[0].Retry = &gatewayv1.HTTPRouteRetry{} }, "spec.rules[0].retry"},
 	} {
 		host, _, problems := HTTPRoute(virtualRoute(t, routeSpec(c.change)), routeOptions())

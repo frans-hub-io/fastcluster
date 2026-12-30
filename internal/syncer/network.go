@@ -37,7 +37,6 @@ type EndpointSliceReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
-	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 
@@ -55,8 +54,6 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		r.notices.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
-	r.Routes.Lock()
-	defer r.Routes.Unlock()
 	virtual, host := &discoveryv1.EndpointSlice{}, &discoveryv1.EndpointSlice{}
 	exists, found, err := pair(ctx, r.Cluster, r.Virtual, r.Host, req, virtual, host)
 	if err != nil {
@@ -68,23 +65,12 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 	}
-	later := ctrl.Result{}
-	if wanted {
-		used, err := r.Routes.uses(ctx, translate.HostName(req.Namespace, service))
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if used {
-			markUnsynced(ctx)
-			wanted, later.RequeueAfter = false, budgetRetry
-		}
-	}
 	if !wanted {
 		r.notices.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
-			return later, nil
+			return ctrl.Result{}, nil
 		}
-		return later, r.Guard.removeDerived(ctx, host)
+		return ctrl.Result{}, r.Guard.removeDerived(ctx, host)
 	}
 	if found && (!r.Cluster.matches(host, virtual) || host.AddressType != virtual.AddressType) {
 		return again(host, r.Cluster, func() error { return r.Guard.removeDerived(ctx, host) })
@@ -145,7 +131,7 @@ func (r *EndpointSliceReconciler) idle(ctx context.Context, req ctrl.Request) (b
 }
 
 // withoutSelector asks both sides. While the host Service still selects Pods, the host keeps its own slices for it, and a
-// copy would add to them.
+// copy would add to them. The host takes copies only for a Service that was created without a selector.
 func (r *EndpointSliceReconciler) withoutSelector(ctx context.Context, namespace, name string) (bool, error) {
 	service, host := &corev1.Service{}, &corev1.Service{}
 	if err := r.Virtual.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, service); err != nil {
@@ -154,8 +140,8 @@ func (r *EndpointSliceReconciler) withoutSelector(ctx context.Context, namespace
 	if !translate.NeedsHostService(service) || len(service.Spec.Selector) > 0 || !service.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
-	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.HostName(namespace, name), host)
-	return found && r.Cluster.matches(host, service) && translate.SelectsNoPod(host), err
+	found, err := live(ctx, r.Host.Live, r.Cluster.workload(), translate.ServiceName(namespace, name, false), host)
+	return found && r.Cluster.matches(host, service) && translate.TakesSlices(host), err
 }
 
 // podOf finds the running Pod of this cluster that has an address now. Another cluster can get the address next.
@@ -180,7 +166,7 @@ type NetworkPolicyReconciler struct {
 	Events        events.EventRecorder
 	Now           func() time.Time
 
-	notices notices
+	notices, refused notices
 }
 
 // Reconcile implements reconcile.Reconciler.
@@ -195,6 +181,7 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	if !exists || !virtual.DeletionTimestamp.IsZero() || !validIdentity(virtual) {
 		r.notices.forget(req.NamespacedName)
+		r.refused.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
 			return ctrl.Result{}, nil
 		}
@@ -207,12 +194,16 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Virtual.List(ctx, namespaces); err != nil {
 		return ctrl.Result{}, err
 	}
-	desired, problems := translate.NetworkPolicy(virtual, namespaces.Items, r.Cluster.options())
+	cluster, err := r.Cluster.withEgress(ctx, r.Host)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	desired, problems := translate.NetworkPolicy(virtual, namespaces.Items, cluster.options())
 	result := ctrl.Result{}
 	if len(problems) > 0 {
 		markUnsynced(ctx)
 		result.RequeueAfter = noticePeriod
-		note := "these peers allow nothing: " + problems.ToAggregate().Error()
+		note := "these parts allow nothing: " + problems.ToAggregate().Error()
 		if r.notices.first(virtual, note, r.Now()) {
 			r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reasonPolicy, "Sync", "%s", shorten(note, 1000))
 		}
@@ -220,17 +211,30 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if found {
 		updated := host.DeepCopy()
 		updated.Spec = desired.Spec
-		if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
-			return result, nil
+		if !equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
+			err = r.Host.Patch(ctx, updated, client.MergeFrom(host))
 		}
-		err = r.Host.Patch(ctx, updated, client.MergeFrom(host))
 	} else {
 		err = r.Host.Create(ctx, desired)
 	}
-	if err != nil {
-		return refusedObject(ctx, r.Events, virtual, err)
+	if err == nil {
+		r.refused.forget(req.NamespacedName)
+		return result, nil
 	}
-	return result, nil
+	if refusedByHost(err) && found && len(host.Spec.Ingress)+len(host.Spec.Egress) > 0 {
+		// The admission policy can learn a new allowance a moment after the syncer.
+		if r.refused.first(virtual, "", r.Now()) {
+			markUnsynced(ctx)
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		// The old rules must not outlive the policy that they came from.
+		closed := host.DeepCopy()
+		closed.Spec.Ingress, closed.Spec.Egress = nil, nil
+		if err := r.Host.Patch(ctx, closed, client.MergeFrom(host)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return refusedObject(ctx, r.Events, virtual, err)
 }
 
 // pair reads a virtual object and its host object live.
@@ -250,9 +254,19 @@ func again(host client.Object, c Cluster, remove func() error) (ctrl.Result, err
 	return ctrl.Result{RequeueAfter: time.Second}, remove()
 }
 
+// refusedByHost reports whether the host will not take an object as it is.
+func refusedByHost(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || tooLarge(err)
+}
+
+// tooLarge knows the limit of the API server and the two of its database, which have no status code of their own.
+func tooLarge(err error) bool {
+	return apierrors.IsRequestEntityTooLargeError(err) || strings.Contains(err.Error(), "request is too large") || strings.Contains(err.Error(), "message larger than max")
+}
+
 // refusedObject reports a refusal of the host and returns every other error.
 func refusedObject(ctx context.Context, recorder events.EventRecorder, virtual client.Object, err error) (ctrl.Result, error) {
-	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+	if !refusedByHost(err) {
 		return ctrl.Result{}, err
 	}
 	markUnsynced(ctx)

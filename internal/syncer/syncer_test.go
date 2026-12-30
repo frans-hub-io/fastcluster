@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,7 +147,7 @@ func writeFiles(dir string) error {
 		return err
 	}
 	addresses := controlplane.Addresses{API: "127.0.0.1", DNS: "127.0.0.1", Syncer: "127.0.0.1"}
-	server, err := controlplane.APIServerSecret(vc, controlplane.Settings{}, []string{"10.0.0.0/24"}, addresses, root, nil, now)
+	server, err := controlplane.APIServerSecret(vc, controlplane.Settings{}, []string{"10.0.0.0/24"}, addresses, controlplane.Trust{}, root, nil, now)
 	if err != nil {
 		return err
 	}
@@ -154,7 +155,7 @@ func writeFiles(dir string) error {
 	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}, true) {
 		files[controlplane.AdmissionPaths()[key]] = data
 	}
-	syncer, err := controlplane.SyncerSecret(vc, addresses, nil, root, nil, now)
+	syncer, err := controlplane.SyncerSecret(vc, addresses, controlplane.Trust{}, root, nil, now)
 	if err != nil {
 		return err
 	}
@@ -201,6 +202,9 @@ type world struct {
 	budget atomic.Int64
 	// fault refuses single requests.
 	fault atomic.Pointer[func(verb string, obj client.Object, host bool) error]
+	// transport changes the answers of the virtual API server to the syncer.
+	transport   func(http.RoundTripper) http.RoundTripper
+	syncTimeout time.Duration
 }
 
 // internet is what a cluster without spec.egress gets.
@@ -229,6 +233,11 @@ func newWorld(t *testing.T) *world {
 		controlplane.SyncerServiceAccount(vc), controlplane.SyncerLease(vc), controlplane.SyncerState(vc))
 	for _, b := range controlplane.SyncerBindings(vc) {
 		objects = append(objects, b)
+	}
+	for _, p := range controlplane.NetworkPolicies(vc, controlplane.Settings{}, w.Egress) {
+		if p.Name == names.EgressPolicy {
+			objects = append(objects, p)
+		}
 	}
 	clusterBinding := controlplane.SyncerClusterBinding(vc)
 	clusterBinding.OwnerReferences = nil
@@ -300,9 +309,13 @@ func (w *world) start() {
 		o.Cache = HostCache(w.Cluster)
 	})
 	w.must(err)
-	mgr, err := ctrl.NewManager(asSyncer(virtualConfig), ctrl.Options{
+	virtual := asSyncer(virtualConfig)
+	if w.transport != nil {
+		virtual.Wrap(w.transport)
+	}
+	mgr, err := ctrl.NewManager(virtual, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
-		Controller: config.Controller{SkipNameValidation: new(true)},
+		Controller: config.Controller{SkipNameValidation: new(true), CacheSyncTimeout: w.syncTimeout},
 	})
 	w.must(err)
 	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress, KeysAddress: keysAddress}, func(h, v Side) (Side, Side) {

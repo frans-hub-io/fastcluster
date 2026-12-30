@@ -50,6 +50,13 @@ spec:
             - {{ printf "--api-gateway-pods=%s" .pods | quote }}
             {{- end }}
             {{- end }}
+            {{- if and .Values.apiGateway.listener .Values.appGateway.listener }}
+            {{- $api := printf ".%s" .Values.apiGateway.domain }}
+            {{- $app := printf ".%s" .Values.appGateway.domain }}
+            {{- if or (hasSuffix $api $app) (hasSuffix $app $api) }}
+            {{- fail "apiGateway.domain and appGateway.domain must be separate: neither equal nor one inside the other" }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.appGateway }}
             {{- if .listener }}
             - --app-gateway={{ .listener }}

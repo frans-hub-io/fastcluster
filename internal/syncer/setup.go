@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -37,6 +38,9 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
+
+// routesPatience is how long the routes may take to get into their cache before the syncer reports it.
+const routesPatience = 15 * time.Second
 
 // HostCache limits the host cache to what the syncer may read.
 func HostCache(c Cluster) cache.Options {
@@ -117,16 +121,17 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	syncState.watchTokens(&pods.renew)
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 
-	routes := &Routes{Cluster: c, Host: hostSide}
 	services := &ServiceReconciler{
-		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Routes: routes,
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
 		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
 	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}}
 	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
+	warnings := NewWarnings(c)
+	warnings.Host = hostSide
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
-		Handler: admissionHandler(&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}, NewWarnings(c)),
+		Handler: admissionHandler(&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}, warnings),
 	}
 
 	streams, err := NewStreaming(c, hostSide, virtualSide, host.GetConfig())
@@ -214,7 +219,10 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	if err := ctrl.NewControllerManagedBy(mgr).Named("networkpolicy").
 		For(&networkingv1.NetworkPolicy{}).
 		WatchesRawSource(source.Kind(host.GetCache(), &networkingv1.NetworkPolicy{}, handler.TypedEnqueueRequestsFromMapFunc(
-			func(_ context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+			func(ctx context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+				if policy.Name == names.EgressPolicy {
+					return requests(ctx, mgr.GetClient(), &networkingv1.NetworkPolicyList{})
+				}
 				return virtualKey(policy)
 			}))).
 		// Peers select namespaces by label.
@@ -227,7 +235,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 
 	if c.AppGateway != nil {
 		reconciler := &RouteReconciler{
-			Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Routes: routes, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
+			Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 		}
 		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return startRoutes(ctx, mgr, host, reconciler) })); err != nil {
 			return nil, err
@@ -235,7 +243,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	}
 
 	endpoints := &EndpointSliceReconciler{
-		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Routes: routes, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
 	if err := errors.Join(
 		host.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, indexPodIP, podAddresses),
@@ -293,25 +301,48 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	return sweeper, err
 }
 
-// startRoutes adds the controller for routes as soon as the virtual cluster has their kind. The operator installs it, but
-// a cluster without it must run its Pods all the same.
+// startRoutes adds the controller for routes as soon as the virtual cluster has their kind and the syncer has read them all.
+// The operator installs the kind, but the developer can break it. Every controller waits for its whole cache and ends the
+// syncer when that takes too long, so the routes have a cache of their own.
 func startRoutes(ctx context.Context, mgr ctrl.Manager, host cluster.Cluster, r *RouteReconciler) error {
-	list := func() *metav1.PartialObjectMetadataList {
-		l := &metav1.PartialObjectMetadataList{}
-		l.SetGroupVersionKind(routeKind.GroupVersion().WithKind("HTTPRouteList"))
-		return l
-	}
-	for r.Virtual.Live.List(ctx, list(), client.Limit(1)) != nil {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(routeKind.GroupVersion().WithKind("HTTPRouteList"))
+	for r.Virtual.Live.List(ctx, list, client.Limit(1)) != nil {
 		if !sleep(ctx, watchPeriod) {
 			return nil
 		}
 	}
 	// Only the metadata is watched: what a developer puts into a route, or into the definition of the kind, cannot stop it.
+	kind := &metav1.PartialObjectMetadata{}
+	kind.SetGroupVersionKind(routeKind)
+	routes, err := cache.New(mgr.GetConfig(), cache.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	informer, err := routes.GetInformer(ctx, kind, cache.BlockUntilSynced(false))
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(manager.RunnableFunc(routes.Start)); err != nil {
+		return err
+	}
+	for since := time.Now(); !informer.HasSynced(); {
+		if time.Since(since) > routesPatience && !r.Guard.routesBlocked.Swap(true) {
+			log.FromContext(ctx).Info("The routes of the cluster cannot be read, so they are not synchronized")
+		}
+		if !sleep(ctx, time.Second) {
+			return nil
+		}
+	}
+	r.Guard.routesBlocked.Store(false)
 	inNamespace := func(ctx context.Context, namespace string) []reconcile.Request {
-		return requests(ctx, mgr.GetClient(), list(), client.InNamespace(namespace))
+		return requests(ctx, routes, list.DeepCopy(), client.InNamespace(namespace))
 	}
 	return ctrl.NewControllerManagedBy(mgr).Named("httproute").
-		For(&gatewayv1.HTTPRoute{}, builder.OnlyMetadata).
+		WatchesRawSource(source.Kind(routes, kind, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, route *metav1.PartialObjectMetadata) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(route)}}
+			}))).
 		WatchesRawSource(source.Kind(host.GetCache(), &gatewayv1.HTTPRoute{}, handler.TypedEnqueueRequestsFromMapFunc(
 			func(_ context.Context, route *gatewayv1.HTTPRoute) []reconcile.Request {
 				return virtualKey(route)

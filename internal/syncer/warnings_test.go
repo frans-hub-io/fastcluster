@@ -166,7 +166,7 @@ func TestWarningsNameTheField(t *testing.T) {
 		"no class":      {testCluster(), claim("", marker, func(*corev1.PersistentVolumeClaimSpec) {}), []string{"spec.storageClassName: this StorageClass is not available in this cluster; the volume will not be created"}},
 		"good claim":    {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new("fast") }), nil},
 		"volumeName":    {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName, s.VolumeName = new("fast"), marker }), []string{"spec.volumeName: not supported in this cluster; the volume will not be created"}},
-		"NetworkPolicy": {testCluster(), fromBlock("", marker), []string{"spec.ingress[0].from[0].ipBlock: address blocks outside the cluster cannot be opened as a source; select Pods by label; the Pods stay closed for this peer"}},
+		"NetworkPolicy": {testCluster(), fromBlock("", marker), []string{"spec.ingress[0].from[0].ipBlock: address blocks outside the cluster cannot be opened as a source; select Pods by label; the Pods stay closed for it"}},
 		"LoadBalancer":  {testCluster(), &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, ExternalIPs: []string{marker}}}, []string{"spec.type: has no effect here", "spec.externalIPs: has no effect here"}},
 		"ClusterIP":     {testCluster(), &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP}}, nil},
 		"Ingress":       {testCluster(), ingress(""), []string{"spec: an Ingress has no effect here"}},
