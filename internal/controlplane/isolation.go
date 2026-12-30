@@ -4,10 +4,13 @@
 package controlplane
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
@@ -24,20 +27,22 @@ func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
 	return &corev1.ResourceQuota{
 		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), BudgetName, ""),
 		Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{
-			corev1.ResourceRequestsCPU:              b.CPU,
-			corev1.ResourceLimitsCPU:                b.CPU,
-			corev1.ResourceRequestsMemory:           b.Memory,
-			corev1.ResourceLimitsMemory:             b.Memory,
-			corev1.ResourceRequestsEphemeralStorage: b.EphemeralStorage,
-			corev1.ResourceLimitsEphemeralStorage:   b.EphemeralStorage,
-			corev1.ResourceRequestsStorage:          b.Storage,
-			corev1.ResourcePods:                     *resource.NewQuantity(int64(b.Pods), resource.DecimalSI),
-			corev1.ResourcePersistentVolumeClaims:   resource.MustParse("100"),
-			corev1.ResourceServices:                 resource.MustParse("200"),
-			corev1.ResourceServicesNodePorts:        resource.MustParse("0"),
-			corev1.ResourceServicesLoadBalancers:    resource.MustParse("0"),
-			corev1.ResourceSecrets:                  resource.MustParse("1000"),
-			corev1.ResourceConfigMaps:               resource.MustParse("1000"),
+			corev1.ResourceRequestsCPU:                b.CPU,
+			corev1.ResourceLimitsCPU:                  b.CPU,
+			corev1.ResourceRequestsMemory:             b.Memory,
+			corev1.ResourceLimitsMemory:               b.Memory,
+			corev1.ResourceRequestsEphemeralStorage:   b.EphemeralStorage,
+			corev1.ResourceLimitsEphemeralStorage:     b.EphemeralStorage,
+			corev1.ResourceRequestsStorage:            b.Storage,
+			corev1.ResourcePods:                       *resource.NewQuantity(int64(b.Pods), resource.DecimalSI),
+			corev1.ResourcePersistentVolumeClaims:     resource.MustParse("100"),
+			corev1.ResourceServices:                   resource.MustParse("200"),
+			corev1.ResourceServicesNodePorts:          resource.MustParse("0"),
+			corev1.ResourceServicesLoadBalancers:      resource.MustParse("0"),
+			corev1.ResourceSecrets:                    resource.MustParse("1000"),
+			corev1.ResourceConfigMaps:                 resource.MustParse("1000"),
+			"count/networkpolicies.networking.k8s.io": resource.MustParse("200"),
+			"count/endpointslices.discovery.k8s.io":   resource.MustParse("400"),
 		}},
 	}
 }
@@ -58,6 +63,36 @@ func Limits(vc *v1alpha1.VirtualCluster) *corev1.LimitRange {
 			Default:        translate.DefaultLimits,
 		}}},
 	}
+}
+
+// SystemPods returns the API server and the DNS server as developer Pods reach them.
+func SystemPods(cluster, uid string) (apiServer, dns translate.SystemPod) {
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: cluster, UID: types.UID(uid)}}
+	pod := func(component string, port int32) translate.SystemPod {
+		return translate.SystemPod{Port: port, Peer: networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: names.SystemNamespace(vc.Name)}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: Labels(vc, component)},
+		}}
+	}
+	return pod(names.ComponentAPIServer, apiPort), pod(names.ComponentDNS, dnsPort)
+}
+
+// internet is every address outside the closed ranges.
+func internet() []networkingv1.NetworkPolicyPeer {
+	v4, v6 := &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, &networkingv1.IPBlock{CIDR: "::/0"}
+	for _, closed := range translate.ClosedRanges {
+		block := v4
+		if strings.Contains(closed, ":") {
+			block = v6
+		}
+		block.Except = append(block.Except, closed)
+	}
+	return []networkingv1.NetworkPolicyPeer{{IPBlock: v4}, {IPBlock: v6}}
+}
+
+// open selects the developer Pods that no virtual NetworkPolicy closes in this direction.
+func open(label string) metav1.LabelSelector {
+	return metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: label, Operator: metav1.LabelSelectorOpDoesNotExist}}}
 }
 
 // NetworkPolicies closes both namespaces except for the paths in docs/design.md, section 11.
@@ -101,6 +136,21 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 			},
 		}
 	}
+	// Policies add up, so the open rules must not select a Pod that a virtual NetworkPolicy closes.
+	openIngress := policy(workload, "workload-ingress", open(translate.LabelIsolatedIngress),
+		[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
+			{PodSelector: &metav1.LabelSelector{}},
+			inNamespace(system, &apiServer),
+		}}}, nil)
+	openIngress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	openEgress := policy(workload, "workload-egress", open(translate.LabelIsolatedEgress), nil,
+		[]networkingv1.NetworkPolicyEgressRule{
+			{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
+			toAPI,
+			{To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &dns)}, Ports: dnsPorts},
+			{To: internet()},
+		})
+	openEgress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
 	return []*networkingv1.NetworkPolicy{
 		policy(system, "default-deny", metav1.LabelSelector{}, nil, nil),
 		policy(system, names.ComponentAPIServer, apiServer,
@@ -124,22 +174,8 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 		policy(system, names.ComponentDNS, dns,
 			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}, Ports: dnsPorts}},
 			[]networkingv1.NetworkPolicyEgressRule{toAPI, {Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53)}}),
-		policy(workload, "workload", metav1.LabelSelector{},
-			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
-				{PodSelector: &metav1.LabelSelector{}},
-				inNamespace(system, &apiServer),
-			}}},
-			[]networkingv1.NetworkPolicyEgressRule{
-				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
-				toAPI,
-				{To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &dns)}, Ports: dnsPorts},
-				{To: []networkingv1.NetworkPolicyPeer{
-					{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{
-						"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
-					}}},
-					{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: []string{"fc00::/7", "fe80::/10"}}},
-				}},
-			}),
+		openIngress, openEgress,
+		policy(workload, "workload", metav1.LabelSelector{}, nil, nil),
 	}
 }
 

@@ -14,10 +14,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,6 +40,7 @@ const (
 	reasonConflict = "HostNameConflict"
 	reasonIgnored  = "FieldIgnored"
 	reasonHostNode = "HostNodeUnreachable"
+	reasonDebug    = "EphemeralContainerRejected"
 )
 
 // PodReconciler moves one Pod, in both directions, each time either side changes.
@@ -48,8 +51,9 @@ type PodReconciler struct {
 	Events        events.EventRecorder
 	Now           func() time.Time
 
-	copies copies
-	renew  sync.Map // virtual Pod UID to time.Time
+	copies  copies
+	notices notices
+	renew   sync.Map // virtual Pod UID to tokenTimes
 	// copying is held for reading while a Pod is created, so that its copies are not taken for unused ones.
 	copying sync.RWMutex
 }
@@ -159,7 +163,10 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	options.ServiceLinks = links
 	pod, problems := translate.TranslatePod(virtual, options)
 	if len(problems) > 0 {
-		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problems.ToAggregate().Error())
+		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problems.ToAggregate().Error(), problems...)
+	}
+	if err := r.isolate(ctx, virtual, pod.Host); err != nil {
+		return ctrl.Result{}, err
 	}
 	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
 	if len(pod.Ignored) > 0 {
@@ -232,7 +239,9 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 		return ctrl.Result{}, r.deleteVirtual(ctx, virtual, grace)
 	}
 
-	pod, problems := translate.TranslatePod(virtual, r.Cluster.options())
+	options := r.Cluster.options()
+	options.ServiceLinks = translate.ServiceLinksName(virtual.Namespace)
+	pod, refused, problems := translate.TranslateRunning(virtual, options)
 	if len(problems) > 0 {
 		return ctrl.Result{}, nil // It ran with an earlier version of the rules and keeps running.
 	}
@@ -240,11 +249,70 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 		return ctrl.Result{}, err
 	}
 	next, err := r.writeTokens(ctx, virtual, pod, host)
-	return ctrl.Result{RequeueAfter: next}, err
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(refused) > 0 {
+		if note := strings.Join(refused, "; "); r.notices.first(string(virtual.UID), note, r.Now()) {
+			r.event(virtual, corev1.EventTypeWarning, reasonDebug, note)
+		}
+	}
+	if err := r.update(ctx, virtual, host, pod); apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+		reason, message := refusal(err)
+		log.FromContext(ctx).Info("The host refused a change of a Pod", "error", shorten(err.Error(), 1000))
+		r.event(virtual, corev1.EventTypeWarning, reason, message)
+		return ctrl.Result{RequeueAfter: budgetRetry}, nil
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: next}, nil
+}
+
+// isolate marks a host Pod that virtual NetworkPolicies select.
+func (r *PodReconciler) isolate(ctx context.Context, virtual, host *corev1.Pod) error {
+	policies := &networkingv1.NetworkPolicyList{}
+	if err := r.Virtual.List(ctx, policies, client.InNamespace(virtual.Namespace)); err != nil {
+		return err
+	}
+	ingress, egress := translate.Isolation(virtual, policies.Items)
+	if ingress {
+		host.Labels[translate.LabelIsolatedIngress] = "true"
+	}
+	if egress {
+		host.Labels[translate.LabelIsolatedEgress] = "true"
+	}
+	return nil
+}
+
+// update sends the changes of a running Pod to the host. New ephemeral containers go first: the generation annotation in
+// the second request says that the host has everything.
+func (r *PodReconciler) update(ctx context.Context, virtual, host *corev1.Pod, pod *translate.Pod) error {
+	debug := host.DeepCopy()
+	for _, c := range pod.Ephemeral {
+		if !slices.ContainsFunc(host.Spec.EphemeralContainers, func(known corev1.EphemeralContainer) bool { return known.Name == c.Name }) {
+			debug.Spec.EphemeralContainers = append(debug.Spec.EphemeralContainers, c)
+		}
+	}
+	if len(debug.Spec.EphemeralContainers) > len(host.Spec.EphemeralContainers) {
+		if err := r.Host.SubResource("ephemeralcontainers").Patch(ctx, debug, client.StrategicMergeFrom(host)); err != nil {
+			return err
+		}
+		host = debug
+	}
+	pod.Host.Annotations[translate.AnnotationGeneration] = strconv.FormatInt(virtual.Generation, 10)
+	if err := r.isolate(ctx, virtual, pod.Host); err != nil {
+		return err
+	}
+	updated := translate.Follow(host, pod.Host)
+	if equality.Semantic.DeepEqual(host, updated) {
+		return nil
+	}
+	return r.Host.Patch(ctx, updated, client.StrategicMergeFrom(host))
 }
 
 func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (ctrl.Result, error) {
 	r.renew.Delete(virtual.UID)
+	r.notices.forget(string(virtual.UID))
 	if host != nil && r.Cluster.matches(host, virtual) {
 		if virtual.Spec.NodeName == host.Spec.NodeName {
 			if err := r.writeStatus(ctx, virtual, host); err != nil {
@@ -368,9 +436,10 @@ func setCondition(status *corev1.PodStatus, condition corev1.PodCondition) {
 
 // refuse reports why a Pod does not run. The reason is never Unschedulable: some operators delete the volumes of a Pod
 // that has this reason.
-func (r *PodReconciler) refuse(ctx context.Context, virtual *corev1.Pod, reason, message string) error {
+func (r *PodReconciler) refuse(ctx context.Context, virtual *corev1.Pod, reason, message string, problems ...*field.Error) error {
 	message = shorten(message, 1000)
-	rejectedMetric.WithLabelValues(reason).Inc()
+	markUnsynced(ctx)
+	countRefusal(reason, problems)
 	status := *virtual.Status.DeepCopy()
 	setCondition(&status, corev1.PodCondition{
 		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: reason, Message: message, LastTransitionTime: metav1.NewTime(r.Now()),
@@ -387,15 +456,21 @@ func (r *PodReconciler) hostRefusal(ctx context.Context, virtual *corev1.Pod, er
 	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
 		return ctrl.Result{}, err
 	}
-	text := err.Error()
-	reason, message := reasonRejected, "refused by a host policy"
-	if i := strings.Index(text, "exceeded quota: "); i >= 0 {
-		reason, message = reasonBudget, text[i:]
-	} else if i := strings.Index(text, "violates PodSecurity"); i >= 0 {
-		message = text[i:]
-	}
-	log.FromContext(ctx).Info("The host refused a Pod", "error", shorten(text, 1000))
+	reason, message := refusal(err)
+	log.FromContext(ctx).Info("The host refused a Pod", "error", shorten(err.Error(), 1000))
 	return ctrl.Result{RequeueAfter: budgetRetry}, r.refuse(ctx, virtual, reason, message)
+}
+
+// refusal says what the developer may know about a refusal of the host. The log has the rest.
+func refusal(err error) (reason, message string) {
+	text := err.Error()
+	if i := strings.Index(text, "exceeded quota: "); i >= 0 {
+		return reasonBudget, text[i:]
+	}
+	if i := strings.Index(text, "violates PodSecurity"); i >= 0 {
+		return reasonRejected, text[i:]
+	}
+	return reasonRejected, "refused by a host policy"
 }
 
 func (r *PodReconciler) event(virtual *corev1.Pod, kind, reason, note string) {

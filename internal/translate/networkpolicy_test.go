@@ -1,0 +1,321 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package translate
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/frans-hub-io/fastcluster/internal/names"
+)
+
+func policyOptions() Options {
+	server := func(component string, port int32) SystemPod {
+		return SystemPod{Port: port, Peer: networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "vc-a-system"}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{names.LabelComponent: component}},
+		}}
+	}
+	opts := options()
+	opts.OwnerLabels = map[string]string{names.LabelClusterUID: "uid-a"}
+	opts.APIServer, opts.DNS = server("apiserver", 6443), server("coredns", 5353)
+	return opts
+}
+
+var virtualNamespaces = []corev1.Namespace{
+	{ObjectMeta: metav1.ObjectMeta{Name: "shop", Labels: map[string]string{corev1.LabelMetadataName: "shop", "team": "web"}}},
+	{ObjectMeta: metav1.ObjectMeta{Name: "bank", Labels: map[string]string{corev1.LabelMetadataName: "bank", "team": "web"}}},
+	{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", Labels: map[string]string{corev1.LabelMetadataName: "kube-system"}}},
+}
+
+func translatePolicy(t *testing.T, spec networkingv1.NetworkPolicySpec) (networkingv1.NetworkPolicySpec, []string) {
+	t.Helper()
+	virtual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p", UID: "u"}, Spec: spec}
+	host, problems := NetworkPolicy(virtual, virtualNamespaces, policyOptions())
+	var refused []string
+	for _, p := range problems {
+		refused = append(refused, p.Field)
+	}
+	checkNarrow(t, host.Spec)
+	return host.Spec, refused
+}
+
+// checkNarrow holds for every translated policy: it allows nothing that the host isolation does not.
+func checkNarrow(t *testing.T, spec networkingv1.NetworkPolicySpec) {
+	t.Helper()
+	opts := policyOptions()
+	cluster := func(s *metav1.LabelSelector) bool { return s != nil && s.MatchLabels[names.LabelClusterUID] == "uid-a" }
+	if !cluster(&spec.PodSelector) {
+		t.Error("the policy can select Pods of another cluster")
+	}
+	system := func(p networkingv1.NetworkPolicyPeer, component string) bool {
+		return p.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] == "vc-a-system" && p.PodSelector.MatchLabels[names.LabelComponent] == component
+	}
+	for _, rule := range spec.Ingress {
+		if len(rule.From) == 0 {
+			t.Error("an ingress rule without peers allows everything")
+		}
+		for _, p := range rule.From {
+			if p.IPBlock != nil || p.NamespaceSelector == nil && !cluster(p.PodSelector) || p.NamespaceSelector != nil && !system(p, "apiserver") {
+				t.Errorf("ingress peer %+v", p)
+			}
+		}
+	}
+	for _, rule := range spec.Egress {
+		if len(rule.To) == 0 {
+			t.Error("an egress rule without peers allows everything")
+		}
+		for _, p := range rule.To {
+			switch {
+			case p.IPBlock != nil:
+				for _, inside := range []string{"10.0.0.1", "10.96.0.1", "100.64.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.0.1", "fc00::1", "fdff::1", "fe80::1"} {
+					if contains(*p.IPBlock, inside) {
+						t.Errorf("%s is open through %+v", inside, p.IPBlock)
+					}
+				}
+			case p.NamespaceSelector != nil:
+				port := map[bool]int32{true: opts.APIServer.Port, false: opts.DNS.Port}[system(p, "apiserver")]
+				if !system(p, "apiserver") && !system(p, "coredns") || len(rule.Ports) == 0 {
+					t.Errorf("egress peer %+v, ports %v", p, rule.Ports)
+				}
+				for _, open := range rule.Ports {
+					if open.Port == nil || open.Port.IntVal != port || open.EndPort != nil {
+						t.Errorf("system port %+v", open)
+					}
+				}
+			case !cluster(p.PodSelector):
+				t.Errorf("egress peer %+v", p)
+			}
+		}
+	}
+}
+
+func describe(spec networkingv1.NetworkPolicySpec) string {
+	var out []string
+	peers := func(direction string, list []networkingv1.NetworkPolicyPeer) {
+		for _, p := range list {
+			switch {
+			case p.IPBlock != nil:
+				out = append(out, direction+" "+p.IPBlock.CIDR)
+			case p.NamespaceSelector != nil:
+				out = append(out, direction+" "+p.PodSelector.MatchLabels[names.LabelComponent])
+			default:
+				where := "all"
+				for _, e := range p.PodSelector.MatchExpressions {
+					if e.Key == LabelNamespace {
+						where = ""
+						for _, ns := range virtualNamespaces {
+							if slices.Contains(e.Values, NamespaceHash(ns.Name)) {
+								where += "+" + ns.Name
+							}
+						}
+					}
+				}
+				if p.PodSelector.MatchLabels[LabelKey("app")] != "" {
+					where += "/app"
+				}
+				out = append(out, direction+" pods:"+where)
+			}
+		}
+	}
+	for _, r := range spec.Ingress {
+		peers("from", r.From)
+	}
+	for _, r := range spec.Egress {
+		peers("to", r.To)
+	}
+	return strings.Join(out, ", ")
+}
+
+func TestNetworkPolicy(t *testing.T) {
+	app := &metav1.LabelSelector{MatchLabels: map[string]string{"app": "db"}}
+	all := &metav1.LabelSelector{}
+	team := func(value string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchLabels: map[string]string{"team": value}}
+	}
+	named := func(name string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: name}}
+	}
+	port := func(protocol corev1.Protocol, number int32) []networkingv1.NetworkPolicyPort {
+		return []networkingv1.NetworkPolicyPort{{Protocol: &protocol, Port: new(intstr.FromInt32(number))}}
+	}
+	block := func(cidr string, except ...string) []networkingv1.NetworkPolicyPeer {
+		return []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: cidr, Except: except}}}
+	}
+	ingress := func(from []networkingv1.NetworkPolicyPeer, ports []networkingv1.NetworkPolicyPort) networkingv1.NetworkPolicySpec {
+		return networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{"Ingress"}, Ingress: []networkingv1.NetworkPolicyIngressRule{{From: from, Ports: ports}}}
+	}
+	egress := func(to []networkingv1.NetworkPolicyPeer, ports []networkingv1.NetworkPolicyPort) networkingv1.NetworkPolicySpec {
+		return networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{"Egress"}, Egress: []networkingv1.NetworkPolicyEgressRule{{To: to, Ports: ports}}}
+	}
+	for name, c := range map[string]struct {
+		spec    networkingv1.NetworkPolicySpec
+		want    string
+		refused string
+	}{
+		"deny all":                   {networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{"Ingress", "Egress"}}, "", ""},
+		"from anywhere":              {ingress(nil, nil), "from pods:all, from apiserver", ""},
+		"from own namespace":         {ingress([]networkingv1.NetworkPolicyPeer{{PodSelector: app}}, nil), "from pods:+shop/app", ""},
+		"from team":                  {ingress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: team("web")}}, nil), "from pods:+shop+bank", ""},
+		"from all namespaces":        {ingress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: all, PodSelector: app}}, nil), "from pods:all/app", ""},
+		"from no namespace":          {ingress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: team("none")}}, nil), "", ""},
+		"from outside":               {ingress(block("203.0.113.0/24"), nil), "", "spec.ingress[0].from[0].ipBlock"},
+		"from the API address":       {ingress(block("198.51.100.1/32"), nil), "from apiserver", ""},
+		"to anywhere":                {egress(nil, nil), "to pods:all, to 0.0.0.0/0, to ::/0, to apiserver, to coredns", ""},
+		"to anywhere on 80":          {egress(nil, port("TCP", 80)), "to pods:all, to 0.0.0.0/0, to ::/0", ""},
+		"to anywhere on 443":         {egress(nil, port("TCP", 443)), "to pods:all, to 0.0.0.0/0, to ::/0, to apiserver", ""},
+		"to anywhere for DNS":        {egress(nil, port("UDP", 53)), "to pods:all, to 0.0.0.0/0, to ::/0, to coredns", ""},
+		"to DNS":                     {egress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: named("kube-system"), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}}}}, port("UDP", 53)), "to pods:+kube-system, to coredns", ""},
+		"to own namespace":           {egress([]networkingv1.NetworkPolicyPeer{{PodSelector: all}}, nil), "to pods:+shop", ""},
+		"to the internet":            {egress(block("0.0.0.0/0", "10.0.0.0/8", "172.0.0.0/8"), nil), "to 0.0.0.0/0, to apiserver", ""},
+		"to a public block":          {egress(block("203.0.113.0/24"), nil), "to 203.0.113.0/24", ""},
+		"to the API address":         {egress(block("198.51.100.1/32"), port("TCP", 443)), "to 198.51.100.1/32, to apiserver", ""},
+		"to a private block":         {egress(block("10.1.0.0/16"), nil), "", "spec.egress[0].to[0].ipBlock"},
+		"to the whole private range": {egress(block("10.0.0.0/8"), nil), "", "spec.egress[0].to[0].ipBlock"},
+		"to node metadata":           {egress(block("169.254.169.254/32"), nil), "", "spec.egress[0].to[0].ipBlock"},
+		"to a private IPv6 block":    {egress(block("fd00::/8"), nil), "", "spec.egress[0].to[0].ipBlock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, refused := translatePolicy(t, c.spec)
+			if d := describe(got); d != c.want {
+				t.Errorf("got %q, want %q", d, c.want)
+			}
+			if r := strings.Join(refused, ","); r != c.refused {
+				t.Errorf("refused %q, want %q", r, c.refused)
+			}
+			if !slices.Equal(got.PolicyTypes, c.spec.PolicyTypes) {
+				t.Errorf("types %v", got.PolicyTypes)
+			}
+		})
+	}
+}
+
+func TestPrivateAPIAddress(t *testing.T) {
+	opts := policyOptions()
+	opts.APIAddress = "10.96.0.20"
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}, Spec: networkingv1.NetworkPolicySpec{
+		Egress: []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{
+			{IPBlock: &networkingv1.IPBlock{CIDR: "10.96.0.20/32"}}, {IPBlock: &networkingv1.IPBlock{CIDR: "10.96.0.0/16"}},
+		}}},
+	}}
+	host, problems := NetworkPolicy(policy, nil, opts)
+	checkNarrow(t, host.Spec)
+	if d := describe(host.Spec); d != "to apiserver" || len(problems) != 1 || problems[0].Field != "spec.egress[0].to[1].ipBlock" {
+		t.Errorf("%q, %v", d, problems)
+	}
+}
+
+func TestClosedRangesAreCut(t *testing.T) {
+	for _, closed := range ClosedRanges {
+		prefix := netip.MustParsePrefix(closed)
+		wide := netip.PrefixFrom(prefix.Addr(), prefix.Bits()-1).Masked()
+		block, inside := (&policyTranslator{}).block(networkingv1.IPBlock{CIDR: wide.String()})
+		if inside || contains(*block, prefix.Addr().String()) {
+			t.Errorf("%s: %+v", closed, block)
+		}
+	}
+}
+
+func TestIsolation(t *testing.T) {
+	policy := func(namespace, app string, types ...networkingv1.PolicyType) networkingv1.NetworkPolicy {
+		return networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}, Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": app}}, PolicyTypes: types,
+		}}
+	}
+	for name, c := range map[string]struct {
+		policies        []networkingv1.NetworkPolicy
+		ingress, egress bool
+	}{
+		"none":            {nil, false, false},
+		"other namespace": {[]networkingv1.NetworkPolicy{policy("bank", "web", "Ingress")}, false, false},
+		"other label":     {[]networkingv1.NetworkPolicy{policy("shop", "db", "Ingress")}, false, false},
+		"ingress":         {[]networkingv1.NetworkPolicy{policy("shop", "web", "Ingress")}, true, false},
+		"two policies":    {[]networkingv1.NetworkPolicy{policy("shop", "web", "Ingress"), policy("shop", "web", "Egress")}, true, true},
+	} {
+		if in, out := Isolation(pod(nil), c.policies); in != c.ingress || out != c.egress {
+			t.Errorf("%s: %v %v", name, in, out)
+		}
+	}
+	// The developer cannot write the labels.
+	host := mustTranslate(t, pod(func(p *corev1.Pod) { p.Labels[LabelIsolatedEgress] = "true" })).Host
+	if _, ok := host.Labels[LabelIsolatedEgress]; ok {
+		t.Error("a virtual label reached the host under its own name")
+	}
+}
+
+func TestEndpointSlice(t *testing.T) {
+	virtual := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: "shop", Name: "db-1", UID: "u", Labels: map[string]string{discoveryv1.LabelManagedBy: "x"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Name: new("sql"), Port: new(int32(5432))}},
+		Endpoints: []discoveryv1.Endpoint{
+			{Addresses: []string{"198.51.100.7"}, NodeName: new("forged"), Hostname: new("h"), TargetRef: &corev1.ObjectReference{Name: "x"}},
+			{Addresses: []string{"198.51.100.8"}},
+		},
+	}
+	host, refused := EndpointSlice(virtual, "db", func(address string) *corev1.Pod {
+		if address != "198.51.100.7" {
+			return nil
+		}
+		return &corev1.Pod{Spec: corev1.PodSpec{NodeName: "host-1"}}
+	}, options())
+	if !slices.Equal(refused, []string{"198.51.100.8"}) || len(host.Endpoints) != 1 || *host.Endpoints[0].NodeName != "host-1" || host.Endpoints[0].TargetRef != nil {
+		t.Errorf("refused %v, endpoints %+v", refused, host.Endpoints)
+	}
+	if host.Labels[discoveryv1.LabelServiceName] != HostName("shop", "db") || host.Labels[discoveryv1.LabelManagedBy] != SliceManager {
+		t.Errorf("labels %v", host.Labels)
+	}
+}
+
+func TestTranslateRunning(t *testing.T) {
+	good := corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "example.com/debug"}}
+	bad := *good.DeepCopy()
+	bad.Name, bad.SecurityContext = "root", &corev1.SecurityContext{Privileged: new(true)}
+	running := pod(func(p *corev1.Pod) { p.Spec.EphemeralContainers = []corev1.EphemeralContainer{bad, good} })
+	out, refused, errs := TranslateRunning(running, options())
+	if len(errs) > 0 || len(out.Ephemeral) != 1 || out.Ephemeral[0].Name != "debug" {
+		t.Fatalf("%v %+v", errs, out)
+	}
+	if len(refused) != 1 || !strings.Contains(refused[0], `"root"`) || !strings.Contains(refused[0], "privileged") {
+		t.Errorf("refused %v", refused)
+	}
+}
+
+func TestFollow(t *testing.T) {
+	virtual := pod(func(p *corev1.Pod) {
+		p.Labels["old"] = "x"
+		p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "APP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['app']"}}}}
+	})
+	host := mustTranslate(t, virtual).Host
+	host.Labels[LabelIsolatedIngress] = "true"
+	host.Labels["mesh.example.com/injected"] = "yes"
+	host.Spec.Containers[0].TerminationMessagePath = "/set/by/an/older/version"
+	host.Spec.Containers = append(host.Spec.Containers, corev1.Container{Name: "mesh", Image: "example.com/mesh"})
+
+	delete(virtual.Labels, "old")
+	virtual.Labels["app"] = "shop"
+	virtual.Spec.Containers[0].Image = "example.com/web:2"
+	virtual.Spec.ActiveDeadlineSeconds = new(int64(60))
+	got := Follow(host, mustTranslate(t, virtual).Host)
+
+	want := host.DeepCopy()
+	delete(want.Labels, LabelKey("old"))
+	delete(want.Labels, LabelIsolatedIngress)
+	want.Labels[LabelKey("app")] = "shop"
+	want.Annotations[downwardPrefix+hash("metadata.labels['app']")] = "shop"
+	want.Spec.Containers[0].Image = "example.com/web:2"
+	want.Spec.ActiveDeadlineSeconds = new(int64(60))
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}

@@ -905,3 +905,7 @@ func TestHostAcceptsWhatTheTranslatorAccepts(t *testing.T) {
 		w.eventually(name+" is on the host", func() bool { return w.hostPod(name) != nil })
 	}
 }
+
+func asHostSyncer(w *world) *rest.Config {
+	return testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer)
+}

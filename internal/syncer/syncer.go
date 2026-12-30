@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -28,6 +29,9 @@ const (
 	AnnotationIgnored = names.Prefix + "ignored-fields"
 	// AnnotationRenewAt is the time at which the tokens in a Secret are due for renewal.
 	AnnotationRenewAt = names.Prefix + "renew-at"
+
+	// AnnotationExpiresAt is the time at which the first of them ends.
+	AnnotationExpiresAt = names.Prefix + "expires-at"
 
 	// ConditionFieldsIgnored tells the developer about ignored fields after the Event has expired.
 	ConditionFieldsIgnored corev1.PodConditionType = names.Prefix + "FieldsIgnored"
@@ -58,9 +62,11 @@ func (c Cluster) owns(obj metav1.Object) bool {
 }
 
 func (c Cluster) options() translate.Options {
+	apiServer, dns := controlplane.SystemPods(c.Name, c.UID)
 	return translate.Options{
 		Namespace: c.workload(), OwnerLabels: c.labels(),
 		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
+		APIServer: apiServer, DNS: dns,
 	}
 }
 

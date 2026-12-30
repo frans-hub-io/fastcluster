@@ -1,0 +1,237 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package syncer
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
+)
+
+func (w *world) onHost(name string, obj client.Object) bool {
+	return w.host.Get(context.Background(), client.ObjectKey{Namespace: w.workload(), Name: translate.HostName(w.namespace, name)}, obj) == nil
+}
+
+func (w *world) policy(name string, spec networkingv1.NetworkPolicySpec) *networkingv1.NetworkPolicy {
+	w.Helper()
+	p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: name}, Spec: spec}
+	w.must(w.virtual.Create(w.Context(), p))
+	w.Cleanup(func() { _ = w.virtual.Delete(context.Background(), p) })
+	return p
+}
+
+func TestNetworkPolicies(t *testing.T) {
+	w := newWorld(t)
+	w.start()
+	w.pod("web", nil)
+	w.run("web")
+	isolated := func(pod, label string) bool { return w.hostPod(pod).Labels[label] == "true" }
+	if isolated("web", translate.LabelIsolatedIngress) || isolated("web", translate.LabelIsolatedEgress) {
+		t.Error("isolated without a policy")
+	}
+
+	partner := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: w.namespace + "-partner"}}
+	w.must(w.virtual.Create(t.Context(), partner))
+	policy := w.policy("web", networkingv1.NetworkPolicySpec{
+		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+		Ingress: []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
+			{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"partner-of": w.namespace}}},
+			{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8"}},
+		}}},
+	})
+	host := &networkingv1.NetworkPolicy{}
+	w.eventually("the policy is on the host", func() bool { return w.onHost("web", host) })
+	if len(host.Spec.Ingress) != 0 || !slices.Equal(host.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+		t.Errorf("host policy %+v", host.Spec)
+	}
+	w.eventually("the refused peer is reported", func() bool { return w.hasEvent(reasonPolicy, "spec.ingress[0].from[1].ipBlock") })
+	w.eventually("the running Pod is isolated", func() bool { return isolated("web", translate.LabelIsolatedIngress) })
+	if isolated("web", translate.LabelIsolatedEgress) {
+		t.Error("egress is closed too")
+	}
+	w.pod("second", nil)
+	w.eventually("the second Pod is on the host", func() bool { return w.hostPod("second") != nil })
+	if !isolated("second", translate.LabelIsolatedIngress) {
+		t.Error("a new Pod starts open")
+	}
+
+	partner.Labels = map[string]string{"partner-of": w.namespace}
+	w.must(w.virtual.Update(t.Context(), partner))
+	w.eventually("a new label of a namespace opens the policy", func() bool {
+		return w.onHost("web", host) && len(host.Spec.Ingress) == 1 &&
+			slices.Contains(host.Spec.Ingress[0].From[0].PodSelector.MatchExpressions[0].Values, translate.NamespaceHash(partner.Name))
+	})
+
+	w.must(w.virtual.Delete(t.Context(), policy))
+	w.eventually("the policy is gone", func() bool { return !w.onHost("web", &networkingv1.NetworkPolicy{}) })
+	w.eventually("the Pod is open again", func() bool { return !isolated("web", translate.LabelIsolatedIngress) })
+}
+
+// TestHostPolicyForSyncer uses the rights of the syncer directly, as if its translation was wrong.
+func TestHostPolicyForSyncer(t *testing.T) {
+	w := newWorld(t)
+	base := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "workload"}}
+	w.must(w.host.Create(t.Context(), base))
+	syncer := mustClient(asHostSyncer(w))
+	system := func(component string) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: names.SystemNamespace(w.Name)}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{names.LabelComponent: component}},
+		}
+	}
+	block := func(cidr string, except ...string) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: cidr, Except: except}}
+	}
+	from := func(peers ...networkingv1.NetworkPolicyPeer) networkingv1.NetworkPolicySpec {
+		return networkingv1.NetworkPolicySpec{Ingress: []networkingv1.NetworkPolicyIngressRule{{From: peers}}}
+	}
+	to := func(peers ...networkingv1.NetworkPolicyPeer) networkingv1.NetworkPolicySpec {
+		return networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{{To: peers, Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(6443))}}}}}
+	}
+	anyPort := to(system("apiserver"))
+	anyPort.Egress[0].Ports = nil
+	pods := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
+	private := []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
+	for name, c := range map[string]struct {
+		spec   networkingv1.NetworkPolicySpec
+		reason string
+	}{
+		"own Pods":                 {from(pods), ""},
+		"API server":               {from(system("apiserver")), ""},
+		"to API server":            {to(system("apiserver")), ""},
+		"to DNS":                   {to(system("coredns")), ""},
+		"to the internet":          {to(block("0.0.0.0/0", private...)), ""},
+		"to a public block":        {to(block("203.0.113.0/24")), ""},
+		"to public IPv6":           {to(block("2001:db8::/32")), ""},
+		"from everywhere":          {from(), "must name its peers"},
+		"to everywhere":            {to(), "must name its peers"},
+		"from an address":          {from(block("203.0.113.0/24")), "address blocks"},
+		"from the syncer":          {from(system("syncer")), "as a source in another namespace"},
+		"from another namespace":   {from(networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{}}), "as a source in another namespace"},
+		"to the syncer":            {to(system("syncer")), "as destinations in another namespace"},
+		"to another namespace":     {to(networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{}, PodSelector: &metav1.LabelSelector{}}), "as destinations in another namespace"},
+		"to API server, any port":  {anyPort, "as destinations in another namespace"},
+		"to all addresses":         {to(block("0.0.0.0/0")), "private and link-local"},
+		"to a range with one left": {to(block("0.0.0.0/0", private[1:]...)), "private and link-local"},
+		"to a private address":     {to(block("192.168.7.0/24")), "private and link-local"},
+		"to all IPv6":              {to(block("::/0")), "private and link-local"},
+	} {
+		c.spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+		err := syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Annotations: map[string]string{translate.AnnotationUID: "u"}}, Spec: c.spec,
+		}, client.DryRunAll)
+		if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	open := base.DeepCopy()
+	open.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	open.Annotations = map[string]string{translate.AnnotationUID: "u"}
+	for name, err := range map[string]error{
+		"change": syncer.Patch(t.Context(), open, client.MergeFrom(base)),
+		"delete": syncer.Delete(t.Context(), base),
+		"create": syncer.Create(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "own"}}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "only translated NetworkPolicies") {
+			t.Errorf("%s of a policy of the operator: %v", name, err)
+		}
+	}
+}
+
+func TestEndpointSlices(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	w.pod("db", nil)
+	w.run("db") // Its address is 198.51.100.77.
+	w.must(w.virtual.Create(t.Context(), w.service("ext", func(s *corev1.Service) { s.Spec.Selector = nil })))
+	w.confirmed("ext")
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: w.namespace, Name: "ext-1", Labels: map[string]string{discoveryv1.LabelServiceName: "ext"}},
+		AddressType: discoveryv1.AddressTypeIPv4, Ports: []discoveryv1.EndpointPort{{Port: new(int32(80))}},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"198.51.100.77"}}, {Addresses: []string{"10.96.0.1"}}},
+	}
+	w.must(w.virtual.Create(t.Context(), slice))
+	host := &discoveryv1.EndpointSlice{}
+	w.eventually("the slice is on the host", func() bool { return w.onHost("ext-1", host) && len(host.Endpoints) == 1 })
+	if host.Endpoints[0].Addresses[0] != "198.51.100.77" || host.Labels[discoveryv1.LabelServiceName] != translate.HostName(w.namespace, "ext") {
+		t.Errorf("host slice %+v", host)
+	}
+	w.eventually("the foreign address is reported", func() bool { return w.hasEvent(reasonEndpoint, "10.96.0.1") })
+
+	// The address may go to another cluster as soon as the Pod is gone.
+	w.must(w.virtual.Delete(t.Context(), w.virtualPod("db")))
+	w.kubeletStop("db")
+	w.eventually("the address of a deleted Pod is removed", func() bool { return w.onHost("ext-1", host) && len(host.Endpoints) == 0 })
+
+	w.must(w.virtual.Delete(t.Context(), slice))
+	w.eventually("the slice is gone", func() bool { return !w.onHost("ext-1", &discoveryv1.EndpointSlice{}) })
+
+	w.must(w.virtual.Create(t.Context(), w.service("selected", nil)))
+	w.confirmed("selected")
+	extra := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: w.namespace, Name: "selected-1", Labels: map[string]string{discoveryv1.LabelServiceName: "selected"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+	}
+	w.must(w.virtual.Create(t.Context(), extra))
+	time.Sleep(500 * time.Millisecond)
+	if w.onHost("selected-1", &discoveryv1.EndpointSlice{}) {
+		t.Error("the host computes the endpoints of a Service with a selector itself")
+	}
+}
+
+func TestHostEvents(t *testing.T) {
+	w := newWorld(t)
+	w.start()
+	w.pod("web", func(p *corev1.Pod) {
+		p.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "db"}}}}
+	})
+	w.run("web")
+	pod := w.hostPod("web")
+	report := func(name, reason, message string, uid string) *corev1.Event {
+		e := &corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Namespace: w.workload(), Name: name},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", APIVersion: "v1", Namespace: w.workload(), Name: pod.Name, UID: pod.UID},
+			Type:           corev1.EventTypeWarning, Reason: reason, Message: message, Count: 1, FirstTimestamp: metav1.Now(), LastTimestamp: metav1.Now(),
+			Source: corev1.EventSource{Component: "kubelet", Host: "host-1"},
+		}
+		if uid != "" {
+			e.InvolvedObject.UID = "22222222-2222-2222-2222-222222222222"
+		}
+		w.must(w.host.Create(t.Context(), e))
+		return e
+	}
+	report("mount", "FailedMount", `MountVolume.SetUp failed for volume "v" : secret "`+translate.HostName(w.namespace, "db")+`" not found`, "")
+	report("driver", "FailedAttachVolume", `AttachVolume.Attach failed: rpc error: storage-7.example.com refused`, "")
+	report("other", "Foreign", "of a Pod with another UID", "other")
+	schedule := report("schedule", "FailedScheduling", pod.Namespace+"/"+pod.Name+": 1 node(s) had untolerated taint {rack: 7}.", "")
+
+	w.eventually("the names are translated", func() bool { return w.hasEvent("FailedMount", `secret "db" not found`) })
+	w.eventually("the taint is hidden", func() bool {
+		return w.hasEvent("FailedScheduling", w.namespace+"/web: 1 node(s) had untolerated taint .")
+	})
+	w.eventually("the message of the driver is hidden", func() bool { return w.hasEvent("FailedAttachVolume", "an administrator can see the reason") })
+	schedule.Count = 5
+	w.must(w.host.Update(t.Context(), schedule))
+	w.eventually("a repeated Event is counted", func() bool {
+		events := &corev1.EventList{}
+		w.must(w.virtual.List(context.Background(), events, client.InNamespace(w.namespace)))
+		return slices.ContainsFunc(events.Items, func(e corev1.Event) bool { return e.Reason == "FailedScheduling" && e.Count == 5 })
+	})
+	if w.hasEvent("Foreign", "") || w.hasEvent("", "storage-7") || w.hasEvent("", w.workload()) {
+		t.Error("an Event shows what belongs to the host")
+	}
+}

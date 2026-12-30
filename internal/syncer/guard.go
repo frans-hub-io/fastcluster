@@ -179,6 +179,8 @@ func (g *Guard) Advance(ctx context.Context) error {
 		log.FromContext(ctx).Info("The record of the database is valid again, resuming")
 	}
 	pausedMetric.Set(0)
+	epochMetric.Set(float64(current + 1))
+	epochTimeMetric.SetToCurrentTime()
 	g.checked.Store(true)
 	return nil
 }

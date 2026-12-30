@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,6 +123,13 @@ func deny(code int32, reason metav1.StatusReason, format string, args ...any) ad
 // Handle implements admission.Handler. The client certificate proves only which API server asks. A webhook of the
 // developer can point here too, so the request itself is checked, and repeating it changes nothing.
 func (w *ServiceWebhook) Handle(ctx context.Context, req admission.Request) admission.Response {
+	start := time.Now()
+	response := w.handle(ctx, req)
+	webhookMetric.WithLabelValues(strconv.FormatBool(response.Allowed)).Observe(time.Since(start).Seconds())
+	return response
+}
+
+func (w *ServiceWebhook) handle(ctx context.Context, req admission.Request) admission.Response {
 	update := req.Operation == admissionv1.Update
 	if req.Resource != (metav1.GroupVersionResource{Version: "v1", Resource: "services"}) || req.SubResource != "" || (req.Operation != admissionv1.Create && !update) {
 		return deny(http.StatusBadRequest, metav1.StatusReasonBadRequest, "unexpected request")

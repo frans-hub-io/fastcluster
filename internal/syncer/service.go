@@ -60,7 +60,7 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 	if found && !r.Cluster.owns(host) {
-		r.event(virtual, reasonConflict, "the name is taken on the host")
+		r.event(ctx, virtual, reasonConflict, "the name is taken on the host")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
 	}
 	if found && pending(host) && host.Spec.ClusterIP == virtual.Spec.ClusterIP {
@@ -85,17 +85,17 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.recreate(ctx, virtual)
 	case !matches:
 		if pending(host) {
-			r.event(virtual, reasonAddress, "a webhook changed the address that the cluster chose; delete the Service and fix the webhook")
+			r.event(ctx, virtual, reasonAddress, "a webhook changed the address that the cluster chose; delete the Service and fix the webhook")
 			return r.expire(ctx, req, host)
 		}
-		r.event(virtual, reasonConflict, "the host keeps a Service of this name from an earlier state of the cluster")
+		r.event(ctx, virtual, reasonConflict, "the host keeps a Service of this name from an earlier state of the cluster")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
 	}
 	if err := r.finalize(ctx, virtual, true); err != nil {
 		return ctrl.Result{}, err
 	}
 	if host.Spec.ClusterIP != virtual.Spec.ClusterIP {
-		r.event(virtual, reasonAddress, "the address differs from the one on the host")
+		r.event(ctx, virtual, reasonAddress, "the address differs from the one on the host")
 	}
 	desired, _ := translate.Service(virtual, r.Cluster.options())
 	updated := host.DeepCopy()
@@ -196,13 +196,14 @@ func (r *ServiceReconciler) recreate(ctx context.Context, virtual *corev1.Servic
 	err := r.Host.Create(ctx, host)
 	if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
 		log.FromContext(ctx).Info("The host refused a Service", "error", shorten(err.Error(), 1000))
-		r.event(virtual, reasonAddress, "the address is not available on the host; create the Service again")
+		r.event(ctx, virtual, reasonAddress, "the address is not available on the host; create the Service again")
 		return ctrl.Result{RequeueAfter: budgetRetry}, nil
 	}
 	return ctrl.Result{}, err
 }
 
-func (r *ServiceReconciler) event(virtual *corev1.Service, reason, note string) {
+func (r *ServiceReconciler) event(ctx context.Context, virtual *corev1.Service, reason, note string) {
+	markUnsynced(ctx)
 	r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reason, "Sync", "%s", note)
 }
 
