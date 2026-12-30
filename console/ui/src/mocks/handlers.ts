@@ -70,6 +70,7 @@ const manages = (team: string) => admin() || (me().permissions.scopes[team]?.inc
 function newOwners(c: StoredCluster): OwnerKind[] {
   const kinds: OwnerKind[] = [];
   if (c.deleting) return kinds;
+  if (!c.team && (admin() || (owns(c) && Object.keys(TEAMS).some((t) => holds('clusters:create', t))))) kinds.push('Team');
   if (c.team && c.ownerKind !== 'Team' && (admin() || leads(c) || (owns(c) && inTeamOf(c, 'clusters:create')))) kinds.push('Team');
   if (c.team && (admin() || leads(c))) kinds.push('Robot');
   if (admin()) kinds.push('User');
@@ -259,9 +260,10 @@ export const handlers = [
     if (!c) return fail(404, 'not_found', 'cluster not found');
     const { kind, name } = (await request.json()) as OwnerRef;
     if (!newOwners(c).includes(kind)) return fail(403, 'owner_not_allowed', 'you may not give the cluster to this owner');
-    const owner = kind === 'Team' ? c.team : name;
+    const owner = kind === 'Team' ? (c.team ?? name) : name;
     if (!owner) return fail(400, 'bad_request', 'the name of the owner is missing');
     if (kind === 'User' && ownedBy(owner).length >= LIMITS.clusters) return fail(409, 'limit_exceeded', 'the limit on clusters per owner would be exceeded');
+    if (kind === 'Team') c.team = owner;
     Object.assign(c, { ownerKind: kind, owner });
     record('cluster.owner', c.name);
     return HttpResponse.json(view(c));

@@ -15,6 +15,7 @@ CLASS=${STORAGE_CLASS:-standard}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 A=e2e-web
 B=e2e-agent
+C=e2e-loose
 NS=console-e2e
 CONSOLE=https://console.example.com
 IDP=idp.$NS.svc.cluster.local
@@ -246,7 +247,7 @@ forward idp "$NS" idp 18453
 echo "== without a session"
 check "the image has the interface" eventually answers 200 nobody GET /
 check "it is the built one" grep -q 'src="/assets/' "$WORK/body"
-for route in info me profiles clusters "clusters/$A" "clusters/$A/events" tokens usage teams audit; do
+for route in info me profiles clusters "clusters/$A" "clusters/$A/events" tokens usage teams robots people audit; do
   check "GET /api/v1/$route is refused" refused 401 unauthorized nobody GET "/api/v1/$route"
 done
 check "GET /api/openapi.json is refused" refused 401 unauthorized nobody GET /api/openapi.json
@@ -362,13 +363,35 @@ revoked() { local i; for i in $(seq 1 10); do refused 401 unauthorized token GET
 check "REST refuses it on every replica" eventually revoked
 check "MCP refuses it" refused 401 unauthorized token POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
+echo "== team and robot"
+owner_is() { local want=$1; shift; field_is "$want" '"\(.ownerKind) \(.owner) \(.team)"' "$@"; }
+check "ann hands the cluster over to the team" owner_is "Team payments payments" ann PUT "/api/v1/clusters/$A/owner" '{"kind":"Team"}'
+check "and still connects" answers 200 ann POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+rm -f "$WORK/body"
+check "it cannot leave the team" refused 400 bad_request ada PUT "/api/v1/clusters/$A/owner" '{"kind":"Team","name":"shipping"}'
+check "the administrator creates a cluster without a team" answers 201 ada POST /api/v1/clusters "{\"name\":\"$C\",\"profile\":\"small\"}"
+check "and gives it to a team" owner_is "Team payments payments" ada PUT "/api/v1/clusters/$C/owner" '{"kind":"Team","name":"payments"}'
+check "a developer creates no robot" refused 403 forbidden ann POST /api/v1/robots '{"team":"payments","name":"ci"}'
+check "the lead creates a robot" answers 201 lea POST /api/v1/robots '{"team":"payments","name":"ci"}'
+check "and its token" answers 201 lea POST /api/v1/robots/payments/ci/tokens \
+  '{"name":"job","permissions":["clusters:read","clusters:create","clusters:delete","clusters:connect"],"expiresInDays":1}'
+TOKEN=$(jq -r .token "$WORK/body")
+rm -f "$WORK/body"
+check "the robot does not see the cluster of its team" refused 404 not_found token GET "/api/v1/clusters/$A"
+check "nor over MCP" tool_is not_found .error.data.code get_cluster "{\"name\":\"$A\"}"
+check "nor delete it" refused 404 not_found token DELETE "/api/v1/clusters/$A"
+check "the lead gives it a cluster" owner_is "Robot ci payments" lea PUT "/api/v1/clusters/$C/owner" '{"kind":"Robot","name":"ci"}'
+check "that one the robot deletes" answers 202 token DELETE "/api/v1/clusters/$C"
+check "the lead deletes the robot" answers 204 lea DELETE /api/v1/robots/payments/ci
+check "its token ends on every replica" revoked
+
 echo "== delete"
 volumes() { kubectl get pv -o jsonpath='{range .items[*]}{.spec.claimRef.namespace}{" "}{.metadata.name}{"\n"}{end}' | awk -v a="vc-$A" -v b="vc-$A-system" '$1 == a || $1 == b {print $2}'; }
 volume_count() { volumes | grep -c .; }
 check "the cluster has a volume for its database and one for the Pod" value_is 2 volume_count
 VOLUMES=$(volumes)
 check "ann deletes the cluster" answers 202 ann DELETE "/api/v1/clusters/$A"
-for name in "$A" "$B"; do
+for name in "$A" "$B" "$C"; do
   check "$name is gone" long_wait refused 404 not_found ann GET "/api/v1/clusters/$name"
   no_namespaces() { ! kubectl get ns "vc-$name" && ! kubectl get ns "vc-$name-system"; }
   check "so are its namespaces" long_wait no_namespaces

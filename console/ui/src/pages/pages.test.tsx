@@ -272,12 +272,21 @@ describe('cluster', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('Other people use this cluster');
   });
 
-  it('says why a cluster without a team cannot be shared', async () => {
+  it('gives a cluster without a team to a chosen one', async () => {
     state.role = 'developer';
     state.clusters = state.clusters.map((c) => ({ ...c, owner: 'dana@example.com', team: null }));
-    renderApp('/clusters/demo');
-    expect(await screen.findByTestId('access')).toHaveTextContent('Choose a team when you create a cluster for others.');
-    expect(screen.queryByRole('button', { name: /owner|Hand over/ })).not.toBeInTheDocument();
+    const { user } = renderApp('/clusters/demo');
+    expect(await screen.findByTestId('access')).toHaveTextContent('hand it over to one of your teams.');
+    await user.click(screen.getByRole('button', { name: 'Hand over to a team' }));
+    const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: 'Hand over' });
+    expect(confirm).toBeDisabled();
+    await user.click(screen.getByRole('combobox', { name: 'Team' }));
+    expect(await screen.findAllByRole('option', { hidden: true })).toHaveLength(1);
+    await user.click(screen.getByRole('option', { name: 'payments', hidden: true }));
+    expect(screen.getByTestId('consequences')).toHaveTextContent('It stays in the team payments for good.');
+    await user.click(confirm);
+    await waitFor(() => expect(screen.getByTestId('access')).toHaveTextContent('Everybody who may connect in the team payments can connect.'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ kind: 'Team', name: 'payments' });
   });
 
   it('lets a lead choose the team or a robot, and shows a refusal', async () => {
@@ -404,11 +413,12 @@ describe('a person who leaves', () => {
     await waitFor(() => expect(screen.getByTestId('access-left')).toHaveTextContent('No browser session and no active token.'));
 
     await user.click(screen.getByRole('button', { name: 'Hand over all' }));
-    expect(screen.getByRole('dialog')).toHaveTextContent('One cluster has no team and stays with this person.');
+    expect(screen.getByRole('dialog')).toHaveTextContent('One cluster has no team and stays with this person. Choose a team for it on its own.');
     await user.click(screen.getByRole('button', { name: 'Change owner' }));
     await waitFor(() => expect(rows('owned-cluster')).toHaveLength(1));
     await user.click(screen.getByRole('button', { name: 'Change owner of notes' }));
     const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Another person' }));
     await user.type(within(dialog).getByRole('textbox', { name: /Person/ }), 'kim@example.com');
     expect(dialog).toHaveTextContent('Only kim@example.com can connect after this.');
     await user.click(within(dialog).getByRole('button', { name: 'Change owner' }));

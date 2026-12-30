@@ -247,8 +247,8 @@ function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void 
   else if (ownerKind === 'Robot') who = `The robot ${cluster.owner} and ${members} can connect.`;
   else who = own ? 'Only you can connect.' : `Only ${cluster.owner} can connect.`;
   let how = '';
-  if (own && toTeam) how = `To show the cluster to your colleagues, hand it over to the team ${team ?? ''}.`;
-  else if (own && ownerKind === 'User' && !team) how = 'The cluster has no team, and that cannot change, so you cannot share it. Choose a team when you create a cluster for others.';
+  if (own && toTeam && !team) how = 'To show the cluster to your colleagues, hand it over to one of your teams.';
+  else if (own && toTeam) how = `To show the cluster to your colleagues, hand it over to the team ${team ?? ''}.`;
   else if (ownerKind !== 'User' && !cluster.actions.kubeconfig) how = 'You may not connect.';
   return (
     <Card withBorder padding="md" component="section" aria-label="Access" data-testid="access">
@@ -265,7 +265,7 @@ function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void 
         </Stack>
         {cluster.actions.owner.length > 0 && (
           <Button variant="default" leftSection={<IconUsersGroup size={16} />} onClick={onChange}>
-            {cluster.actions.owner.length === 1 && toTeam ? 'Hand over to the team' : 'Change owner'}
+            {cluster.actions.owner.length === 1 && toTeam ? (team ? 'Hand over to the team' : 'Hand over to a team') : 'Change owner'}
           </Button>
         )}
       </Group>

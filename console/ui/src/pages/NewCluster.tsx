@@ -105,7 +105,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
       {teams.length > 0 && (
         <Select
           label="Team"
-          description={personal ? 'The cluster counts against the limit of its team. The team cannot change later, and a cluster without one cannot be shared.' : 'You create clusters in a team only. It cannot change later.'}
+          description={personal ? 'The cluster counts against the limit of its team. The team cannot change later. A cluster without one can get one when you hand it over.' : 'You create clusters in a team only. It cannot change later.'}
           placeholder="Choose"
           data={[...(personal ? [{ value: NO_TEAM, label: 'No team' }] : []), ...teams.map((t) => t.name)]}
           value={undecided ? null : (team?.name ?? NO_TEAM)}

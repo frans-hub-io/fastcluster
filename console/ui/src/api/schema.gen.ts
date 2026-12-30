@@ -133,7 +133,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Gives the cluster to another owner. Its team never changes. The owner can hand it over to its team, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person, whose limits it must fit. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update. */
+        /** @description Gives the cluster to another owner. A cluster without a team can be given to one by name and then stays in it for good; otherwise the team never changes. The owner can hand it over to its team, or to one of theirs when it has none, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person. It must fit the limits of a person or team that it did not count against before. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update. */
         put: operations["change_owner"];
         post?: never;
         delete?: never;
@@ -580,8 +580,8 @@ export interface components {
         /** @enum {string} */
         OwnerKind: "User" | "Team" | "Robot";
         /**
-         * @description The owner of a cluster. A team is always the team of the cluster, so its name can be left out; a robot is one of the
-         *     robots of that team.
+         * @description The owner of a cluster. A team is always the team of the cluster, so its name is needed only for a cluster that has no
+         *     team yet; a robot is one of the robots of that team.
          */
         OwnerRef: {
             kind: components["schemas"]["OwnerKind"];
@@ -1316,7 +1316,7 @@ export interface operations {
                     "application/json": components["schemas"]["Cluster"];
                 };
             };
-            /** @description bad_request, team_required (the cluster has no team), owner_name_not_supported */
+            /** @description bad_request, team_required (the cluster has no team and none is named), owner_name_not_supported */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1342,7 +1342,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description not_found: the cluster or the robot */
+            /** @description not_found: the cluster, the team or the robot */
             404: {
                 headers: {
                     [name: string]: unknown;

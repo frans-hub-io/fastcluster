@@ -2,13 +2,12 @@ import { Alert, Button, Group, List, Radio, Select, Stack, Text, TextInput } fro
 import { notifications } from '@mantine/notifications';
 import { useState, type SyntheticEvent } from 'react';
 import { errorMessage } from '../api/client';
-import { useChangeOwner, useRobots } from '../api/hooks';
+import { useChangeOwner, useRobots, useTeams } from '../api/hooks';
 import type { Cluster, OwnerKind, OwnerRef } from '../api/types';
 import { ownerText } from '../lib/format';
 import { Dialog } from './Dialog';
 
-function consequences(kind: OwnerKind, cluster: Cluster, robot: string | null, person: string): string[] {
-  const team = cluster.team ?? '';
+function consequences(kind: OwnerKind, cluster: Cluster, robot: string | null, person: string, team: string): string[] {
   const personal = cluster.ownerKind === 'User';
   const members = `${kind === 'Robot' ? `The robot ${robot ?? ''} and everybody` : 'Everybody'} who may connect in the team ${team}`;
   if (kind === 'User') {
@@ -37,12 +36,17 @@ export function OwnerDialog({ clusters, onClose }: { clusters: Cluster[]; onClos
   const [kind, setKind] = useState<OwnerKind | undefined>(kinds[0]);
   const [robot, setRobot] = useState<string | null>(null);
   const [person, setPerson] = useState('');
+  const missing = !!one && !one.team;
+  const teams = useTeams(missing);
+  const choices = teams.data?.items.filter((t) => t.known && (t.create || !one?.own)).map((t) => t.name) ?? [];
+  const [chosen, setChosen] = useState<string | null>(null);
+  const team = one?.team ?? chosen;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string[]>([]);
-  const concerned = clusters.filter((c) => kind && c.actions.owner.includes(kind));
+  const concerned = clusters.filter((c) => kind && c.actions.owner.includes(kind) && (one || kind !== 'Team' || c.team));
   const skipped = clusters.length - concerned.length;
   const only = kinds.length === 1 && kind === 'Team' && one;
-  const ready = concerned.length > 0 && (kind === 'Team' || (kind === 'Robot' ? !!robot : person.trim() !== ''));
+  const ready = concerned.length > 0 && (kind === 'Team' ? !one || !!team : kind === 'Robot' ? !!robot : person.trim() !== '');
 
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
@@ -50,7 +54,7 @@ export function OwnerDialog({ clusters, onClose }: { clusters: Cluster[]; onClos
     setBusy(true);
     const problems: string[] = [];
     for (const c of concerned) {
-      const owner: OwnerRef = kind === 'Team' ? { kind } : { kind, name: kind === 'Robot' ? robot : person.trim() };
+      const owner: OwnerRef = kind === 'Team' ? { kind, ...(missing ? { name: team } : {}) } : { kind, name: kind === 'Robot' ? robot : person.trim() };
       try {
         await change.mutateAsync({ name: c.name, owner });
       } catch (err) {
@@ -65,16 +69,16 @@ export function OwnerDialog({ clusters, onClose }: { clusters: Cluster[]; onClos
     }
   };
 
-  const labels: Record<OwnerKind, string> = { Team: one ? `The team ${one.team ?? ''}` : 'The team of each cluster', Robot: 'A robot of the team', User: 'Another person' };
-  const changes = one && kind ? consequences(kind, one, robot, person.trim()) : [];
+  const labels: Record<OwnerKind, string> = { Team: one ? (one.team ? `The team ${one.team}` : 'A team') : 'The team of each cluster', Robot: 'A robot of the team', User: 'Another person' };
+  const changes = one && kind && (kind !== 'Team' || team) ? consequences(kind, one, robot, person.trim(), team ?? '') : [];
   return (
-    <Dialog title={only ? 'Hand over to the team' : one ? 'Change the owner' : 'Hand over all clusters'} onClose={onClose}>
+    <Dialog title={only ? (missing ? 'Hand over to a team' : 'Hand over to the team') : one ? 'Change the owner' : 'Hand over all clusters'} onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <Stack gap="sm">
           <Text size="sm" className="fc-break">
             {only ? (
               <>
-                This gives <b>{only.name}</b> to the team <b>{only.team}</b>.
+                This gives <b>{only.name}</b> to {team ? <>the team <b>{team}</b></> : 'a team'}.
               </>
             ) : one ? (
               <>
@@ -102,6 +106,7 @@ export function OwnerDialog({ clusters, onClose }: { clusters: Cluster[]; onClos
               </Stack>
             </Radio.Group>
           )}
+          {kind === 'Team' && missing && <Select label="Team" placeholder="Choose" data={choices} value={chosen} onChange={(v) => (setChosen(v), setFailed([]))} allowDeselect={false} searchable required />}
           {kind === 'Robot' &&
             (robots.data && names.length === 0 ? (
               <Alert color="yellow">The team has no other robot. Create one on the page Robots.</Alert>
@@ -132,7 +137,7 @@ export function OwnerDialog({ clusters, onClose }: { clusters: Cluster[]; onClos
           {!one && kind === 'Team' && <Text size="sm">Everybody who may connect in the team of a cluster gets full access to it. The clusters stay in their teams for good.</Text>}
           {skipped > 0 && (
             <Alert color="yellow">
-              {skipped === 1 ? 'One cluster has no team and stays' : `${String(skipped)} clusters have no team and stay`} with this person. Give {skipped === 1 ? 'it' : 'them'} to another person or delete {skipped === 1 ? 'it' : 'them'}.
+              {skipped === 1 ? 'One cluster has no team and stays with this person. Choose a team for it on its own.' : `${String(skipped)} clusters have no team and stay with this person. Choose a team for each of them on its own.`}
             </Alert>
           )}
           {failed.length > 0 && (
