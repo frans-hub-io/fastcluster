@@ -11,7 +11,7 @@ PF_PIDS=()
 FAILED=0
 
 cleanup() {
-  for pid in "${PF_PIDS[@]:-}"; do [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true; done
+  for pid in "${PF_PIDS[@]}"; do pkill -P "$pid" || true; kill "$pid" 2> /dev/null || true; done
   docker rm -f e2e-allowed e2e-other > /dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -64,11 +64,11 @@ YAML
 kubectl wait vc "$A" "$B" --for=condition=Ready --timeout=300s > /dev/null
 kubectl -n "vc-$A-system" get secret kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > "$WORK/$A.kubeconfig"
 chmod 600 "$WORK/$A.kubeconfig"
-( while true; do kubectl -n "vc-$A-system" port-forward svc/kube-apiserver 18452:443 || true; sleep 0.2; done ) > "$WORK/$A.pf" 2>&1 < /dev/null &
+( while true; do kubectl -n "vc-$A-system" port-forward svc/kube-apiserver 18458:443 || true; sleep 0.2; done ) > "$WORK/$A.pf" 2>&1 < /dev/null &
 PF_PIDS+=($!)
 eventually grep -q Forwarding "$WORK/$A.pf"
 listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04X "$1") 00000000:0000 0A" /proc/net/tcp && return 0; sleep 0.1; done; }
-va() { listening 18452; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18452 --tls-server-name localhost "$@"; }
+va() { listening 18458; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18458 --tls-server-name localhost "$@"; }
 pod() {
   va apply -f - <<YAML
 apiVersion: v1
