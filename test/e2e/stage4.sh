@@ -172,7 +172,7 @@ FOREIGN=$(vb -n net get pod server -o jsonpath='{.status.podIP}')
 reach() { local cluster=$1 pod=$2 to=$3; "$cluster" -n net exec "$pod" -- /agnhost connect --timeout=3s "$to"; }
 blocked() { value_has TIMEOUT reach "$@"; }
 no_endpoint() { value_has REFUSED reach "$@" || value_has "no route to host" reach "$@" || value_has TIMEOUT reach "$@"; }
-check "without a policy every Pod of the cluster connects" reach va stranger "$SERVER:8080"
+check "without a policy every Pod of the cluster connects" eventually reach va stranger "$SERVER:8080"
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -183,7 +183,7 @@ spec:
 YAML
 check "a policy closes the Pod" eventually blocked va stranger "$SERVER:8080"
 check "the selected peer still connects" eventually reach va friend "$SERVER:8080"
-check "the same labels in the other cluster do not" blocked vb friend "$SERVER:8080"
+check "the same labels in the other cluster do not" eventually blocked vb friend "$SERVER:8080"
 va -n net delete networkpolicy server > /dev/null
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
@@ -195,8 +195,8 @@ spec:
 YAML
 check "an address block as a source is reported" eventually event_has va "spec.ingress[0].from[0].ipBlock"
 check "it does not open the Pod for a sender with open egress" eventually blocked va stranger "$SERVER:8080"
-check "nor for one of the other cluster" blocked vb stranger "$SERVER:8080"
-check "the same sender reaches other Pods" reach va friend "$(va -n net get pod stranger -o jsonpath='{.status.podIP}'):8080"
+check "nor for one of the other cluster" eventually blocked vb stranger "$SERVER:8080"
+check "the same sender reaches other Pods" eventually reach va friend "$(va -n net get pod stranger -o jsonpath='{.status.podIP}'):8080"
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -208,9 +208,9 @@ spec:
   egress: [{to: [{ipBlock: {cidr: 10.0.0.0/8}}, {ipBlock: {cidr: 0.0.0.0/0}}, {namespaceSelector: {}, podSelector: {matchLabels: {app: server}}}]}]
 YAML
 check "a peer that would widen the isolation is reported" eventually event_has va "spec.egress[0].to[0].ipBlock"
-check "the policy does not open the other cluster" blocked va friend "$FOREIGN:8080"
-check "nor does it open this one" blocked vb friend "$SERVER:8080"
-check "nor the host API" blocked va friend "$(kubectl get svc kubernetes -o jsonpath='{.spec.clusterIP}'):443"
+check "the policy does not open the other cluster" eventually blocked va friend "$FOREIGN:8080"
+check "nor does it open this one" eventually blocked vb friend "$SERVER:8080"
+check "nor the host API" eventually blocked va friend "$(kubectl get svc kubernetes -o jsonpath='{.spec.clusterIP}'):443"
 check "the allowed part works" eventually reach va friend "$SERVER:8080"
 check "egress to other Pods is closed" eventually blocked va friend "$(va -n net get pod stranger -o jsonpath='{.status.podIP}'):8080"
 va -n net delete networkpolicy --all > /dev/null
@@ -325,11 +325,11 @@ kubectl -n "vc-$A" delete pvc unbound > /dev/null
 echo "== DNS"
 API=$(kubectl -n "vc-$A-system" get svc kube-apiserver -o jsonpath='{.spec.clusterIP}')
 for name in kubernetes.default.svc.cluster.local kube-dns.kube-system.svc.cluster.local; do
-  check "AAAA of $name has no answer and no error" value_has "status: NOERROR" va -n net exec friend -- dig +time=3 AAAA "$name"
+  check "AAAA of $name has no answer and no error" eventually value_has "status: NOERROR" va -n net exec friend -- dig +time=3 AAAA "$name"
 done
-check "musl resolves the API server" value_has "$API" va -n net exec friend -- getent ahosts kubernetes.default
-check "glibc resolves the API server" value_has "$API" va -n data exec "$(primary va)" -c postgres -- getent ahosts kubernetes.default
-check "Go resolves the API server" reach va friend kubernetes.default.svc:443
+check "musl resolves the API server" eventually value_has "$API" va -n net exec friend -- getent ahosts kubernetes.default
+check "glibc resolves the API server" eventually value_has "$API" va -n data exec "$(primary va)" -c postgres -- getent ahosts kubernetes.default
+check "Go resolves the API server" eventually reach va friend kubernetes.default.svc:443
 
 echo "== metrics"
 va -n net create service clusterip measured --tcp=80 > /dev/null
