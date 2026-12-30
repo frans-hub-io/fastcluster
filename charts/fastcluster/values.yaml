@@ -54,8 +54,7 @@ console:
         memory: 4Gi
         storage: "0"
         pods: 30
-      maxTtl: 7d
-      defaultTtl: 1d
+      maxAge: 7d
       storageClasses: []
       volumes: Delete
   limits:

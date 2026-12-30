@@ -255,16 +255,16 @@ access:
 profiles:
   - name: small
     budget: {{cpu: "1", memory: 1Gi, storage: 1Gi, pods: 10}}
-    maxTtl: 7d
-    defaultTtl: 1d
+    maxAge: 7d
+    idleTimeout: 1d
     storageClasses: [{{name: fast, default: true}}, {{name: bulk}}]
   - name: huge
     budget: {{cpu: "100", memory: 1Gi, storage: 1Gi, pods: 10}}
-    maxTtl: 7d
+    maxAge: 7d
     storageClasses: [{{name: fast}}]
   - name: keep
     budget: {{cpu: "1", memory: 1Gi, storage: "0", pods: 10}}
-    maxTtl: 7d
+    maxAge: 7d
     volumes: Retain
 limits:
   clustersPerOwner: 3
@@ -418,12 +418,16 @@ impl App {
 
     /// Creates a cluster the way kubectl does, past the console.
     pub async fn kubectl_create(&self, name: &str, owner: &str, team: &str) {
+        self.kubectl_create_for(name, ("User", owner), team).await;
+    }
+
+    pub async fn kubectl_create_for(&self, name: &str, owner: (&str, &str), team: &str) {
         let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
         let vc = from(json!({
             "apiVersion": "fastcluster.franshub.io/v1alpha1",
             "kind": "VirtualCluster",
             "metadata": {"name": name},
-            "spec": {"owner": owner, "team": team,
+            "spec": {"owner": {"kind": owner.0, "name": owner.1}, "team": team,
                 "budget": {"cpu": "1", "memory": "1Gi", "storage": "1Gi", "pods": 5}},
         }));
         api.create(&PostParams::default(), &vc).await.unwrap();
@@ -538,7 +542,7 @@ impl App {
         .await;
         let cn = common_name
             .map(String::from)
-            .unwrap_or_else(|| format!("fastcluster:{}", vc.spec.owner));
+            .unwrap_or_else(|| format!("fastcluster:{}", vc.spec.owner.name));
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();

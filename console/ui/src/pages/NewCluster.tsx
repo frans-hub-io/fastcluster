@@ -1,95 +1,130 @@
 import { ErrorState, useCan } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Radio, Select, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Card, Group, Radio, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { errorMessage } from '../api/client';
-import { useConsoleMe, useCreateCluster, useProfiles } from '../api/hooks';
-import type { Profile, ProfileList } from '../api/types';
+import { useConsoleMe, useCreateCluster, useProfiles, useTeams } from '../api/hooks';
+import type { Profile, ProfileList, Quota, Team } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
-import { blockers } from '../lib/budget';
+import { useAnywhere } from '../lib/access';
+import { after, blockers } from '../lib/budget';
 import { clusterNameError } from '../lib/names';
-import { ttlError } from '../lib/ttl';
 
-function Remaining({ list }: { list: ProfileList }) {
+type Limits = Pick<Quota, 'limit' | 'granted' | 'remaining'>;
+
+/** What one quota has left now and with the chosen profile. */
+function Remaining({ title, quota, profile }: { title: string; quota: Limits; profile: Profile | undefined }) {
+  const { limit, granted, remaining } = quota;
+  const next = profile && after(quota, profile);
   const rows = [
-    ['Clusters', list.remaining.clusters, list.used.clusters, list.limits.clusters],
-    ['CPU', list.remaining.cpu, list.used.cpu, list.limits.cpu],
-    ['Memory', list.remaining.memory, list.used.memory, list.limits.memory],
-    ['Storage', list.remaining.storage, list.used.storage, list.limits.storage],
+    ['clusters', 'Clusters', remaining.clusters, granted.clusters, limit.clusters],
+    ['cpu', 'CPU', remaining.cpu, granted.cpu, limit.cpu],
+    ['memory', 'Memory', remaining.memory, granted.memory, limit.memory],
+    ['storage', 'Storage', remaining.storage, granted.storage, limit.storage],
   ] as const;
   return (
     <Card withBorder padding="md" data-testid="remaining">
-      <Text fw={700} component="h2" mb="xs">
-        Your remaining budget
+      <Text fw={700} component="h2" mb={4}>
+        {title}
       </Text>
-      <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-        {rows.map(([label, left, used, limit]) => (
-          <div key={label} className="fc-break">
-            <Text size="xs" c="dimmed">
-              {label}
-            </Text>
-            <Text fw={700} size="lg">
-              {left} left
-            </Text>
-            <Text size="xs" c="dimmed">
-              {used} of {limit} used
-            </Text>
-          </div>
-        ))}
-      </SimpleGrid>
+      <Table fz="sm" horizontalSpacing={6} aria-label={title}>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Limit</Table.Th>
+            <Table.Th>Left now</Table.Th>
+            {next && <Table.Th>Left after</Table.Th>}
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {rows.map(([key, label, left, taken, max]) => {
+            const row = next?.find((r) => r.key === key);
+            return (
+              <Table.Tr key={key}>
+                <Table.Th scope="row" fw={400}>
+                  {label}
+                  <Text size="xs" c="dimmed">
+                    {taken} of {max} granted
+                  </Text>
+                </Table.Th>
+                <Table.Td>{left}</Table.Td>
+                {row && (
+                  <Table.Td>
+                    <Text size="sm" fw={700} c={row.fits ? undefined : 'var(--fh-semantic-danger-fg)'}>
+                      {row.after}
+                    </Text>
+                  </Table.Td>
+                )}
+              </Table.Tr>
+            );
+          })}
+        </Table.Tbody>
+      </Table>
     </Card>
   );
 }
 
 function summary(p: Profile): string {
   const b = p.budget;
-  return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · up to ${p.maxTtl}`;
+  return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · ends after ${p.maxAge}`;
 }
 
-function Form({ list }: { list: ProfileList }) {
+function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; personal: boolean }) {
   const navigate = useNavigate();
   const create = useCreateCluster();
-  const firstFit = list.items.find((p) => blockers(p, list).length === 0);
+  const [chosenTeam, setChosenTeam] = useState<string | null>(null);
+  const team = teams.find((t) => t.name === chosenTeam) ?? (personal ? undefined : teams[0]);
+  const why = (p: Profile) => [...blockers(p, list.remaining), ...(team ? blockers(p, team.quota.remaining, team.name) : [])];
+  const firstFit = list.items.find((p) => why(p).length === 0);
   const [chosen, setChosen] = useState<string | null>(null);
   const profile = list.items.find((p) => p.name === chosen) ?? firstFit;
   const [name, setName] = useState('');
   const [version, setVersion] = useState<string | null>(null);
-  const [ttl, setTtl] = useState<string | null>(null);
-  const ttlValue = ttl ?? profile?.defaultTtl ?? '';
   const versionValue = version && profile?.versions.includes(version) ? version : (profile?.versions[0] ?? null);
   const nameProblem = clusterNameError(name);
-  const ttlProblem = profile ? ttlError(ttlValue, profile.maxTtl) : null;
-  const blocked = profile ? blockers(profile, list) : [];
-  const ready = !!profile && blocked.length === 0 && !nameProblem && !ttlProblem;
+  const blocked = profile ? why(profile) : [];
+  const ready = !!profile && blocked.length === 0 && !nameProblem;
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     if (!ready || create.isPending) return;
     create.mutate(
-      { name, profile: profile.name, ttl: ttlValue, ...(versionValue ? { kubernetesVersion: versionValue } : {}) },
+      { name, profile: profile.name, ...(team ? { team: team.name } : {}), ...(versionValue ? { kubernetesVersion: versionValue } : {}) },
       { onSuccess: (c) => void navigate(`/clusters/${encodeURIComponent(c.name)}`) },
     );
   };
 
   return (
     <Stack gap="md" maw={760}>
-      <Remaining list={list} />
+      {teams.length > 0 && (
+        <Select
+          label="Team"
+          description={personal ? 'A cluster of a team counts against your limit and the limit of the team. It cannot change later.' : 'You create clusters in a team only. It cannot change later.'}
+          data={[...(personal ? [{ value: '', label: 'No team' }] : []), ...teams.map((t) => t.name)]}
+          value={team?.name ?? ''}
+          onChange={(v) => (setChosenTeam(v), create.reset())}
+          allowDeselect={false}
+        />
+      )}
+      <SimpleGrid cols={{ base: 1, sm: team ? 2 : 1 }} spacing="md">
+        <Remaining title="Your remaining budget" quota={{ limit: list.limits, granted: list.used, remaining: list.remaining }} profile={profile} />
+        {team && <Remaining title={`Remaining budget of ${team.name}`} quota={team.quota} profile={profile} />}
+      </SimpleGrid>
       {!firstFit && (
-        <Alert color="yellow" title="No profile fits your remaining budget">
-          Delete a cluster to free budget, or ask an administrator.
+        <Alert color="yellow" title={team ? 'No profile fits both budgets' : 'No profile fits your remaining budget'}>
+          {team ? 'Delete a cluster, choose another team, or ask an administrator.' : 'Delete a cluster to free budget, or ask an administrator.'}
         </Alert>
       )}
       <form onSubmit={submit} noValidate>
         <Stack gap="md">
-          <Radio.Group label="Profile" value={profile?.name ?? ''} onChange={(v) => (setChosen(v), setTtl(null))}>
+          <Radio.Group label="Profile" value={profile?.name ?? ''} onChange={(v) => setChosen(v)}>
             <Stack gap="xs" mt={6}>
               {list.items.map((p) => {
-                const why = blockers(p, list);
+                const reasons = why(p);
                 return (
-                  <Radio.Card key={p.name} value={p.name} disabled={why.length > 0} p="sm" data-testid={`profile-${p.name}`}>
+                  <Radio.Card key={p.name} value={p.name} disabled={reasons.length > 0} p="sm" data-testid={`profile-${p.name}`}>
                     <Group wrap="nowrap" align="flex-start" gap="sm">
-                      <Radio.Indicator disabled={why.length > 0} />
+                      <Radio.Indicator disabled={reasons.length > 0} />
                       <div className="fc-break">
                         <Text fw={700}>{p.name}</Text>
                         <Text size="sm">{p.description}</Text>
@@ -99,7 +134,7 @@ function Form({ list }: { list: ProfileList }) {
                         <Text size="xs" c="dimmed">
                           Pod security: {p.podSecurity} · {p.storageClasses.length ? `storage classes: ${p.storageClasses.map((c) => c.name).join(', ')}` : 'no volumes'}
                         </Text>
-                        {why.map((w) => (
+                        {reasons.map((w) => (
                           <Text key={w} size="sm" c="var(--fh-semantic-warning-fg)">
                             Not available: {w}
                           </Text>
@@ -125,17 +160,11 @@ function Form({ list }: { list: ProfileList }) {
           {profile && profile.versions.length > 0 && (
             <Select label="Kubernetes version" data={profile.versions} value={versionValue} onChange={setVersion} allowDeselect={false} />
           )}
-          <TextInput
-            label="Time to live"
-            description={profile ? `Hours or days, such as 8h or 7d. At most ${profile.maxTtl}. The cluster is deleted when it ends${profile.volumes === 'Delete' ? ', with its volumes and all data' : '; its volumes are kept'}.` : 'Choose a profile first.'}
-            value={ttlValue}
-            onChange={(e) => setTtl(e.currentTarget.value.trim())}
-            error={ttlProblem}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            required
-          />
+          {profile && (
+            <Text size="sm" data-testid="lifetime">
+              The cluster ends {profile.maxAge} after it is created. {profile.volumes === 'Delete' ? 'Its volumes and all data are deleted with it.' : 'Its volumes are kept.'}
+            </Text>
+          )}
           {create.isError && (
             <Alert color="red" title="The cluster was not created" role="alert">
               {errorMessage(create.error)}
@@ -156,13 +185,19 @@ function Form({ list }: { list: ProfileList }) {
 }
 
 export default function NewClusterPage() {
-  const allowed = useCan('clusters:create');
+  const personal = useCan('clusters:create');
+  const allowed = useAnywhere('clusters:create');
+  const teams = useTeams(allowed);
   const me = useConsoleMe();
   const profiles = useProfiles(allowed);
   let body;
   if (!allowed) body = <ErrorState title="You cannot create clusters" message="Your role does not include clusters:create. Ask an administrator." />;
   else if (me.data && !me.data.ownerSupported) body = <ErrorState title="You cannot own a cluster" message="Your user name has characters that a cluster owner cannot have. Ask an administrator." />;
-  else body = <QueryState query={profiles}>{() => (profiles.data ? <Form list={profiles.data} /> : null)}</QueryState>;
+  else body = (
+      <QueryState query={teams}>
+        {() => <QueryState query={profiles}>{() => (profiles.data && teams.data ? <Form list={profiles.data} teams={teams.data.items.filter((t) => t.create)} personal={personal} /> : null)}</QueryState>}
+      </QueryState>
+    );
   return (
     <>
       <PageHeader back={{ label: 'Clusters', to: '/' }} title="New cluster" />

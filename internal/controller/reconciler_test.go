@@ -132,7 +132,7 @@ func cluster(name string) *v1alpha1.VirtualCluster {
 	return &v1alpha1.VirtualCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.VirtualClusterSpec{
-			Owner: "dev@example.com",
+			Owner: v1alpha1.Owner{Kind: v1alpha1.OwnerUser, Name: "dev@example.com"},
 			Budget: v1alpha1.Budget{
 				CPU: resource.MustParse("10"), Memory: resource.MustParse("32Gi"), Storage: resource.MustParse("200Gi"), Pods: 100,
 			},
@@ -219,13 +219,13 @@ func TestNameRules(t *testing.T) {
 		}
 	}
 	bad := cluster("owner")
-	bad.Spec.Owner = "system:admin"
+	bad.Spec.Owner.Name = "system:admin"
 	if err := h.Client.Create(t.Context(), bad, client.DryRunAll); err == nil {
 		t.Error("an owner with a system: prefix was accepted")
 	}
 }
 
-func TestTeamIsImmutable(t *testing.T) {
+func TestTeamIsSetOnce(t *testing.T) {
 	h := newHarness(t)
 	for team, ok := range map[string]bool{
 		"payments":              true,
@@ -245,22 +245,71 @@ func TestTeamIsImmutable(t *testing.T) {
 	with.Spec.Team = "payments"
 	h.create(with)
 	h.create(without)
-	for name, patch := range map[string]string{
-		"team-with":    `{"spec":{"team":null}}`,
-		"team-without": `{"spec":{"team":"payments"}}`,
-	} {
-		vc := cluster(name)
-		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(patch))); err == nil || !strings.Contains(err.Error(), "team is immutable") {
-			t.Errorf("%s: %v", name, err)
+	patch := func(name, body string) error {
+		return api.Patch(t.Context(), cluster(name), client.RawPatch(types.MergePatchType, []byte(body)))
+	}
+	if err := patch("team-without", `{"spec":{"team":"payments"}}`); err != nil {
+		t.Errorf("setting the team once: %v", err)
+	}
+	for _, name := range []string{"team-with", "team-without"} {
+		for _, body := range []string{`{"spec":{"team":null}}`, `{"spec":{"team":"billing"}}`} {
+			if err := patch(name, body); err == nil || !strings.Contains(err.Error(), "team cannot change once it is set") {
+				t.Errorf("%s %s: %v", name, body, err)
+			}
 		}
-		vc = cluster(name)
+		vc := cluster(name)
 		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ttl":"9d"}}`))); err != nil {
 			t.Errorf("%s: another field: %v", name, err)
 		}
 	}
-	vc := cluster("team-with")
-	if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"team":"billing"}}`))); err == nil {
-		t.Error("the team was changed")
+}
+
+func TestOwnerRules(t *testing.T) {
+	h := newHarness(t)
+	for _, c := range []struct {
+		kind       v1alpha1.OwnerKind
+		name, team string
+		ok         bool
+	}{
+		{"User", "Anna.B+x@example.com", "", true},
+		{"User", "anna", "payments", true},
+		{"User", "system:masters", "", false},
+		{"User", "", "", false},
+		{"Team", "payments", "payments", true},
+		{"Team", "payments", "", false},
+		{"Team", "payments", "billing", false},
+		{"Team", "a@example.com", "payments", false},
+		{"Robot", "ci", "payments", true},
+		{"Robot", "ci", "", false},
+		{"Robot", strings.Repeat("x", 64), "payments", false},
+		{"Robot", "CI", "payments", false},
+		{"Group", "payments", "payments", false},
+		{"", "anna", "", false},
+	} {
+		vc := cluster("owner-rules")
+		vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: c.kind, Name: c.name}, c.team
+		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	vc := h.create(cluster("handed-over"))
+	before := vc.DeepCopy()
+	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
+	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
+		t.Errorf("a personal cluster goes to a team: %v", err)
+	}
+}
+
+func TestOwnerUserNamesDoNotCollide(t *testing.T) {
+	seen := map[string]v1alpha1.OwnerKind{}
+	for _, kind := range []v1alpha1.OwnerKind{v1alpha1.OwnerUser, v1alpha1.OwnerTeam, v1alpha1.OwnerRobot} {
+		vc := cluster("x")
+		vc.Spec.Owner = v1alpha1.Owner{Kind: kind, Name: "payments"}
+		user := controlplane.OwnerUser(vc)
+		if other, ok := seen[user]; ok || !strings.HasPrefix(user, controlplane.OwnerUserPrefix) {
+			t.Errorf("%s: %s is also the name of %s", kind, user, other)
+		}
+		seen[user] = kind
 	}
 }
 

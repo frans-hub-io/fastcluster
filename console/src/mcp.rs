@@ -60,14 +60,6 @@ struct CreateArgs {
     name: String,
     profile: String,
     team: Option<String>,
-    ttl: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExtendArgs {
-    name: String,
-    ttl: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -120,15 +112,15 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "create_cluster",
-        description: "Creates a virtual cluster from a profile. team is optional; the cluster then also counts against that team. ttl is hours or days, such as 8h or 7d.",
+        description: "Creates a virtual cluster from a profile. team is optional; the cluster then also counts against that team. The cluster ends at the maxAge of the profile.",
         schema: schema::<CreateArgs>,
         read_only: false,
         destructive: false,
     },
     ToolSpec {
-        name: "extend_cluster",
-        description: "Extends the lifetime of a cluster. ttl counts from its creation.",
-        schema: schema::<ExtendArgs>,
+        name: "keep_cluster",
+        description: "Records that a cluster is still in use. It does not move expiresAt.",
+        schema: schema::<NameArgs>,
         read_only: false,
         destructive: false,
     },
@@ -263,17 +255,15 @@ impl McpServer {
                 let request = model::CreateCluster {
                     name: x.name,
                     profile: x.profile,
-                    ttl: x.ttl,
                     kubernetes_version: None,
                     owner: None,
                     team: x.team,
                 };
                 value(without_messages(service::create(s, caller, Ok(request)).await?).0)
             }
-            "extend_cluster" => {
-                let x: ExtendArgs = self.mutation_args(&caller, "cluster.update", a).await?;
-                let request = model::ExtendCluster { ttl: x.ttl };
-                value(without_messages(service::extend(s, caller, x.name, Ok(request)).await?).0)
+            "keep_cluster" => {
+                let x: NameArgs = self.mutation_args(&caller, "cluster.keep", a).await?;
+                value(without_messages(service::keep(s, caller, x.name).await?).0)
             }
             "delete_cluster" => {
                 let x: DeleteArgs = self.mutation_args(&caller, "cluster.delete", a).await?;

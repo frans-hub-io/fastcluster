@@ -1,6 +1,9 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { Cluster, CreateCluster, CreateToken, Token } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, type MockRole, type StoredCluster } from './fixtures';
+import type { Cluster, ClusterUsage, CreateCluster, CreateToken, Quota, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import { infoFor, initialAudit, initialClusters, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, TEAMS, type MockRole, type StoredCluster } from './fixtures';
+import { bytesText, cpuText } from '../lib/budget';
+import { phaseOf } from '../lib/phase';
+import { parseMilli } from '../lib/quantity';
 
 const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
@@ -52,15 +55,17 @@ function settle(): void {
 
 const admin = () => state.role === 'admin';
 const me = () => meFor(state.role);
-const visible = () => state.clusters.filter((c) => admin() || c.owner === me().name);
+const leads = (c: StoredCluster) => (c.team ? (me().permissions.scopes[c.team]?.includes('teams:lead') ?? false) : false);
+const visible = () => state.clusters.filter((c) => admin() || c.owner === me().name || leads(c));
 
 function view(c: StoredCluster): Cluster {
   const rest: StoredCluster = { ...c };
   delete rest.readyAt;
   delete rest.goneAt;
+  delete rest.idleDays;
   const own = c.owner === me().name;
-  const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin());
-  return { ...rest, own, actions: { extend: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('kubeconfig:read') && own } };
+  const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin() || leads(c));
+  return { ...rest, own, actions: { keep: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('clusters:connect') && own } };
 }
 
 function found(name: string): StoredCluster | undefined {
@@ -73,16 +78,73 @@ function record(action: string, cluster: string | null): void {
   save();
 }
 
-function totals() {
-  const mine = state.clusters.filter((c) => c.owner === me().name);
-  const sum = (f: (c: StoredCluster) => string) => mine.reduce((n, c) => n + Number.parseInt(f(c), 10), 0);
-  const used = { clusters: mine.length, cpu: sum((c) => c.budget.cpu), memory: sum((c) => c.budget.memory), storage: sum((c) => c.budget.storage) };
-  const shape = (clusters: number, cpu: number, memory: number, storage: number) => ({ clusters, cpu: String(cpu), memory: `${String(memory)}Gi`, storage: `${String(storage)}Gi` });
-  return {
-    limits: shape(LIMITS.clusters, LIMITS.cpu, LIMITS.memoryGi, LIMITS.storageGi),
-    used: shape(used.clusters, used.cpu, used.memory, used.storage),
-    remaining: shape(Math.max(0, LIMITS.clusters - used.clusters), Math.max(0, LIMITS.cpu - used.cpu), Math.max(0, LIMITS.memoryGi - used.memory), Math.max(0, LIMITS.storageGi - used.storage)),
+const KEYS = ['cpu', 'memory', 'storage'] as const;
+const milli = (v: string | null | undefined) => parseMilli(v ?? '0') ?? 0n;
+
+function sum(list: StoredCluster[], of: (c: StoredCluster) => Partial<Record<string, string>> | null | undefined): Resources {
+  const total = (key: (typeof KEYS)[number]) => list.reduce((n, c) => n + milli(of(c)?.[key]), 0n);
+  return { cpu: cpuText(total('cpu')), memory: bytesText(total('memory')), storage: bytesText(total('storage')) };
+}
+const grantedTo = (list: StoredCluster[]): Totals => ({ clusters: list.length, ...sum(list, (c) => ({ ...c.budget, pods: '' })) });
+const usedBy = (list: StoredCluster[]) => sum(list, (c) => c.used as Record<string, string> | null);
+const ratio = (part: Resources, whole: Resources) => Math.max(...KEYS.map((k) => (milli(whole[k]) === 0n ? 0 : Math.round((Number(milli(part[k])) / Number(milli(whole[k]))) * 1000) / 10)));
+
+function quota(list: StoredCluster[], limit: Totals, configured = false): Quota {
+  const granted = grantedTo(list);
+  const left = (k: (typeof KEYS)[number]) => {
+    const n = milli(limit[k]) - milli(granted[k]);
+    return (k === 'cpu' ? cpuText : bytesText)(n > 0n ? n : 0n);
   };
+  return {
+    limit,
+    origin: { kind: configured ? 'configuration' : 'default' },
+    granted,
+    used: usedBy(list),
+    remaining: { clusters: Math.max(0, limit.clusters - granted.clusters), cpu: left('cpu'), memory: left('memory'), storage: left('storage') },
+    share: Math.max(ratio(granted, limit), Math.round((granted.clusters / limit.clusters) * 1000) / 10),
+  };
+}
+
+const ownedBy = (name: string) => state.clusters.filter((c) => c.owner === name);
+const inTeam = (name: string) => state.clusters.filter((c) => c.team === name);
+const teamQuota = (name: string) => quota(inTeam(name), TEAMS[name]?.limit ?? LIMITS, TEAMS[name]?.configured);
+const holds = (perm: string, team: string) => me().permissions.global.includes('clusters:admin') || (me().permissions.scopes[team]?.includes(perm) ?? false);
+
+function totals() {
+  const q = quota(ownedBy(me().name), LIMITS);
+  return { limits: q.limit, used: q.granted, remaining: q.remaining };
+}
+
+function clusterUsage(c: StoredCluster): ClusterUsage {
+  const granted = sum([c], (x) => ({ ...x.budget, pods: '' }));
+  const used = usedBy([c]);
+  return { name: c.name, owner: c.owner, ownerKind: c.ownerKind, team: c.team, state: phaseOf(c), expiresAt: c.expiresAt, idleSince: c.idleDays ? new Date(Date.now() - c.idleDays * 86_400_000).toISOString() : null, granted, used, share: ratio(used, granted) };
+}
+
+function usage(scope: string): UsageReport | null {
+  const everything = me().permissions.global.includes('usage:read');
+  const report = (label: string, list: StoredCluster[], rest: Partial<UsageReport>): UsageReport => ({ scope: label, quota: null, granted: grantedTo(list), used: usedBy(list), clusters: list.map(clusterUsage), members: null, subjects: null, host: null, ...rest });
+  const people = [...new Set(state.clusters.map((c) => c.owner))];
+  if (scope === 'all') {
+    if (!everything) return null;
+    const subjects = [...Object.keys(TEAMS).map((name) => ({ kind: 'team' as const, name, known: true, quota: teamQuota(name) })), ...people.map((name) => ({ kind: 'owner' as const, name, known: true, quota: quota(ownedBy(name), LIMITS) }))];
+    return report('all', state.clusters, { subjects, host: { nodes: 3, cpu: '48', memory: '192Gi' } });
+  }
+  if (scope.startsWith('team:')) {
+    const name = scope.slice(5);
+    if (!TEAMS[name] || !holds('clusters:read', name)) return null;
+    const list = inTeam(name);
+    if (!everything && !holds('usage:read', name)) return { ...report(scope, list, { quota: teamQuota(name) }), clusters: [] };
+    const limit = teamQuota(name).limit;
+    const members = people
+      .map((p) => ({ name: p, list: list.filter((c) => c.owner === p) }))
+      .filter((m) => m.list.length > 0)
+      .map((m) => ({ name: m.name, granted: grantedTo(m.list), used: usedBy(m.list), share: quota(m.list, limit).share }));
+    return report(scope, list, { quota: teamQuota(name), members });
+  }
+  const name = scope === 'me' ? me().name : scope.slice(6);
+  if (name !== me().name && !everything) return null;
+  return report(`owner:${name}`, ownedBy(name), { quota: quota(ownedBy(name), LIMITS) });
 }
 
 export const handlers = [
@@ -103,6 +165,18 @@ export const handlers = [
   http.get(`${API}/info`, () => HttpResponse.json(infoFor(state.role))),
   http.get(`${API}/profiles`, () => HttpResponse.json({ items: PROFILES, ...totals() })),
 
+  http.get(`${API}/usage`, ({ request }) => {
+    settle();
+    const report = usage(new URL(request.url).searchParams.get('scope') ?? 'me');
+    return report ? HttpResponse.json(report) : fail(404, 'not_found', 'usage scope not found');
+  }),
+  http.get(`${API}/teams`, () => {
+    const items: Team[] = Object.keys(TEAMS)
+      .filter((t) => holds('clusters:read', t))
+      .map((name) => ({ name, known: true, create: holds('clusters:create', name), usage: holds('usage:read', name), lead: me().permissions.scopes[name]?.includes('teams:lead') ?? false, quota: teamQuota(name) }));
+    return HttpResponse.json({ items });
+  }),
+
   http.get(`${API}/clusters`, () => {
     settle();
     return HttpResponse.json({ items: visible().map(view).sort((a, b) => a.name.localeCompare(b.name)), next: null });
@@ -112,9 +186,8 @@ export const handlers = [
     const profile = PROFILES.find((p) => p.name === body.profile);
     if (!profile) return fail(400, 'unknown_profile', 'no such profile');
     if (state.clusters.some((c) => c.name === body.name)) return fail(409, 'name_taken', 'this cluster name is not available');
-    const ttl = body.ttl ?? profile.defaultTtl;
-    const hours = Number.parseInt(ttl, 10) * (ttl.endsWith('d') ? 24 : 1);
-    const cluster = { ...makeCluster(body.name, me().name, profile, ttl, hours), readyAt: Date.now() + state.transitionMs };
+    const hours = Number.parseInt(profile.maxAge, 10) * 24;
+    const cluster = { ...makeCluster(body.name, me().name, profile, hours, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
     state.clusters.push(cluster);
     record('cluster.create', body.name);
     return HttpResponse.json(view(cluster), { status: 201 });
@@ -123,14 +196,11 @@ export const handlers = [
     const c = found(String(params.name));
     return c ? HttpResponse.json(view(c)) : fail(404, 'not_found', 'cluster not found');
   }),
-  http.patch(`${API}/clusters/:name`, async ({ params, request }) => {
+  http.post(`${API}/clusters/:name/keep`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
-    const { ttl } = (await request.json()) as { ttl: string };
-    const hours = Number.parseInt(ttl, 10) * (ttl.endsWith('d') ? 24 : 1);
-    c.ttl = ttl;
-    c.expiresAt = new Date(Date.parse(c.createdAt ?? '') + hours * 3_600_000).toISOString();
-    record('cluster.update', c.name);
+    c.lastActivity = new Date().toISOString();
+    record('cluster.keep', c.name);
     return HttpResponse.json(view(c));
   }),
   http.delete(`${API}/clusters/:name`, ({ params }) => {

@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::dns_label;
-use crate::crd::{KUBECONFIG_SECRET, VirtualCluster, system_namespace};
+use crate::crd::{ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, VirtualCluster, system_namespace};
 use crate::error::{ErrorCode, error, unavailable};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -231,16 +231,19 @@ impl Clusters {
         call(self.api().create(&PostParams::default(), vc)).await
     }
 
-    pub async fn set_ttl(
+    pub async fn set_last_activity(
         &self,
         name: &str,
         uid: &str,
         version: &str,
-        ttl: &str,
+        at: &str,
     ) -> Result<VirtualCluster, KubeError> {
         let patch = json!({
-            "metadata": {"uid": uid, "resourceVersion": version},
-            "spec": {"ttl": ttl},
+            "metadata": {
+                "uid": uid,
+                "resourceVersion": version,
+                "annotations": {ANNOTATION_LAST_ACTIVITY: at},
+            },
         });
         call(
             self.api()

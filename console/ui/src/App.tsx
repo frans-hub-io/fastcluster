@@ -12,6 +12,8 @@ import { Shell } from './Shell';
 const ClustersPage = lazy(() => import('./pages/Clusters'));
 const NewClusterPage = lazy(() => import('./pages/NewCluster'));
 const ClusterPage = lazy(() => import('./pages/Cluster'));
+const UsagePage = lazy(() => import('./pages/Usage'));
+const OverviewPage = lazy(() => import('./pages/Overview'));
 const TokensPage = lazy(() => import('./pages/Tokens'));
 const AuditPage = lazy(() => import('./pages/Audit'));
 const AboutPage = lazy(() => import('./pages/About'));
@@ -28,6 +30,8 @@ export function AppRoutes() {
         <Route index element={<ClustersPage />} />
         <Route path="new" element={<NewClusterPage />} />
         <Route path="clusters/:name" element={<ClusterPage />} />
+        <Route path="usage" element={<UsagePage />} />
+        <Route path="overview" element={<OverviewPage />} />
         <Route path="tokens" element={<TokensPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="about" element={<AboutPage />} />

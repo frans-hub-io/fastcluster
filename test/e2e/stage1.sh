@@ -35,7 +35,7 @@ kind: VirtualCluster
 metadata:
   name: $1
 spec:
-  owner: $1@example.com
+  owner: {kind: User, name: $1@example.com}
   budget: {cpu: "2", memory: 4Gi, storage: 10Gi, pods: 5}
   deletionPolicy: {persistentVolumeClaims: $2}
 YAML

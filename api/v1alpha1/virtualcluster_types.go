@@ -10,16 +10,15 @@ import (
 )
 
 // VirtualClusterSpec is the desired state, written only by the administrator.
-// +kubebuilder:validation:XValidation:rule="has(self.team) == has(oldSelf.team) && (!has(self.team) || self.team == oldSelf.team)",message="team is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.team) || (has(self.team) && self.team == oldSelf.team)",message="team cannot change once it is set"
+// +kubebuilder:validation:XValidation:rule="self.owner.kind == 'User' || has(self.team)",message="an owner of the kind Team or Robot needs team"
+// +kubebuilder:validation:XValidation:rule="self.owner.kind != 'Team' || !has(self.team) || self.team == self.owner.name",message="team must be the owner"
 type VirtualClusterSpec struct {
-	// Owner is the user who gets cluster-admin inside the virtual cluster.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._%+@-]*$`
-	Owner string `json:"owner"`
+	// Owner answers for the cluster.
+	Owner Owner `json:"owner"`
 
-	// Team is the team whose quota this cluster also counts against. It gives nobody rights and cannot be set, changed
-	// or removed after creation.
+	// Team is the team whose quota this cluster counts against. It gives nobody rights by itself. It can be set once and
+	// never changes after that. The owner kinds Team and Robot need it.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
@@ -65,6 +64,31 @@ type VirtualClusterSpec struct {
 	// DeletionPolicy selects what survives deletion of the VirtualCluster.
 	// +kubebuilder:default={persistentVolumeClaims: "Retain"}
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// OwnerKind says what an owner is.
+// +kubebuilder:validation:Enum=User;Team;Robot
+type OwnerKind string
+
+const (
+	// OwnerUser is a person, named as the identity provider names them.
+	OwnerUser OwnerKind = "User"
+	// OwnerTeam is a whole team.
+	OwnerTeam OwnerKind = "Team"
+	// OwnerRobot is a named principal of a team that is not a person.
+	OwnerRobot OwnerKind = "Robot"
+)
+
+// Owner answers for a cluster.
+// +kubebuilder:validation:XValidation:rule="self.kind != 'User' || self.name.matches('^[A-Za-z0-9][A-Za-z0-9._%+@-]*$')",message="the name of a user has letters, digits and . _ % + @ - and starts with a letter or digit"
+// +kubebuilder:validation:XValidation:rule="self.kind == 'User' || (size(self.name) <= 63 && self.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))",message="the name of a team or a robot is a DNS label"
+type Owner struct {
+	// Kind is User, Team or Robot.
+	Kind OwnerKind `json:"kind"`
+	// Name of the person, the team or the robot.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
 }
 
 // StorageClass allows one host StorageClass.
@@ -217,7 +241,7 @@ type VirtualClusterStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:resource:scope=Cluster,shortName=vc
-// +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
+// +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner.name`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=`.spec.budget.cpu`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.budget.memory`

@@ -11,6 +11,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -183,8 +184,15 @@ func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[stri
 	}, nil
 }
 
-// OwnerUser is the user name of the developer in the virtual cluster.
-func OwnerUser(vc *v1alpha1.VirtualCluster) string { return OwnerUserPrefix + vc.Spec.Owner }
+// OwnerUser is the user name of the developer in the virtual cluster. A team or a robot has its kind in the name, with a
+// colon that the name of a person cannot have, so it never equals a person of the same name.
+func OwnerUser(vc *v1alpha1.VirtualCluster) string {
+	owner := vc.Spec.Owner
+	if owner.Kind == v1alpha1.OwnerUser {
+		return OwnerUserPrefix + owner.Name
+	}
+	return OwnerUserPrefix + strings.ToLower(string(owner.Kind)) + ":" + owner.Name
+}
 
 // DeveloperSecret returns the developer kubeconfig.
 func DeveloperSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::crd::OwnerKind;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -77,16 +78,18 @@ pub struct Condition {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Actions {
-    pub extend: bool,
+    pub keep: bool,
     pub delete: bool,
     pub kubeconfig: bool,
 }
 
+/// expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cluster {
     pub name: String,
     pub owner: String,
+    pub owner_kind: OwnerKind,
     pub team: Option<String>,
     pub own: bool,
     pub profile: Option<String>,
@@ -98,9 +101,8 @@ pub struct Cluster {
     pub deleting: bool,
     pub endpoint: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
-    pub ttl: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
-    pub max_ttl: Option<String>,
+    pub last_activity: Option<DateTime<Utc>>,
     pub volumes: VolumePolicy,
     pub conditions: Vec<Condition>,
     pub actions: Actions,
@@ -124,16 +126,9 @@ pub struct ListQuery {
 pub struct CreateCluster {
     pub name: String,
     pub profile: String,
-    pub ttl: Option<String>,
     pub kubernetes_version: Option<String>,
     pub owner: Option<String>,
     pub team: Option<String>,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExtendCluster {
-    pub ttl: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -203,8 +198,7 @@ pub struct Profile {
     pub name: String,
     pub description: String,
     pub budget: Budget,
-    pub max_ttl: String,
-    pub default_ttl: String,
+    pub max_age: String,
     pub versions: Vec<String>,
     pub pod_security: String,
     pub storage_classes: Vec<StorageClass>,
@@ -437,6 +431,7 @@ pub struct Quota {
 pub struct ClusterUsage {
     pub name: String,
     pub owner: String,
+    pub owner_kind: OwnerKind,
     pub team: Option<String>,
     pub state: String,
     pub expires_at: Option<DateTime<Utc>>,

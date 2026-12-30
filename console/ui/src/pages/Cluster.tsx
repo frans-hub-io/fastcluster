@@ -1,11 +1,10 @@
 import { EmptyState } from '@franshub/ui-shell';
 import { Alert, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
-import { notifications } from '@mantine/notifications';
-import { IconClockPlus, IconDownload, IconKey, IconTrash } from '@tabler/icons-react';
+import { IconClockCheck, IconDownload, IconKey, IconTrash } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage, request, API } from '../api/client';
-import { useCluster, useDeleteCluster, useEvents, useExtendCluster, useInfo } from '../api/hooks';
+import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useInfo } from '../api/hooks';
 import type { Cluster, Condition, EventList, Kubeconfig, KubeconfigKind } from '../api/types';
 import { CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
@@ -15,10 +14,9 @@ import { Loading, QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
 import { useCloseOnLeave } from '../components/useCloseOnLeave';
 import { saveFile } from '../lib/download';
-import { formatDateTime, formatRelative } from '../lib/format';
+import { formatDateTime, formatRelative, ownerText } from '../lib/format';
 import { percent } from '../lib/quantity';
 import { inTransition, pollInterval } from '../lib/phase';
-import { expiryFor, extensionError } from '../lib/ttl';
 
 function Section({ title, children, testId }: { title: string; children: ReactNode; testId?: string }) {
   return (
@@ -95,58 +93,6 @@ function Events({ name, interval }: { name: string; interval: number }) {
         )
       }
     </QueryState>
-  );
-}
-
-function ExtendDialog({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
-  const extend = useExtendCluster(cluster.name);
-  const [ttl, setTtl] = useState(cluster.maxTtl ?? '');
-  const problem = extensionError(cluster, ttl);
-  const next = expiryFor(cluster.createdAt, ttl);
-  const submit = (e: SyntheticEvent) => {
-    e.preventDefault();
-    if (problem) return;
-    extend.mutate(ttl, {
-      onSuccess: () => {
-        notifications.show({ color: 'green', message: 'Expiry extended' });
-        onClose();
-      },
-    });
-  };
-  return (
-    <Dialog title="Extend the cluster" onClose={onClose}>
-      <form onSubmit={submit} noValidate>
-        <Stack gap="sm">
-          <Text size="sm">
-            Current time to live: <b>{cluster.ttl ?? 'none'}</b>. Expires {formatDateTime(cluster.expiresAt)}.
-          </Text>
-          <TextInput
-            label="New time to live"
-            description={`Counted from creation, not from now.${cluster.maxTtl ? ` At most ${cluster.maxTtl}.` : ''}`}
-            value={ttl}
-            onChange={(e) => (setTtl(e.currentTarget.value.trim()), extend.reset())}
-            error={ttl && problem}
-            autoComplete="off"
-            autoCapitalize="none"
-            data-autofocus
-          />
-          {!problem && next && <Text size="sm">New expiry: {formatDateTime(next)}</Text>}
-          {extend.isError && (
-            <Alert color="red" title="Not extended" role="alert">
-              {errorMessage(extend.error)}
-            </Alert>
-          )}
-          <Group justify="flex-end" gap="xs">
-            <Button variant="default" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!!problem} loading={extend.isPending}>
-              Extend
-            </Button>
-          </Group>
-        </Stack>
-      </form>
-    </Dialog>
   );
 }
 
@@ -277,17 +223,19 @@ function KubeconfigDialog({ cluster, signin, temporary, onClose }: { cluster: Cl
 
 function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Cluster; deleteRequested: boolean; onDeleteRequested: () => void }) {
   const info = useInfo();
-  const [dialog, setDialog] = useState<'extend' | 'delete' | 'kubeconfig' | null>(null);
+  const [dialog, setDialog] = useState<'delete' | 'kubeconfig' | null>(null);
   const close = useCallback(() => setDialog(null), []);
   const features = info.data?.features.kubeconfig;
   const { actions } = cluster;
+  const keep = useKeepCluster(cluster.name);
   const facts: [string, ReactNode][] = [
-    ['Owner', cluster.owner],
+    ['Owner', ownerText(cluster)],
     ['Profile', cluster.profile ?? '—'],
     ['Kubernetes', cluster.kubernetesVersion ?? '—'],
     ['Pod security', cluster.podSecurity ?? '—'],
     ['Created', formatDateTime(cluster.createdAt)],
-    ['Time to live', cluster.ttl ?? 'none'],
+    ['Team', cluster.team ?? 'none'],
+    ['Last kept', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'],
     ['Volumes on deletion', cluster.volumes === 'Delete' ? 'deleted' : 'kept'],
     ['Expires', cluster.expiresAt ? `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})` : 'never'],
     ['API endpoint', cluster.endpoint ?? '—'],
@@ -300,16 +248,16 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         title={cluster.name}
         badges={<PhaseBadge cluster={cluster} />}
         actions={
-          (actions.kubeconfig || actions.extend || actions.delete) && (
+          (actions.kubeconfig || actions.keep || actions.delete) && (
             <>
               {actions.kubeconfig && (
                 <Button leftSection={<IconKey size={16} />} onClick={() => setDialog('kubeconfig')} disabled={!features}>
                   Kubeconfig
                 </Button>
               )}
-              {actions.extend && (
-                <Button variant="default" leftSection={<IconClockPlus size={16} />} onClick={() => setDialog('extend')}>
-                  Extend
+              {actions.keep && (
+                <Button variant="default" leftSection={<IconClockCheck size={16} />} onClick={() => keep.mutate()} loading={keep.isPending}>
+                  Keep
                 </Button>
               )}
               {actions.delete && (
@@ -322,6 +270,16 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         }
       />
       <Stack gap="lg">
+        {keep.isSuccess && !cluster.deleting && (
+          <Text size="sm" role="status">
+            Recorded that you still need this cluster. {cluster.expiresAt && `It still ends ${formatDateTime(cluster.expiresAt)}.`}
+          </Text>
+        )}
+        {keep.isError && (
+          <Alert color="red" title="Not recorded" role="alert">
+            {errorMessage(keep.error)}
+          </Alert>
+        )}
         {(cluster.deleting || deleteRequested) && (
           <Alert color="orange" title="Deleting">
             The cluster and its workloads are being removed.
@@ -334,7 +292,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         )}
         {!cluster.own && !actions.kubeconfig && !cluster.deleting && (
           <Text size="sm" c="dimmed">
-            This cluster belongs to {cluster.owner}. Only the owner can download its kubeconfig.
+            This cluster belongs to {ownerText(cluster)}. Only the owner can download its kubeconfig.
           </Text>
         )}
         <Card withBorder padding="md" data-testid="facts">
@@ -365,7 +323,6 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
           <Events name={cluster.name} interval={pollInterval(inTransition(cluster) ? [cluster] : [])} />
         </Section>
       </Stack>
-      {dialog === 'extend' && actions.extend && <ExtendDialog cluster={cluster} onClose={close} />}
       {dialog === 'delete' && actions.delete && <DeleteDialog cluster={cluster} onClose={close} onDeleted={onDeleteRequested} />}
       {dialog === 'kubeconfig' && actions.kubeconfig && features && <KubeconfigDialog cluster={cluster} signin={features.signin} temporary={features.temporary} onClose={close} />}
     </>

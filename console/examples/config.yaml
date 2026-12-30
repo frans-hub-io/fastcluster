@@ -19,8 +19,7 @@ profiles:
       memory: 4Gi
       storage: 10Gi
       pods: 30
-    maxTtl: 7d
-    defaultTtl: 1d
+    maxAge: 7d
     storageClasses:
       - name: standard
         default: true
@@ -31,8 +30,7 @@ profiles:
       memory: 16Gi
       storage: 50Gi
       pods: 100
-    maxTtl: 30d
-    defaultTtl: 7d
+    maxAge: 30d
     storageClasses:
       - name: standard
         default: true

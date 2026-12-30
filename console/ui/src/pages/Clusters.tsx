@@ -1,5 +1,5 @@
 import { EmptyState, useCan } from '@franshub/ui-shell';
-import { Alert, Anchor, Button, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, SegmentedControl, Select, SimpleGrid, Stack, Text } from '@mantine/core';
 import { IconPlus, IconStack2 } from '@tabler/icons-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
@@ -9,9 +9,29 @@ import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
-import { formatDateTime, formatRelative } from '../lib/format';
+import { useAnywhere } from '../lib/access';
+import { RESOURCES, shareText } from '../lib/budget';
+import { formatDateTime, formatRelative, ownerText } from '../lib/format';
+import { phaseOf } from '../lib/phase';
+import { percent } from '../lib/quantity';
 
-function columns(showOwner: boolean): Column<Cluster>[] {
+/** The highest share of the budget that Pods and volumes take; `null` when the cluster reports nothing. */
+function usedShare(c: Cluster): number | null {
+  const used = c.used;
+  if (!used) return null;
+  const shares = RESOURCES.map(([key]) => percent(used[key], c.budget[key])).filter((v) => v !== null);
+  return shares.length ? Math.max(...shares) : null;
+}
+
+const SORTS: Record<string, (a: Cluster, b: Cluster) => number> = {
+  name: () => 0,
+  share: (a, b) => (usedShare(b) ?? -1) - (usedShare(a) ?? -1),
+  expires: (a, b) => (a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity) || 0,
+};
+
+const NO_TEAM = 'No team';
+
+function columns(showOwner: boolean, showTeam: boolean): Column<Cluster>[] {
   return [
     {
       label: 'Name',
@@ -23,9 +43,17 @@ function columns(showOwner: boolean): Column<Cluster>[] {
       ),
     },
     { label: 'State', render: (c) => <PhaseBadge cluster={c} /> },
-    ...(showOwner ? [{ label: 'Owner', render: (c: Cluster) => c.owner }] : []),
+    ...(showOwner ? [{ label: 'Owner', render: (c: Cluster) => ownerText(c) }] : []),
+    ...(showTeam ? [{ label: 'Team', render: (c: Cluster) => c.team ?? '—' }] : []),
     { label: 'Profile', render: (c) => c.profile ?? '—' },
     { label: 'Budget', render: (c) => `${c.budget.cpu} CPU · ${c.budget.memory} · ${c.budget.storage}` },
+    {
+      label: 'Used of budget',
+      render: (c) => {
+        const share = usedShare(c);
+        return share === null ? '—' : shareText(share);
+      },
+    },
     { label: 'Expires', render: (c) => <span title={formatDateTime(c.expiresAt)}>{c.expiresAt ? formatRelative(c.expiresAt) : 'never'}</span> },
   ];
 }
@@ -33,8 +61,12 @@ function columns(showOwner: boolean): Column<Cluster>[] {
 export default function ClustersPage() {
   const clusters = useClusters();
   const admin = useCan('clusters:admin');
-  const canCreate = useCan('clusters:create');
+  const canCreate = useAnywhere('clusters:create');
   const [view, setView] = useState('all');
+  const [team, setTeam] = useState<string | null>(null);
+  const [owner, setOwner] = useState<string | null>(null);
+  const [phase, setPhase] = useState<string | null>(null);
+  const [sort, setSort] = useState('name');
   const create = canCreate && (
     <Button component={Link} to="/new" leftSection={<IconPlus size={16} />}>
       New cluster
@@ -46,11 +78,22 @@ export default function ClustersPage() {
       <QueryState query={clusters}>
         {() => {
           const all = clusters.data?.items ?? [];
-          const own = admin && view === 'own';
-          const rows = own ? all.filter((c) => c.own) : all;
+          const others = admin || all.some((c) => !c.own);
+          const own = others && view === 'own';
+          const base = own ? all.filter((c) => c.own) : all;
+          const values = (of: (c: Cluster) => string) => [...new Set(all.map(of))].sort((a, b) => a.localeCompare(b));
+          const teamOf = (c: Cluster) => c.team ?? NO_TEAM;
+          const hasTeams = all.some((c) => c.team);
+          const filters = [
+            { label: 'Team', value: team, set: setTeam, of: teamOf, shown: hasTeams },
+            { label: 'Owner', value: owner, set: setOwner, of: ownerText, shown: others },
+            { label: 'State', value: phase, set: setPhase, of: phaseOf, shown: true },
+          ].filter((f) => f.shown);
+          const rows = base.filter((c) => filters.every((f) => !f.value || f.of(c) === f.value)).sort(SORTS[sort]);
+          const reset = () => (setTeam(null), setOwner(null), setPhase(null));
           return (
             <Stack gap="sm">
-              {admin && (
+              {others && (
                 <SegmentedControl
                   aria-label="Show"
                   value={view}
@@ -63,7 +106,17 @@ export default function ClustersPage() {
                 />
               )}
               {clusters.data?.truncated && <Alert color="yellow">The list is too long. Only the first {all.length} clusters are shown.</Alert>}
-              {rows.length === 0 ? (
+              {all.length > 1 && (
+                <SimpleGrid cols={{ base: 2, md: 4 }} spacing="sm">
+                  {filters.map((f) => (
+                    <Select key={f.label} label={f.label} placeholder="Any" value={f.value} onChange={f.set} data={values(f.of)} clearable searchable={f.label !== 'State'} />
+                  ))}
+                  <Select label="Sort by" value={sort} onChange={(v) => setSort(v ?? 'name')} allowDeselect={false} data={[{ value: 'name', label: 'Name' }, { value: 'share', label: 'Used of budget' }, { value: 'expires', label: 'Ends first' }]} />
+                </SimpleGrid>
+              )}
+              {rows.length === 0 && base.length > 0 ? (
+                <EmptyState icon={<IconStack2 size={26} />} title="No cluster matches" action={<Button variant="default" onClick={reset}>Clear filters</Button>} />
+              ) : rows.length === 0 ? (
                 <EmptyState
                   icon={<IconStack2 size={26} />}
                   title={own ? 'You have no clusters' : 'No clusters'}
@@ -72,7 +125,7 @@ export default function ClustersPage() {
                 />
               ) : (
                 <>
-                  <Records label="Clusters" testId="cluster-row" columns={columns(admin)} rows={rows} rowKey={(c) => c.name} />
+                  <Records label="Clusters" testId="cluster-row" columns={columns(others, hasTeams)} rows={rows} rowKey={(c) => c.name} />
                   <Text size="xs" c="dimmed">
                     This list refreshes by itself.
                   </Text>

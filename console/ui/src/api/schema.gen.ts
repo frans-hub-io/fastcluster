@@ -71,8 +71,7 @@ export interface paths {
         delete: operations["delete_cluster"];
         options?: never;
         head?: never;
-        /** @description Extends the lifetime. ttl counts from creation, must end later than now and than the current end, and is at most the maxTtl of the profile. Needs clusters:update. */
-        patch: operations["extend_cluster"];
+        patch?: never;
         trace?: never;
     };
     "/api/v1/clusters/{name}/events": {
@@ -92,6 +91,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clusters/{name}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update. */
+        post: operations["keep_cluster"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clusters/{name}/kubeconfig": {
         parameters: {
             query?: never;
@@ -101,7 +117,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The kubeconfig of your own cluster. Needs kubeconfig:read. The answer is not cacheable. */
+        /** @description The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable. */
         post: operations["kubeconfig"];
         delete?: never;
         options?: never;
@@ -133,7 +149,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The caller. owner is the name that goes into spec.owner of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name. */
+        /** @description The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name. */
         get: operations["me"];
         put?: never;
         post?: never;
@@ -235,7 +251,7 @@ export interface components {
     schemas: {
         Actions: {
             delete: boolean;
-            extend: boolean;
+            keep: boolean;
             kubeconfig: boolean;
         };
         AuditList: {
@@ -267,6 +283,7 @@ export interface components {
         };
         /** @enum {string} */
         CallerKind: "user" | "token" | "apiToken";
+        /** @description expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end. */
         Cluster: {
             actions: components["schemas"]["Actions"];
             budget: components["schemas"]["Budget"];
@@ -278,15 +295,16 @@ export interface components {
             /** Format: date-time */
             expiresAt?: string | null;
             kubernetesVersion?: string | null;
-            maxTtl?: string | null;
+            /** Format: date-time */
+            lastActivity?: string | null;
             name: string;
             own: boolean;
             owner: string;
+            ownerKind: components["schemas"]["OwnerKind"];
             phase?: string | null;
             podSecurity?: string | null;
             profile?: string | null;
             team?: string | null;
-            ttl?: string | null;
             used?: components["schemas"]["Usage"] | null;
             volumes: components["schemas"]["VolumePolicy"];
         };
@@ -303,6 +321,7 @@ export interface components {
             idleSince?: string | null;
             name: string;
             owner: string;
+            ownerKind: components["schemas"]["OwnerKind"];
             /** Format: double */
             share: number;
             state: string;
@@ -322,7 +341,6 @@ export interface components {
             owner?: string | null;
             profile: string;
             team?: string | null;
-            ttl?: string | null;
         };
         CreateToken: {
             description?: string | null;
@@ -341,7 +359,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "limit_exceeded" | "token_limit" | "unknown_profile" | "invalid_ttl" | "not_an_extension" | "not_extendable" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "limit_exceeded" | "token_limit" | "unknown_profile" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -352,9 +370,6 @@ export interface components {
         };
         EventList: {
             items: components["schemas"]["Event"][];
-        };
-        ExtendCluster: {
-            ttl: string;
         };
         Features: {
             kubeconfig: components["schemas"]["KubeconfigFeatures"];
@@ -426,6 +441,8 @@ export interface components {
         };
         /** @enum {string} */
         OriginKind: "default" | "configuration";
+        /** @enum {string} */
+        OwnerKind: "User" | "Team" | "Robot";
         PermissionChoice: {
             default: boolean;
             description: string;
@@ -433,9 +450,8 @@ export interface components {
         };
         Profile: {
             budget: components["schemas"]["Budget"];
-            defaultTtl: string;
             description: string;
-            maxTtl: string;
+            maxAge: string;
             name: string;
             podSecurity: string;
             storageClasses: components["schemas"]["StorageClass"][];
@@ -714,7 +730,7 @@ export interface operations {
                     "application/json": components["schemas"]["Cluster"];
                 };
             };
-            /** @description bad_request, unknown_profile, invalid_ttl, owner_name_not_supported */
+            /** @description bad_request, unknown_profile, owner_name_not_supported */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -882,73 +898,6 @@ export interface operations {
             };
         };
     };
-    extend_cluster: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExtendCluster"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Cluster"];
-                };
-            };
-            /** @description bad_request, invalid_ttl */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description not_an_extension, not_extendable, conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     cluster_events: {
         parameters: {
             query?: never;
@@ -985,6 +934,60 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    keep_cluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cluster"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the cluster is being deleted */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

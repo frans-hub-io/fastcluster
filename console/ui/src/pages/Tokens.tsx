@@ -13,6 +13,7 @@ import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
 import { useCloseOnLeave } from '../components/useCloseOnLeave';
+import { useAnywhere } from '../lib/access';
 import { formatDateTime, formatRelative } from '../lib/format';
 import { mcpConfig, mcpUrl, TOKEN_PLACEHOLDER, type McpFlavor } from '../lib/mcpConfig';
 import { tokenDescriptionError, tokenNameError } from '../lib/names';
@@ -42,7 +43,7 @@ function CreateDialog({ settings, onClose }: { settings: Info['tokens']; onClose
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [days, setDays] = useState<number | string>(settings.defaultDays);
-  const [permissions, setPermissions] = useState(() => settings.permissions.filter((p) => p.default && p.name !== 'kubeconfig:read').map((p) => p.name));
+  const [permissions, setPermissions] = useState(() => settings.permissions.filter((p) => p.default && p.name !== 'clusters:connect').map((p) => p.name));
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,8 +117,8 @@ function CreateDialog({ settings, onClose }: { settings: Info['tokens']; onClose
               ))}
             </Stack>
           </Checkbox.Group>
-          {permissions.includes('kubeconfig:read') && (
-            <Alert color="yellow">With kubeconfig:read, this token can download the kubeconfig of your clusters.</Alert>
+          {permissions.includes('clusters:connect') && (
+            <Alert color="yellow">With clusters:connect, this token can download the kubeconfig of your clusters.</Alert>
           )}
           {error && (
             <Alert color="red" title="The token was not created" role="alert">
@@ -178,8 +179,8 @@ function RevokeDialog({ token, onClose }: { token: Token; onClose: () => void })
 }
 
 export default function TokensPage() {
-  const canRead = useCan('tokens:read');
-  const canWrite = useCan('tokens:write');
+  const canRead = useAnywhere('tokens:read');
+  const canWrite = useAnywhere('tokens:write');
   const admin = useCan('tokens:admin');
   const info = useInfo();
   const tokens = useTokens();

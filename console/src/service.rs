@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use base64::Engine as _;
-use chrono::{DateTime, Duration, SubsecRound, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use franshub_access::AuditFilter;
 use franshub_http::ApiError;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
@@ -17,8 +17,8 @@ use crate::app::AppState;
 use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label, ttl_seconds};
 use crate::crd::{
-    ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation, LABEL_CLUSTER_UID, OWNER_USER_PREFIX,
-    StorageClass, VirtualCluster, VirtualClusterSpec,
+    ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation,
+    LABEL_CLUSTER_UID, OWNER_USER_PREFIX, Owner, StorageClass, VirtualCluster, VirtualClusterSpec,
 };
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::limits::{self, Amount, belongs, total};
@@ -29,6 +29,8 @@ const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
 const MAX_EVENTS: usize = 100;
 const ATTEMPTS: u32 = 4;
+/// The annotation is written at most this often.
+const KEEP_EVERY: Duration = Duration::minutes(5);
 
 pub async fn detached<T: Send + 'static>(
     f: impl Future<Output = Result<T, ApiError>> + Send + 'static,
@@ -94,6 +96,12 @@ fn volumes(vc: &VirtualCluster) -> VolumePolicy {
     }
 }
 
+/// Written by the console, or by the automation of an administrator. Anything that is not a time counts as absent.
+fn last_activity(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
+    let annotations = vc.metadata.annotations.as_ref()?;
+    parse_time(annotations.get(ANNOTATION_LAST_ACTIVITY)?)
+}
+
 fn expiry(created: Option<DateTime<Utc>>, ttl: Option<&str>) -> Option<DateTime<Utc>> {
     created?.checked_add_signed(Duration::try_seconds(ttl_seconds(ttl?)?)?)
 }
@@ -108,7 +116,7 @@ pub fn expires_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
 
 pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluster {
     let status = vc.status.clone().unwrap_or_default();
-    let own = caller.owns(&vc.spec.owner);
+    let own = vc.spec.owner.person().is_some_and(|p| caller.owns(p));
     let allowed = |a| caller.decide(a, Some(&vc.spec)).is_ok();
     let q = |q: &Quantity| bounded(&q.0, 64);
     let b = &vc.spec.budget;
@@ -125,7 +133,8 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
     let deleting = vc.metadata.deletion_timestamp.is_some();
     model::Cluster {
         name: name_of(vc).to_string(),
-        owner: bounded(&vc.spec.owner, 253),
+        owner: bounded(&vc.spec.owner.name, 253),
+        owner_kind: vc.spec.owner.kind,
         team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         own,
         profile: profile_of(s, vc).map(|p| p.name.clone()),
@@ -147,9 +156,8 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         deleting,
         endpoint: status.endpoint.map(|e| bounded(&e, 512)),
         created_at: created_at(vc),
-        ttl: vc.spec.ttl.clone(),
         expires_at: expires_at(vc),
-        max_ttl: profile_of(s, vc).map(|p| p.max_ttl.clone()),
+        last_activity: last_activity(vc),
         volumes: volumes(vc),
         conditions: status
             .conditions
@@ -165,9 +173,9 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
             })
             .collect(),
         actions: model::Actions {
-            extend: !deleting && allowed(Action::Update),
+            keep: !deleting && allowed(Action::Keep),
             delete: !deleting && allowed(Action::Delete),
-            kubeconfig: !deleting && allowed(Action::Kubeconfig),
+            kubeconfig: !deleting && allowed(Action::Connect),
         },
     }
 }
@@ -279,8 +287,7 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 name: p.name.clone(),
                 description: p.description.clone(),
                 budget: p.budget.clone(),
-                max_ttl: p.max_ttl.clone(),
-                default_ttl: p.initial_ttl().to_string(),
+                max_age: p.max_age.clone(),
                 versions: p.versions.clone(),
                 pod_security: p.pod_security.clone(),
                 storage_classes: p.storage_classes.clone(),
@@ -367,19 +374,6 @@ async fn create_inner(
         }
         None => profile.versions.first().cloned().unwrap_or_default(),
     };
-    let ttl = req.ttl.unwrap_or_else(|| profile.initial_ttl().to_string());
-    let within = ttl_seconds(&ttl)
-        .zip(ttl_seconds(&profile.max_ttl))
-        .is_some_and(|(a, b)| a <= b);
-    if !within {
-        return Err(error(
-            ErrorCode::InvalidTtl,
-            format!(
-                "ttl is hours or days, such as 8h or 7d, at most {}",
-                profile.max_ttl
-            ),
-        ));
-    }
     let b = &profile.budget;
     let q = |v: &str| Quantity(v.to_string());
     let vc = VirtualCluster {
@@ -392,7 +386,7 @@ async fn create_inner(
             ..ObjectMeta::default()
         },
         spec: VirtualClusterSpec {
-            owner: owner.clone(),
+            owner: Owner::user(&owner),
             team: req.team.clone(),
             kubernetes_version: Some(version),
             budget: Budget {
@@ -405,7 +399,7 @@ async fn create_inner(
             isolation: Some(Isolation {
                 pod_security: Some(profile.pod_security.clone()),
             }),
-            ttl: Some(ttl.clone()),
+            ttl: Some(profile.max_age.clone()),
             storage_classes: Some(
                 profile
                     .storage_classes
@@ -450,7 +444,7 @@ async fn create_inner(
         "owner": owner,
         "team": req.team,
         "profile": profile.name,
-        "ttl": ttl,
+        "maxAge": profile.max_age,
         "uid": uid_of(&created),
     });
     if caller.person.as_deref() != Some(owner.as_str()) {
@@ -463,80 +457,43 @@ async fn create_inner(
     Ok(view(s, caller, &created))
 }
 
-pub async fn extend(
-    s: AppState,
-    caller: Caller,
-    name: String,
-    request: Result<model::ExtendCluster, ApiError>,
-) -> Result<model::Cluster, ApiError> {
+/// Records that somebody who may use the cluster still needs it. It does not move the end of the cluster.
+pub async fn keep(s: AppState, caller: Caller, name: String) -> Result<model::Cluster, ApiError> {
     detached(async move {
-        let result = extend_inner(&s, &caller, &name, request).await;
-        refused(&s, &caller, "cluster.update", Some(&name), result).await
+        let result = keep_inner(&s, &caller, &name).await;
+        refused(&s, &caller, "cluster.keep", Some(&name), result).await
     })
     .await
 }
 
-async fn extend_inner(
-    s: &AppState,
-    caller: &Caller,
-    name: &str,
-    request: Result<model::ExtendCluster, ApiError>,
-) -> Result<model::Cluster, ApiError> {
-    let mut request = Some(request);
-    let mut ttl = String::new();
+async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::Cluster, ApiError> {
     for attempt in 1.. {
-        let vc = live(s, caller, Action::Update, name).await?;
-        if let Some(r) = request.take() {
-            ttl = r?.ttl;
-        }
-        let seconds = ttl_seconds(&ttl).ok_or_else(|| {
-            error(
-                ErrorCode::InvalidTtl,
-                "ttl is hours or days, such as 8h or 7d",
-            )
-        })?;
+        let vc = live(s, caller, Action::Keep, name).await?;
         if vc.metadata.deletion_timestamp.is_some() {
             return Err(error(ErrorCode::Conflict, "the cluster is being deleted"));
         }
-        match profile_of(s, &vc) {
-            Some(p) if ttl_seconds(&p.max_ttl).is_some_and(|m| seconds <= m) => {}
-            Some(p) => {
-                return Err(error(
-                    ErrorCode::InvalidTtl,
-                    format!("the profile allows a ttl of at most {}", p.max_ttl),
-                ));
-            }
-            None if caller.has(CLUSTERS_ADMIN) => {}
-            None => {
-                return Err(error(
-                    ErrorCode::NotExtendable,
-                    "the cluster has no known profile; ask an administrator",
-                ));
-            }
+        let now = Utc::now();
+        if last_activity(&vc).is_some_and(|at| at <= now && now - at < KEEP_EVERY) {
+            return Ok(view(s, caller, &vc));
         }
-        let current = expiry(created_at(&vc), vc.spec.ttl.as_deref());
-        let next = expiry(created_at(&vc), Some(&ttl));
-        let later = matches!((current, next), (Some(c), Some(n)) if n > c && n > Utc::now());
-        if !later {
-            return Err(error(
-                ErrorCode::NotAnExtension,
-                "the new ttl, counted from creation, must end later than the current one",
-            ));
-        }
+        let at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
         let version = vc.metadata.resource_version.clone().unwrap_or_default();
-        match s.clusters.set_ttl(name, uid_of(&vc), &version, &ttl).await {
+        let written = s
+            .clusters
+            .set_last_activity(name, uid_of(&vc), &version, &at)
+            .await;
+        match written {
             Ok(updated) => {
                 let _ = s
                     .audit
                     .record(
                         caller,
-                        "cluster.update",
+                        "cluster.keep",
                         Some(name),
                         json!({
-                            "owner": updated.spec.owner,
-                            "team": updated.spec.team,
-                            "ttl": ttl,
-                            "previousTtl": vc.spec.ttl,
+                            "owner": vc.spec.owner.name,
+                            "ownerKind": vc.spec.owner.kind,
+                            "team": vc.spec.team,
                             "uid": uid_of(&vc),
                         }),
                     )
@@ -587,7 +544,8 @@ async fn delete_inner(
                         "cluster.delete",
                         Some(name),
                         json!({
-                            "owner": vc.spec.owner,
+                            "owner": vc.spec.owner.name,
+                            "ownerKind": vc.spec.owner.kind,
                             "team": vc.spec.team,
                             "volumes": volumes(&vc),
                             "uid": uid_of(&vc),
@@ -635,7 +593,7 @@ async fn kubeconfig_inner(
     name: &str,
     request: Result<model::KubeconfigRequest, ApiError>,
 ) -> Result<model::Kubeconfig, ApiError> {
-    let vc = live(s, caller, Action::Kubeconfig, name).await?;
+    let vc = live(s, caller, Action::Connect, name).await?;
     if request?.kind == model::KubeconfigKind::Signin {
         return Err(error(
             ErrorCode::KubeconfigKindUnavailable,
@@ -674,7 +632,7 @@ async fn kubeconfig_inner(
         .ok_or_else(not_ready)?;
     let (subject, expires_at) = certificate(&text).ok_or_else(not_ready)?;
     let now = Utc::now().trunc_subsecs(0);
-    if subject != format!("{OWNER_USER_PREFIX}{}", vc.spec.owner)
+    if subject != format!("{OWNER_USER_PREFIX}{}", vc.spec.owner.name)
         || expires_at <= now
         || expires_at > now + Duration::hours(24) + Duration::minutes(5)
     {
@@ -686,7 +644,8 @@ async fn kubeconfig_inner(
             caller,
             "kubeconfig.download",
             Some(name),
-            json!({"owner": vc.spec.owner, "kind": "temporary", "uid": uid, "expiresAt": expires_at}),
+            json!({"owner": vc.spec.owner.name,
+                            "ownerKind": vc.spec.owner.kind, "kind": "temporary", "uid": uid, "expiresAt": expires_at}),
         )
         .await
         .map_err(|_| unavailable("the audit log"))?;

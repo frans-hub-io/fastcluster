@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { blockers } from './budget';
-import { formatRelative } from './format';
+import { after, blockers, bytesText, severity } from './budget';
+import { anywhere } from './access';
+import { formatRelative, ownerText } from './format';
 import { mcpConfig } from './mcpConfig';
 import { clusterNameError, tokenDescriptionError, tokenNameError } from './names';
 import { FAST_MS, phaseOf, pollInterval, SLOW_MS } from './phase';
 import { parseMilli, percent } from './quantity';
-import { expiryFor, extensionError, ttlError, ttlSeconds } from './ttl';
 
 describe('quantity', () => {
   it('reads Kubernetes quantities', () => {
@@ -26,25 +26,6 @@ describe('quantity', () => {
   });
 });
 
-describe('ttl', () => {
-  it('follows the server rules', () => {
-    expect(ttlSeconds('8h')).toBe(28_800);
-    expect(ttlSeconds('7d')).toBe(604_800);
-    for (const bad of ['0h', '08h', '1m', '1.5d', 'd', '']) expect(ttlSeconds(bad)).toBeNull();
-    expect(ttlError('8d', '7d')).toBe('At most 7d.');
-    expect(ttlError('168h', '7d')).toBeNull();
-  });
-  it('requires a later end for an extension', () => {
-    const now = Date.parse('2026-01-02T00:00:00Z');
-    const cluster = { createdAt: '2026-01-01T00:00:00Z', ttl: '2d', maxTtl: '7d' };
-    expect(extensionError(cluster, '3d', now)).toBeNull();
-    expect(extensionError(cluster, '1d', now)).toMatch(/later/);
-    expect(extensionError(cluster, '8d', now)).toBe('At most 7d.');
-    expect(expiryFor(cluster.createdAt, '1d')?.toISOString()).toBe('2026-01-02T00:00:00.000Z');
-    expect(expiryFor(null, '1d')).toBeNull();
-  });
-});
-
 describe('names', () => {
   it('checks cluster and token names', () => {
     expect(clusterNameError('a')).toBeNull();
@@ -61,9 +42,25 @@ describe('names', () => {
 
 describe('budget, phase, config, me', () => {
   it('names every resource that does not fit', () => {
-    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxTtl: '1d', defaultTtl: '1d', versions: [], podSecurity: 'baseline', storageClasses: [], volumes: 'Delete' as const };
-    expect(blockers(profile, { remaining: { clusters: 1, cpu: '2000m', memory: '4096Mi', storage: '10Gi' } })).toEqual([]);
-    expect(blockers(profile, { remaining: { clusters: 0, cpu: '1', memory: '1Gi', storage: '1Gi' } })).toHaveLength(4);
+    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxAge: '1d', versions: [], podSecurity: 'baseline', storageClasses: [], volumes: 'Delete' as const };
+    expect(blockers(profile, { clusters: 1, cpu: '2000m', memory: '4096Mi', storage: '10Gi' })).toEqual([]);
+    const little = { clusters: 0, cpu: '1', memory: '1Gi', storage: '1Gi' };
+    expect(blockers(profile, little)).toHaveLength(4);
+    expect(blockers(profile, little, 'payments')[1]).toBe('Needs 2 CPU; the team payments has 1 left.');
+    const granted = { clusters: 1, cpu: '500m', memory: '1Gi', storage: '0' };
+    expect(after({ limit: { clusters: 2, cpu: '3', memory: '4Gi', storage: '10Gi' }, granted }, profile).map((r) => [r.before, r.after])).toEqual([
+      ['1', '0'],
+      ['2500m', '500m'],
+      ['3Gi', 'exceeded'],
+      ['10Gi', '0'],
+    ]);
+    expect(bytesText(1536n * 1024n * 1024n * 1000n)).toBe('1536Mi');
+    expect([79.9, 80, 94.9, 95].map(severity)).toEqual(['ok', 'warning', 'warning', 'critical']);
+  });
+  it('finds a permission held in one team only', () => {
+    const me = { name: 'a', kind: 'user' as const, authMethod: 'session' as const, roles: [], permissions: { global: ['a:b'], scopes: { x: ['c:d'] }, allScopes: [] } };
+    expect(['a:b', 'c:d', 'e:f'].map((p) => anywhere(me, p))).toEqual([true, true, false]);
+    expect(anywhere(null, 'a:b')).toBe(false);
   });
   it('polls faster while a cluster changes', () => {
     expect(phaseOf({ deleting: true, phase: 'Ready' })).toBe('Deleting');
@@ -80,5 +77,7 @@ describe('budget, phase, config, me', () => {
   it('formats relative times', () => {
     expect(formatRelative('2026-01-01T03:00:00Z', Date.parse('2026-01-01T00:00:00Z'))).toMatch(/3 hr/);
     expect(formatRelative(null)).toBe('—');
+    expect(ownerText({ owner: 'anna', ownerKind: 'User' })).toBe('anna');
+    expect(ownerText({ owner: 'payments', ownerKind: 'Team' })).toBe('payments (team)');
   });
 });

@@ -140,9 +140,9 @@ pub struct Profile {
     #[serde(default)]
     pub description: String,
     pub budget: Budget,
-    pub max_ttl: String,
+    pub max_age: String,
     #[serde(default)]
-    pub default_ttl: Option<String>,
+    pub idle_timeout: Option<String>,
     #[serde(default = "versions")]
     pub versions: Vec<String>,
     #[serde(default = "pod_security")]
@@ -246,12 +246,6 @@ fn not_negative(raw: &str, what: &str) -> anyhow::Result<()> {
     }
 }
 
-impl Profile {
-    pub fn initial_ttl(&self) -> &str {
-        self.default_ttl.as_deref().unwrap_or(&self.max_ttl)
-    }
-}
-
 impl Config {
     pub fn load(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let path = env(ENV_CONFIG)
@@ -321,15 +315,15 @@ impl Config {
             if !(1..=10_000).contains(&b.pods) {
                 bail!("{at}: pods must be 1 to 10000");
             }
-            if let Some(d) = &p.default_ttl
+            if let Some(d) = &p.idle_timeout
                 && ttl_seconds(d)
-                    .zip(ttl_seconds(&p.max_ttl))
+                    .zip(ttl_seconds(&p.max_age))
                     .is_none_or(|(d, m)| d > m)
             {
-                bail!("{at}: defaultTtl is hours or days, at most maxTtl");
+                bail!("{at}: idleTimeout is hours or days, at most maxAge");
             }
-            if ttl_seconds(&p.max_ttl).is_none() {
-                bail!("{at}: maxTtl is hours or days, such as 8h or 30d");
+            if ttl_seconds(&p.max_age).is_none() {
+                bail!("{at}: maxAge is hours or days, such as 8h or 30d");
             }
             if p.versions.is_empty()
                 || p.versions
@@ -413,7 +407,7 @@ mod tests {
 
     fn profile(storage: &str, rest: &str) -> anyhow::Result<()> {
         let yaml = format!(
-            "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxTtl: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '{storage}', pods: 1}}, {rest}}}]}}"
+            "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '{storage}', pods: 1}}, {rest}}}]}}"
         );
         serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
     }
@@ -440,9 +434,22 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_timeout_is_not_above_the_age() {
+        profile("0", "idleTimeout: 24h").unwrap();
+        for bad in [
+            "idleTimeout: 25h",
+            "idleTimeout: 1w",
+            "maxTtl: 1d",
+            "defaultTtl: 1d",
+        ] {
+            assert!(profile("0", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn volumes_are_deleted_unless_the_profile_keeps_them() {
         let p: Profile = serde_yaml_ng::from_str(
-            "{name: p, maxTtl: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}}",
+            "{name: p, maxAge: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}}",
         )
         .unwrap();
         assert_eq!(p.volumes, VolumePolicy::Delete);

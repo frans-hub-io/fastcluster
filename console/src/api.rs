@@ -60,7 +60,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "meta",
-    description = "The caller. owner is the name that goes into spec.owner of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
+    description = "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
     responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
 pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
     ApiJson(Me {
@@ -124,7 +124,7 @@ pub async fn list_clusters(
     request_body = CreateCluster,
     responses(
         (status = 201, body = Cluster),
-        (status = 400, description = "bad_request, unknown_profile, invalid_ttl, owner_name_not_supported", body = ErrorBody),
+        (status = 400, description = "bad_request, unknown_profile, owner_name_not_supported", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, description = "forbidden, owner_not_allowed, no_owner", body = ErrorBody),
         (status = 404, description = "not_found: the team", body = ErrorBody),
@@ -154,25 +154,22 @@ pub async fn get_cluster(
     service::get(&s, &caller, &name).await.map(ApiJson)
 }
 
-#[utoipa::path(patch, path = "/api/v1/clusters/{name}", tag = "clusters",
-    description = "Extends the lifetime. ttl counts from creation, must end later than now and than the current end, and is at most the maxTtl of the profile. Needs clusters:update.",
+#[utoipa::path(post, path = "/api/v1/clusters/{name}/keep", tag = "clusters",
+    description = "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update.",
     params(("name" = String, Path)),
-    request_body = ExtendCluster,
     responses(
         (status = 200, body = Cluster),
-        (status = 400, description = "bad_request, invalid_ttl", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
-        (status = 409, description = "not_an_extension, not_extendable, conflict", body = ErrorBody),
+        (status = 409, description = "conflict: the cluster is being deleted", body = ErrorBody),
     ))]
-pub async fn extend_cluster(
+pub async fn keep_cluster(
     State(s): State<AppState>,
     caller: Caller,
     Path(name): Path<String>,
-    b: Body<ExtendCluster>,
 ) -> ApiResult<ApiJson<Cluster>> {
-    service::extend(s, caller, name, body(b)).await.map(ApiJson)
+    service::keep(s, caller, name).await.map(ApiJson)
 }
 
 #[utoipa::path(delete, path = "/api/v1/clusters/{name}", tag = "clusters",
@@ -201,7 +198,7 @@ pub async fn cluster_events(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
-    description = "The kubeconfig of your own cluster. Needs kubeconfig:read. The answer is not cacheable.",
+    description = "The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable.",
     params(("name" = String, Path)),
     request_body = KubeconfigRequest,
     responses(
@@ -320,10 +317,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/clusters", get(list_clusters).post(create_cluster))
         .route(
             "/api/v1/clusters/{name}",
-            get(get_cluster)
-                .patch(extend_cluster)
-                .delete(delete_cluster),
+            get(get_cluster).delete(delete_cluster),
         )
+        .route("/api/v1/clusters/{name}/keep", post(keep_cluster))
         .route("/api/v1/clusters/{name}/events", get(cluster_events))
         .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))

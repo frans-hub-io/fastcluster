@@ -20,7 +20,7 @@ const (
 	LabelWorkload = Prefix + "workload"
 	// LabelRetained marks a namespace kept for its volumes.
 	LabelRetained = Prefix + "retained"
-	// AnnotationOwner records the owner on a retained namespace.
+	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
 	AnnotationOwner = Prefix + "owner"
 	// AnnotationSpecHash records the hash of the desired object.
 	AnnotationSpecHash = Prefix + "spec-hash"

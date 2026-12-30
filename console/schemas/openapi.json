@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastCluster console",
-    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:admin, kubeconfig:read, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
+    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:connect, clusters:admin, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -254,7 +254,7 @@
             }
           },
           "400": {
-            "description": "bad_request, unknown_profile, invalid_ttl, owner_name_not_supported",
+            "description": "bad_request, unknown_profile, owner_name_not_supported",
             "content": {
               "application/json": {
                 "schema": {
@@ -446,91 +446,6 @@
             }
           }
         }
-      },
-      "patch": {
-        "tags": [
-          "clusters"
-        ],
-        "description": "Extends the lifetime. ttl counts from creation, must end later than now and than the current end, and is at most the maxTtl of the profile. Needs clusters:update.",
-        "operationId": "extend_cluster",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtendCluster"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Cluster"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "bad_request, invalid_ttl",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "not_an_extension, not_extendable, conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/clusters/{name}/events": {
@@ -590,12 +505,79 @@
         }
       }
     },
+    "/api/v1/clusters/{name}/keep": {
+      "post": {
+        "tags": [
+          "clusters"
+        ],
+        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update.",
+        "operationId": "keep_cluster",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cluster"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the cluster is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clusters/{name}/kubeconfig": {
       "post": {
         "tags": [
           "clusters"
         ],
-        "description": "The kubeconfig of your own cluster. Needs kubeconfig:read. The answer is not cacheable.",
+        "description": "The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable.",
         "operationId": "kubeconfig",
         "parameters": [
           {
@@ -729,7 +711,7 @@
         "tags": [
           "meta"
         ],
-        "description": "The caller. owner is the name that goes into spec.owner of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
+        "description": "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -1083,7 +1065,7 @@
       "Actions": {
         "type": "object",
         "required": [
-          "extend",
+          "keep",
           "delete",
           "kubeconfig"
         ],
@@ -1091,7 +1073,7 @@
           "delete": {
             "type": "boolean"
           },
-          "extend": {
+          "keep": {
             "type": "boolean"
           },
           "kubeconfig": {
@@ -1212,9 +1194,11 @@
       },
       "Cluster": {
         "type": "object",
+        "description": "expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.",
         "required": [
           "name",
           "owner",
+          "ownerKind",
           "own",
           "budget",
           "deleting",
@@ -1264,11 +1248,12 @@
               "null"
             ]
           },
-          "maxTtl": {
+          "lastActivity": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time"
           },
           "name": {
             "type": "string"
@@ -1278,6 +1263,9 @@
           },
           "owner": {
             "type": "string"
+          },
+          "ownerKind": {
+            "$ref": "#/components/schemas/OwnerKind"
           },
           "phase": {
             "type": [
@@ -1298,12 +1286,6 @@
             ]
           },
           "team": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "ttl": {
             "type": [
               "string",
               "null"
@@ -1350,6 +1332,7 @@
         "required": [
           "name",
           "owner",
+          "ownerKind",
           "state",
           "granted",
           "used",
@@ -1378,6 +1361,9 @@
           },
           "owner": {
             "type": "string"
+          },
+          "ownerKind": {
+            "$ref": "#/components/schemas/OwnerKind"
           },
           "share": {
             "type": "number",
@@ -1452,12 +1438,6 @@
             "type": "string"
           },
           "team": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "ttl": {
             "type": [
               "string",
               "null"
@@ -1553,9 +1533,6 @@
           "limit_exceeded",
           "token_limit",
           "unknown_profile",
-          "invalid_ttl",
-          "not_an_extension",
-          "not_extendable",
           "kubeconfig_not_ready",
           "kubeconfig_kind_unavailable",
           "payload_too_large",
@@ -1612,18 +1589,6 @@
             }
           }
         }
-      },
-      "ExtendCluster": {
-        "type": "object",
-        "required": [
-          "ttl"
-        ],
-        "properties": {
-          "ttl": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
       },
       "Features": {
         "type": "object",
@@ -1876,6 +1841,14 @@
           "configuration"
         ]
       },
+      "OwnerKind": {
+        "type": "string",
+        "enum": [
+          "User",
+          "Team",
+          "Robot"
+        ]
+      },
       "PermissionChoice": {
         "type": "object",
         "required": [
@@ -1901,8 +1874,7 @@
           "name",
           "description",
           "budget",
-          "maxTtl",
-          "defaultTtl",
+          "maxAge",
           "versions",
           "podSecurity",
           "storageClasses",
@@ -1912,13 +1884,10 @@
           "budget": {
             "$ref": "#/components/schemas/Budget"
           },
-          "defaultTtl": {
-            "type": "string"
-          },
           "description": {
             "type": "string"
           },
-          "maxTtl": {
+          "maxAge": {
             "type": "string"
           },
           "name": {

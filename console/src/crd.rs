@@ -3,10 +3,13 @@ use std::collections::BTreeMap;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use kube::CustomResource;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 pub const LABEL_CLUSTER_UID: &str = "fastcluster.franshub.io/cluster-uid";
 pub const ANNOTATION_PROFILE: &str = "fastcluster.franshub.io/profile";
 pub const KUBECONFIG_SECRET: &str = "kubeconfig";
+/// The time at which somebody last said that the cluster is in use. Only writers of the host object can set it.
+pub const ANNOTATION_LAST_ACTIVITY: &str = "fastcluster.franshub.io/last-activity";
 pub const OWNER_USER_PREFIX: &str = "fastcluster:";
 pub const KUBERNETES_VERSIONS: &[&str] = &["1.37"];
 
@@ -24,7 +27,7 @@ pub fn system_namespace(cluster: &str) -> String {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualClusterSpec {
-    pub owner: String,
+    pub owner: Owner,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +41,33 @@ pub struct VirtualClusterSpec {
     pub storage_classes: Option<Vec<StorageClass>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_policy: Option<DeletionPolicy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum OwnerKind {
+    User,
+    Team,
+    Robot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    pub kind: OwnerKind,
+    pub name: String,
+}
+
+impl Owner {
+    pub fn user(name: &str) -> Self {
+        Self {
+            kind: OwnerKind::User,
+            name: name.to_string(),
+        }
+    }
+
+    /// The name of the person who owns the cluster; a team or a robot with the same name is somebody else.
+    pub fn person(&self) -> Option<&str> {
+        (self.kind == OwnerKind::User).then_some(self.name.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

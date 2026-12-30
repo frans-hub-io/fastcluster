@@ -24,3 +24,8 @@ export function toInstant(value: string): string {
   const d = new Date(value);
   return value && !Number.isNaN(d.getTime()) ? d.toISOString() : '';
 }
+
+/** An owner that is not a person is named with its kind. */
+export function ownerText(c: { owner: string; ownerKind: 'User' | 'Team' | 'Robot' }): string {
+  return c.ownerKind === 'User' ? c.owner : `${c.owner} (${c.ownerKind.toLowerCase()})`;
+}

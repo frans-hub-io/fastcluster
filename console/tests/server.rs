@@ -49,11 +49,10 @@ async fn a_second_user_cannot_tell_a_foreign_cluster_from_a_missing_one() {
     let r = app.create(&alice, &name).await;
     assert_eq!(r.status, 201, "{}", r.text);
     app.operator(&name, None, None).await;
-    let routes: [(Method, &str, Option<Value>); 7] = [
+    let routes: [(Method, &str, Option<Value>); 6] = [
         (Method::GET, "", None),
         (Method::DELETE, "", None),
-        (Method::PATCH, "", Some(json!({"ttl": "7d"}))),
-        (Method::PATCH, "", Some(json!({}))),
+        (Method::POST, "/keep", None),
         (Method::GET, "/events", None),
         (
             Method::POST,
@@ -154,7 +153,7 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
     let (agent, _) = app
         .api_token(
             &admin,
-            &["clusters:read", "clusters:admin", "kubeconfig:read"],
+            &["clusters:read", "clusters:admin", "clusters:connect"],
         )
         .await;
     assert_eq!(app.kubeconfig(&agent, &name).await.status, 403);
@@ -304,7 +303,7 @@ async fn tokens_are_a_subset_of_their_owner_and_follow_it() {
     assert_eq!(me.body["authMethod"], "managedToken");
 
     let (full, _) = app
-        .api_token(&session, &["clusters:read", "kubeconfig:read"])
+        .api_token(&session, &["clusters:read", "clusters:connect"])
         .await;
     let r = app
         .mcp(&full, "get_kubeconfig", json!({"name": name}))
@@ -492,7 +491,7 @@ async fn browser_sign_in_works_and_no_secret_reaches_logs_or_audit() {
             Method::POST,
             "/api/v1/tokens",
             &with(true),
-            Some(json!({"name": "ci", "permissions": ["clusters:read", "kubeconfig:read"]})),
+            Some(json!({"name": "ci", "permissions": ["clusters:read", "clusters:connect"]})),
         )
         .await;
     let token = r.body["token"].as_str().unwrap().to_string();
@@ -607,7 +606,7 @@ async fn mcp_refuses_foreign_origins_hosts_and_cookies() {
 }
 
 #[tokio::test]
-async fn lifecycle_events_extension_and_limits_of_requests() {
+async fn lifecycle_events_keeping_and_limits_of_requests() {
     let env = env_or_skip!();
     let app = env.app().await;
     let judy = app.idp.jwt(&unique("judy"), &["dev"]);
@@ -620,7 +619,24 @@ async fn lifecycle_events_extension_and_limits_of_requests() {
         )
         .await;
     assert_eq!(r.status, 201, "{}", r.text);
-    assert_eq!(r.body["ttl"], "1d", "{}", r.text);
+    let created: chrono::DateTime<chrono::Utc> =
+        r.body["createdAt"].as_str().unwrap().parse().unwrap();
+    let end = r.body["expiresAt"].clone();
+    let days = end
+        .as_str()
+        .unwrap()
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap()
+        - created;
+    assert_eq!(days.num_days(), 7, "the maxAge of the profile: {}", r.text);
+    let r = app
+        .post(
+            "/api/v1/clusters",
+            &judy,
+            json!({"name": unique("life"), "profile": "small", "ttl": "9d"}),
+        )
+        .await;
+    assert_eq!(r.status, 422, "a caller does not choose the lifetime");
     let r = app
         .create(&app.idp.jwt(&unique("kim"), &["dev"]), &name)
         .await;
@@ -643,18 +659,29 @@ async fn lifecycle_events_extension_and_limits_of_requests() {
     );
 
     let path = format!("/api/v1/clusters/{name}");
-    for (ttl, status, want) in [
-        ("8d", 400, "invalid_ttl"),
-        ("1w", 400, "invalid_ttl"),
-        ("1h", 409, "not_an_extension"),
-        ("3d", 200, ""),
-        ("2d", 409, "not_an_extension"),
-    ] {
-        let r = app
-            .call(Method::PATCH, &path, &judy, Some(json!({"ttl": ttl})))
-            .await;
-        assert_eq!((r.status, code(&r)), (status, want), "{ttl}: {}", r.text);
-    }
+    assert_eq!(
+        app.get(&path, &judy).await.body["lastActivity"],
+        Value::Null
+    );
+    let keep = format!("{path}/keep");
+    let first = app.post(&keep, &judy, json!({})).await;
+    assert!(first.body["lastActivity"].is_string(), "{}", first.text);
+    assert_eq!(
+        first.body["expiresAt"], end,
+        "keeping does not move the end"
+    );
+    let r = app.mcp(&judy, "keep_cluster", json!({"name": name})).await;
+    let again = &r.body["result"]["structuredContent"];
+    assert_eq!(
+        again["lastActivity"], first.body["lastActivity"],
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        app.audit_events("cluster.keep").await.len(),
+        1,
+        "one write in five minutes"
+    );
     assert_eq!(app.get(&path, &judy).await.body["name"], name);
     let issued = app.operator(&name, None, None).await;
     app.event(&issued.uid, &name, &"long ".repeat(200)).await;

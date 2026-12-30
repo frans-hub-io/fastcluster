@@ -24,7 +24,7 @@ pub const CLUSTERS_CREATE: &str = "clusters:create";
 pub const CLUSTERS_UPDATE: &str = "clusters:update";
 pub const CLUSTERS_DELETE: &str = "clusters:delete";
 pub const CLUSTERS_ADMIN: &str = "clusters:admin";
-pub const KUBECONFIG_READ: &str = "kubeconfig:read";
+pub const CLUSTERS_CONNECT: &str = "clusters:connect";
 pub const TOKENS_READ: &str = "tokens:read";
 pub const TOKENS_WRITE: &str = "tokens:write";
 pub const TOKENS_ADMIN: &str = "tokens:admin";
@@ -36,10 +36,13 @@ pub fn catalog() -> anyhow::Result<Catalog> {
     Ok(Catalog::builder()
         .permission(CLUSTERS_READ, "Read your own virtual clusters")
         .permission(CLUSTERS_CREATE, "Create virtual clusters")
-        .permission(CLUSTERS_UPDATE, "Extend virtual clusters")
+        .permission(
+            CLUSTERS_UPDATE,
+            "Keep virtual clusters: say that they are still in use",
+        )
         .permission(CLUSTERS_DELETE, "Delete virtual clusters")
         .permission(
-            KUBECONFIG_READ,
+            CLUSTERS_CONNECT,
             "Download the kubeconfig of your own cluster",
         )
         .permission(
@@ -64,7 +67,7 @@ pub fn catalog() -> anyhow::Result<Catalog> {
                 CLUSTERS_CREATE,
                 CLUSTERS_UPDATE,
                 CLUSTERS_DELETE,
-                KUBECONFIG_READ,
+                CLUSTERS_CONNECT,
                 TOKENS_READ,
                 TOKENS_WRITE,
             ],
@@ -157,18 +160,18 @@ pub struct Caller {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Read,
-    Update,
+    Keep,
     Delete,
-    Kubeconfig,
+    Connect,
 }
 
 impl Action {
     pub fn permission(self) -> &'static str {
         match self {
             Action::Read => CLUSTERS_READ,
-            Action::Update => CLUSTERS_UPDATE,
+            Action::Keep => CLUSTERS_UPDATE,
             Action::Delete => CLUSTERS_DELETE,
-            Action::Kubeconfig => KUBECONFIG_READ,
+            Action::Connect => CLUSTERS_CONNECT,
         }
     }
 }
@@ -235,13 +238,13 @@ impl Caller {
         self.require_anywhere(permission)?;
         let spec = cluster.ok_or_else(|| not_found("cluster"))?;
         let in_team = |p: &str| spec.team.as_deref().is_some_and(|t| self.in_team(p, t));
-        let own = self.owns(&spec.owner);
+        let own = spec.owner.person().is_some_and(|p| self.owns(p));
         let admin = self.has(CLUSTERS_ADMIN);
         let lead = in_team(TEAMS_LEAD) && in_team(CLUSTERS_READ);
         if !own && !admin && !lead {
             return Err(not_found("cluster"));
         }
-        if !own && action == Action::Kubeconfig {
+        if !own && action == Action::Connect {
             return Err(error(
                 ErrorCode::Forbidden,
                 "only the owner of a cluster can download its kubeconfig",

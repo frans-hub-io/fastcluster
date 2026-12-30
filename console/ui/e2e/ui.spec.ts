@@ -29,7 +29,7 @@ for (const theme of ['dark', 'light'] as const) {
       consoleGuard.allow(/status of 404 .*clusters\/web-preview/);
       await visit(page, '/');
       await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
-      await expect(page.getByTestId('cluster-row')).toHaveCount(2);
+      await expect(page.getByTestId('cluster-row')).toHaveCount(4);
       await check(page, 'clusters');
       await shot(page, 'clusters');
 
@@ -61,10 +61,10 @@ for (const theme of ['dark', 'light'] as const) {
       expect(await stored(page)).not.toContain('kind: Config');
       await page.getByRole('button', { name: 'Done' }).click();
 
-      await page.getByRole('button', { name: 'Extend' }).click();
-      await check(page, 'extend');
-      await shot(page, 'extend');
-      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('button', { name: 'Keep' }).click();
+      await expect(page.getByText(/It still ends/)).toBeVisible();
+      await check(page, 'kept');
+      await shot(page, 'kept');
 
       await page.getByRole('button', { name: 'Delete' }).click();
       await page.getByRole('textbox', { name: /Type the cluster name/ }).fill('web-preview');
@@ -84,7 +84,7 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'tokens');
       await page.getByRole('button', { name: 'Create token' }).click();
       await page.getByRole('textbox', { name: /^Name/ }).fill('agent');
-      await expect(page.getByRole('checkbox', { name: /kubeconfig:read/ })).not.toBeChecked();
+      await expect(page.getByRole('checkbox', { name: /clusters:connect/ })).not.toBeChecked();
       await check(page, 'token form');
       await shot(page, 'token-form');
       await page.getByRole('button', { name: 'Create', exact: true }).click();
@@ -114,6 +114,52 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByRole('heading', { name: 'Your access' })).toBeVisible();
       await check(page, 'about');
       await shot(page, 'about');
+    });
+
+    test('usage and overview as an administrator', async ({ page }) => {
+      await visit(page, '/');
+      await nav(page, 'Overview');
+      await expect(page.getByTestId('idle')).toContainText('checkout-tests');
+      await check(page, 'overview');
+      await shot(page, 'overview');
+      await nav(page, 'Usage');
+      await expect(page.getByTestId('quota')).toBeVisible();
+      await check(page, 'usage mine');
+      await shot(page, 'usage-mine');
+      await page.getByText('All', { exact: true }).click();
+      await expect(page.getByTestId('usage-subject')).toHaveCount(6);
+      await check(page, 'usage all');
+      await shot(page, 'usage-all');
+      await page.getByRole('link', { name: 'sam@example.com' }).click();
+      await expect(page.getByRole('heading', { name: 'Quota of sam@example.com' })).toBeVisible();
+      await check(page, 'usage person');
+      await shot(page, 'usage-person');
+    });
+
+    test('a team lead sees the team, and a team limit refuses a profile', async ({ page }) => {
+      await visit(page, '/?mockRole=lead');
+      await expect(page.getByTestId('cluster-row')).toHaveCount(2);
+      await check(page, 'lead clusters');
+      await shot(page, 'lead-clusters');
+      await page.goto('/usage?scope=team%3Apayments');
+      await expect(page.getByTestId('usage-member')).toHaveCount(2);
+      await check(page, 'usage team');
+      await shot(page, 'usage-team');
+      await visit(page, '/new');
+      await page.getByRole('combobox', { name: 'Team' }).click();
+      await page.getByRole('option', { name: 'payments' }).click();
+      await expect(page.getByTestId('profile-large')).toContainText('the team payments has 20Gi left');
+      await check(page, 'new cluster in a team');
+      await shot(page, 'new-cluster-team');
+    });
+
+    test('a member sees totals only', async ({ page }) => {
+      await visit(page, '/?mockRole=developer');
+      await page.goto('/usage?scope=team%3Apayments');
+      await expect(page.getByText(/visible to the leads of the team/)).toBeVisible();
+      await expect(page.locator('body')).not.toContainText('sam@example.com');
+      await check(page, 'usage member');
+      await shot(page, 'usage-member');
     });
 
     test('a viewer cannot create', async ({ page }) => {
@@ -175,7 +221,7 @@ test('header controls take a 44 px touch on a phone', async ({ page }, info) => 
 
 test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/tokens', '/audit', '/about']) {
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/audit', '/about']) {
     await visit(page, url);
     await check(page, `360 ${url}`);
   }

@@ -106,7 +106,7 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	before := ns.DeepCopy()
 	ns.Labels[names.LabelRetained] = "true"
-	ns.Annotations = merge(ns.Annotations, map[string]string{names.AnnotationOwner: vc.Spec.Owner})
+	ns.Annotations = merge(ns.Annotations, map[string]string{names.AnnotationOwner: string(vc.Spec.Owner.Kind) + "/" + vc.Spec.Owner.Name})
 	if err := r.Patch(ctx, ns, client.MergeFrom(before)); err != nil {
 		return false, err
 	}

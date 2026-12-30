@@ -149,7 +149,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     assert_eq!(view.status, 200, "{}", view.text);
     assert_eq!(
         view.body["actions"],
-        json!({"extend": true, "delete": true, "kubeconfig": false})
+        json!({"keep": true, "delete": true, "kubeconfig": false})
     );
     for name in [&own, &c] {
         for method in [Method::GET, Method::DELETE] {
@@ -179,8 +179,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
         "a developer of a team only creates in the team"
     );
 
-    let body = Some(json!({"ttl": "3d"}));
-    let r = app.call(Method::PATCH, &path, &lead, body).await;
+    let r = app.post(&format!("{path}/keep"), &lead, json!({})).await;
     assert_eq!(r.status, 200, "{}", r.text);
     let r = app.call(Method::DELETE, &path, &lead, None).await;
     assert_eq!(r.status, 202, "{}", r.text);
@@ -323,4 +322,52 @@ async fn a_cluster_without_pods_is_idle_since_the_last_one() {
         .unwrap();
     let since: chrono::DateTime<chrono::Utc> = idle().await.as_str().unwrap().parse().unwrap();
     assert_eq!(since.timestamp(), later.timestamp());
+}
+
+#[tokio::test]
+async fn a_cluster_of_a_team_or_a_robot_counts_against_the_team_only() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann = app.idp.jwt(&app.pay, &["dev", "pay"]);
+    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let (shared, robot, mine) = (unique("s"), unique("r"), unique("m"));
+    app.kubectl_create_for(&shared, ("Team", &app.pay), &app.pay)
+        .await;
+    app.kubectl_create_for(&robot, ("Robot", &app.pay), &app.pay)
+        .await;
+    assert_eq!(app.create_in(&ann, &mine, &app.pay).await.status, 201);
+    app.cached(&[&mine]).await;
+
+    let own = app.get("/api/v1/usage", &ann).await;
+    assert_eq!(own.body["quota"]["granted"]["clusters"], 1, "{}", own.text);
+    assert_eq!(names(&own.body["clusters"]), [mine.as_str()]);
+    for name in [&shared, &robot] {
+        for path in ["", "/kubeconfig"] {
+            let url = format!("/api/v1/clusters/{name}{path}");
+            let r = if path.is_empty() {
+                app.get(&url, &ann).await
+            } else {
+                app.post(&url, &ann, json!({"kind": "temporary"})).await
+            };
+            assert_eq!(r.status, 404, "a person named like the owner: {}", r.text);
+        }
+    }
+    let team = app
+        .get(&format!("/api/v1/usage?scope=team:{}", app.pay), &lead)
+        .await;
+    assert_eq!(
+        team.body["quota"]["granted"]["clusters"], 3,
+        "{}",
+        team.text
+    );
+    assert_eq!(names(&team.body["members"]), [app.pay.as_str()]);
+    assert_eq!(team.body["members"][0]["granted"]["clusters"], 1);
+
+    assert_eq!(
+        app.create_in(&ann, &unique("m"), &app.pay).await.status,
+        201
+    );
+    let r = app.create_in(&ann, &unique("m"), &app.pay).await;
+    assert_eq!((r.status, code(&r)), (409, "limit_exceeded"), "{}", r.text);
+    assert_eq!(r.body["details"]["of"], format!("team:{}", app.pay));
 }

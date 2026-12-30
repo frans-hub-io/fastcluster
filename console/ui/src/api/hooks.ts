@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, Token, TokenList } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -13,6 +13,8 @@ export const qk = {
   cluster: (name: string) => ['cluster', name] as const,
   events: (name: string) => ['events', name] as const,
   tokens: ['tokens'] as const,
+  teams: ['teams'] as const,
+  usage: (scope: string) => ['usage', scope] as const,
   audit: (f: AuditFilters) => ['audit', f] as const,
 };
 
@@ -29,6 +31,21 @@ export function useInfo() {
 
 export function useProfiles(enabled = true) {
   return useQuery({ queryKey: qk.profiles, queryFn: () => request<ProfileList>(`${API}/profiles`), enabled, staleTime: 0 });
+}
+
+export function useTeams(enabled = true) {
+  return useQuery({ queryKey: qk.teams, queryFn: () => request<TeamList>(`${API}/teams`), enabled, staleTime: 0 });
+}
+
+export function useUsage(scope: string, enabled = true) {
+  return useQuery({
+    queryKey: qk.usage(scope),
+    queryFn: () => request<UsageReport>(withQuery(`${API}/usage`, { scope })),
+    enabled,
+    staleTime: 0,
+    refetchInterval: SLOW_MS,
+    refetchOnWindowFocus: true,
+  });
 }
 
 export async function fetchAllClusters(): Promise<{ items: Cluster[]; truncated: boolean }> {
@@ -84,14 +101,15 @@ export function useCreateCluster() {
       qc.setQueryData(qk.cluster(c.name), c);
       void qc.invalidateQueries({ queryKey: qk.clusters });
       void qc.invalidateQueries({ queryKey: qk.profiles });
+      void qc.invalidateQueries({ queryKey: qk.teams });
     },
   });
 }
 
-export function useExtendCluster(name: string) {
+export function useKeepCluster(name: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ttl: string) => request<Cluster>(clusterPath(name), { method: 'PATCH', json: { ttl } }),
+    mutationFn: () => request<Cluster>(`${clusterPath(name)}/keep`, { method: 'POST' }),
     onSuccess: (c) => {
       qc.setQueryData(qk.cluster(name), c);
       void qc.invalidateQueries({ queryKey: qk.clusters });

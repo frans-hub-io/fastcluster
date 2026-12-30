@@ -8,7 +8,7 @@ export async function startMocks(): Promise<void> {
   if (role) window.sessionStorage.setItem(ROLE_KEY, role);
   const chosen = window.sessionStorage.getItem(ROLE_KEY);
   persistMockState({
-    ...(chosen === 'viewer' || chosen === 'developer' || chosen === 'admin' ? { role: chosen } : {}),
+    ...(chosen === 'viewer' || chosen === 'developer' || chosen === 'lead' || chosen === 'admin' ? { role: chosen } : {}),
     signedOut: chosen === 'anon' || chosen === 'nosso',
     ssoOff: chosen === 'nosso',
   });

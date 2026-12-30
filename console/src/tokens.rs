@@ -4,7 +4,9 @@ use franshub_http::ApiError;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::access::{Caller, KUBECONFIG_READ, TEAMS_LEAD, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE};
+use crate::access::{
+    CLUSTERS_CONNECT, Caller, TEAMS_LEAD, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE,
+};
 use crate::app::AppState;
 use crate::db::Grant;
 use crate::error::{ErrorCode, error, not_found, unavailable};
@@ -29,7 +31,7 @@ pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
             name: p.permission.as_str().to_string(),
             description: p.description.clone(),
             default: !p.global_only
-                && ![KUBECONFIG_READ, TOKENS_WRITE, TEAMS_LEAD].contains(&p.permission.as_str()),
+                && ![CLUSTERS_CONNECT, TOKENS_WRITE, TEAMS_LEAD].contains(&p.permission.as_str()),
         })
         .collect()
 }

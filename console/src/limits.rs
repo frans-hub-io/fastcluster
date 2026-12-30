@@ -116,9 +116,11 @@ pub fn total<'a>(
     clusters.map(of).fold(Amount::default(), Amount::plus)
 }
 
+/// A cluster of a person counts against that person and, when set, the team. One of a team or a robot counts against the
+/// team only.
 pub fn belongs(vc: &VirtualCluster, kind: LimitKind, name: &str) -> bool {
     match kind {
-        LimitKind::Owner => vc.spec.owner == name,
+        LimitKind::Owner => vc.spec.owner.person() == Some(name),
         LimitKind::Team => vc.spec.team.as_deref() == Some(name),
     }
 }

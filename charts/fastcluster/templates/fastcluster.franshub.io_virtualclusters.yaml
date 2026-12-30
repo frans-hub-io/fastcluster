@@ -18,7 +18,7 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.owner
+    - jsonPath: .spec.owner.name
       name: Owner
       type: string
     - jsonPath: .status.phase
@@ -196,12 +196,30 @@ spec:
                 - "1.37"
                 type: string
               owner:
-                description: Owner is the user who gets cluster-admin inside the virtual
-                  cluster.
-                maxLength: 253
-                minLength: 1
-                pattern: ^[A-Za-z0-9][A-Za-z0-9._%+@-]*$
-                type: string
+                description: Owner answers for the cluster.
+                properties:
+                  kind:
+                    description: Kind is User, Team or Robot.
+                    enum:
+                    - User
+                    - Team
+                    - Robot
+                    type: string
+                  name:
+                    description: Name of the person, the team or the robot.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: the name of a user has letters, digits and . _ % + @ -
+                    and starts with a letter or digit
+                  rule: self.kind != 'User' || self.name.matches('^[A-Za-z0-9][A-Za-z0-9._%+@-]*$')
+                - message: the name of a team or a robot is a DNS label
+                  rule: self.kind == 'User' || (size(self.name) <= 63 && self.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
               storageClasses:
                 description: StorageClasses are the host StorageClasses that the developer
                   may use. Unset means no volumes.
@@ -231,8 +249,8 @@ spec:
                   rule: self.filter(c, has(c.default) && c.default).size() <= 1
               team:
                 description: |-
-                  Team is the team whose quota this cluster also counts against. It gives nobody rights and cannot be set, changed
-                  or removed after creation.
+                  Team is the team whose quota this cluster counts against. It gives nobody rights by itself. It can be set once and
+                  never changes after that. The owner kinds Team and Robot need it.
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
@@ -246,9 +264,12 @@ spec:
             - owner
             type: object
             x-kubernetes-validations:
-            - message: team is immutable
-              rule: has(self.team) == has(oldSelf.team) && (!has(self.team) || self.team
-                == oldSelf.team)
+            - message: team cannot change once it is set
+              rule: '!has(oldSelf.team) || (has(self.team) && self.team == oldSelf.team)'
+            - message: an owner of the kind Team or Robot needs team
+              rule: self.owner.kind == 'User' || has(self.team)
+            - message: team must be the owner
+              rule: self.owner.kind != 'Team' || !has(self.team) || self.team == self.owner.name
           status:
             description: VirtualClusterStatus is the observed state.
             properties:

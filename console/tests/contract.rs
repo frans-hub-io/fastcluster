@@ -22,7 +22,7 @@ fn every_mcp_tool_of_the_specification_exists() {
             "get_cluster",
             "get_usage",
             "create_cluster",
-            "extend_cluster",
+            "keep_cluster",
             "delete_cluster",
             "get_kubeconfig"
         ]

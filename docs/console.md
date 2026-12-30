@@ -28,20 +28,21 @@ connects to a virtual API server.
 ## 3. Who may do what
 
 People sign in with OIDC (authorization code with PKCE). The same provider and user name claim are configured for the
-virtual API servers, so the name in the console, in `spec.owner` and inside the virtual cluster is one and the same.
+virtual API servers, so the name in the console, in `spec.owner.name` and inside the virtual cluster is one and the same.
 
 | Permission | viewer | developer | team-lead | admin |
 |---|---|---|---|---|
 | `clusters:read` | own | own | own, team | all |
 | `clusters:create` | | own | | all |
 | `clusters:update`, `clusters:delete` | | own | own, team | all |
-| `kubeconfig:read` | | own | | own |
+| `clusters:connect` | | own | | own |
 | `tokens:read`, `tokens:write` | own | own | | all |
 | `usage:read` (names behind the totals) | | | team | all |
 | `teams:lead` (`clusters:*` reach other members) | | | team | |
 | `audit:read` | | | | all |
 
-- "Own" means that `spec.owner` equals the signed-in name. The server sets `spec.owner`; a request cannot choose it, except
+- "Own" means that `spec.owner` has the kind `User` and the signed-in name. A team or a robot of the same name is somebody
+  else. The server sets `spec.owner`, for now always with the kind `User`; a request cannot choose it, except
   one from an administrator, which is audited with both names.
 - An administrator can delete any cluster but cannot fetch somebody else's kubeconfig.
 - A cluster of somebody else answers `404`, the same as one that does not exist.
@@ -49,10 +50,18 @@ virtual API servers, so the name in the console, in `spec.owner` and inside the 
 ### Self-service stays inside a budget
 
 Developers choose a **profile**, not free numbers. The administrator defines profiles in the configuration: name, budget,
-largest TTL, versions, storage classes, and what happens to volumes. A profile with storage names at least one class, because
+largest age, versions, storage classes, and what happens to volumes. A profile with storage names at least one class, because
 a cluster without classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the
 default of the resource, unless the profile says `volumes: Retain`. `limits.clustersPerOwner` and `limits.totalPerOwner`
-(CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL, so parallel requests cannot pass it together.
+(CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL,
+so parallel requests cannot pass it together.
+
+### Lifetime
+
+The profile sets it, not the caller. `maxAge` becomes `spec.ttl`: the cluster is deleted at that age and nothing moves the
+end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs the cluster, at
+most once in five minutes. `idleTimeout` of a profile is checked but has no effect until the operator can delete idle
+clusters, so the interface shows no such deadline.
 
 ## 4. Kubeconfig
 
@@ -61,13 +70,13 @@ default of the resource, unless the profile says `volumes: Retain`. `limits.clus
 | Sign-in (default, stage 6) | Address, CA and an `exec` entry that signs in through the browser. **No secret inside** | People |
 | Temporary | A client certificate valid for at most 24 hours | CI and agents without a browser |
 
-Downloading the temporary kind needs `kubeconfig:read`, is audited, and answers with `Cache-Control: no-store`. The interface
+Downloading the temporary kind needs `clusters:connect`, is audited, and answers with `Cache-Control: no-store`. The interface
 says when it expires. It is never shown in a log, an audit event or an error.
 
 ## 5. Tokens
 
 Created on the **Tokens** page for MCP and the REST API. The value has the prefix `fc_`, is shown once and stored as a SHA-256
-hash. Every token has an expiry date, a name and a subset of its owner's permissions. `kubeconfig:read` is not selected by
+hash. Every token has an expiry date, a name and a subset of its owner's permissions. `clusters:connect` is not selected by
 default. A token never outlives the rights of its owner; revoking works at once on the replica that serves the request and
 on others within the cache time. The page also shows a ready MCP client configuration.
 
@@ -80,10 +89,10 @@ on others within the cache time. The page also shows a ready MCP client configur
 | `list_profiles` | no | `clusters:read` |
 | `list_clusters`, `get_cluster` (status, budget use, conditions, events) | no | `clusters:read` |
 | `get_usage` (scope) | no | the rights of the scope, section 11 |
-| `create_cluster` (name, profile, ttl, team) | yes | `clusters:create` |
-| `extend_cluster` (name, ttl) | yes | `clusters:update` |
+| `create_cluster` (name, profile, team) | yes | `clusters:create` |
+| `keep_cluster` (name) | yes | `clusters:update` |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
-| `get_kubeconfig` (temporary kind) | no | `kubeconfig:read` |
+| `get_kubeconfig` (temporary kind) | no | `clusters:connect` |
 
 An agent works inside the cluster with `kubectl` and the kubeconfig. There is no "run any command" tool. Text that comes from a
 virtual cluster is returned as data, shortened and marked as untrusted.
@@ -98,7 +107,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (state, budget use, conditions, events, kubeconfig, extend, delete), New cluster, Tokens, Audit, About.
+Pages: Clusters, Cluster (state, budget use, conditions, events, kubeconfig, keep, delete), New cluster, Tokens, Audit, About.
 Dark by default with a remembered light theme, usable from 360 px width, checked with Playwright and axe.
 
 ## 9. REST API
@@ -108,7 +117,8 @@ Dark by default with a remembered light theme, usable from 360 px width, checked
 | `GET /api/v1/info`, `GET /api/v1/me` | Version, features, the caller |
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
-| `GET, PATCH, DELETE /api/v1/clusters/{name}` | Read, extend, delete |
+| `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
+| `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `POST /api/v1/clusters/{name}/kubeconfig` | `{"kind": "signin"}` or `{"kind": "temporary"}`. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
@@ -125,7 +135,7 @@ Metrics, health and readiness listen on a separate port.
 | 7 | REST API, sign-in, profiles, tokens, audit | A user signs in through a real OIDC provider, creates a cluster and downloads a kubeconfig that works; a second user gets `404` for it; both are in the audit log |
 | 8 | Interface | The same path in a browser at 390 and 1440 px, without axe violations |
 | 8a | Quotas and usage (section 11) | A member, a team lead and an administrator each see exactly their part; a create that would pass a team limit is refused under parallel requests |
-| 9 | MCP | An MCP client creates, reads and deletes a cluster with a token from the interface; a token without `kubeconfig:read` is refused |
+| 9 | MCP | An MCP client creates, reads and deletes a cluster with a token from the interface; a token without `clusters:connect` is refused |
 
 Stage 7 can be built before stages 2 to 6, because it needs only the CRD. The kubeconfig of the first kind waits for stage 6.
 
@@ -151,14 +161,15 @@ interface and stored in PostgreSQL), requests for more and their approval, histo
 
 ### Teams
 
-- `spec.team` of a `VirtualCluster` is optional and immutable. The console sets it from the choice of the caller, who needs
+- `spec.team` of a `VirtualCluster` is optional. It can be set once and never changes after that. The console sets it from the choice of the caller, who needs
   `clusters:create` in that team. Without a team a cluster counts against the owner only, and needs `clusters:create` globally.
 - A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. It exists as soon as a binding names
   it; `scopes: ["*"]` means every such team. A global binding gives no rights in teams, except to an administrator.
 - Role `team-lead`: `clusters:read`, `clusters:update`, `clusters:delete`, `usage:read` and `teams:lead` in the team.
-  `teams:lead` is what extends the cluster permissions to other members; a `developer` of a team has only their own clusters.
+  `teams:lead` is what widens the cluster permissions to other members; a `developer` of a team has only their own clusters.
   The kubeconfig of others is never included.
-- A cluster of a team counts against the owner and against the team. Both checks run under the lock of section 3.
+- A cluster owned by a person counts against that person and, when `spec.team` is set, against the team. One owned by a team
+  or a robot counts against the team only. All checks run under the lock of section 3.
 - A member without `usage:read` sees the totals of the team, because they explain a refusal, but not the names behind them.
 - Reading `spec.team` never gives rights: a team that no binding names is visible to administrators only.
 

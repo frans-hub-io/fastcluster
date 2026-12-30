@@ -1,29 +1,39 @@
-import type { AuditRecord, Cluster, Info, Me, Profile, Token } from '../api/types';
+import type { AuditRecord, Cluster, Info, Me, Profile, Token, Totals } from '../api/types';
 
-export type MockRole = 'admin' | 'developer' | 'viewer';
+export type MockRole = 'admin' | 'developer' | 'viewer' | 'lead';
 
-const ALL = ['audit:read', 'clusters:admin', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'kubeconfig:read', 'tokens:admin', 'tokens:read', 'tokens:write'];
+const ALL = ['audit:read', 'clusters:admin', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'clusters:connect', 'tokens:admin', 'tokens:read', 'tokens:write', 'usage:read'];
+const DEVELOPER = ['clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'clusters:connect', 'tokens:read', 'tokens:write'];
+const LEAD = ['clusters:delete', 'clusters:read', 'clusters:update', 'teams:lead', 'usage:read'];
 const PERMISSIONS: Record<MockRole, string[]> = {
   admin: ALL,
-  developer: ['clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update', 'kubeconfig:read', 'tokens:read', 'tokens:write'],
+  developer: DEVELOPER,
+  lead: DEVELOPER,
   viewer: ['clusters:read', 'tokens:read', 'tokens:write'],
 };
 const DESCRIPTIONS: Record<string, string> = {
   'clusters:read': 'Read your own virtual clusters',
   'clusters:create': 'Create virtual clusters',
-  'clusters:update': 'Extend virtual clusters',
+  'clusters:update': 'Keep virtual clusters: say that they are still in use',
   'clusters:delete': 'Delete virtual clusters',
-  'kubeconfig:read': 'Download the kubeconfig of your own cluster',
+  'clusters:connect': 'Download the kubeconfig of your own cluster',
   'clusters:admin': 'Read, change and delete the clusters of every owner',
   'tokens:read': 'Read tokens',
   'tokens:write': 'Create and revoke tokens',
   'tokens:admin': 'Read and revoke the tokens of every owner',
   'audit:read': 'Read the audit log',
+  'usage:read': 'Read the usage of every person and team',
 };
-export const NAMES: Record<MockRole, string> = { admin: 'alex@example.com', developer: 'dana@example.com', viewer: 'vic@example.com' };
+export const NAMES: Record<MockRole, string> = { admin: 'alex@example.com', developer: 'dana@example.com', viewer: 'vic@example.com', lead: 'lea@example.com' };
+export const SCOPES: Record<MockRole, Record<string, string[]>> = {
+  admin: {},
+  developer: { payments: DEVELOPER },
+  viewer: {},
+  lead: { payments: [...DEVELOPER, ...LEAD] },
+};
 
 export function meFor(role: MockRole): Me {
-  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: {}, allScopes: [] } };
+  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
 }
 
 export function infoFor(role: MockRole): Info {
@@ -39,28 +49,34 @@ export function infoFor(role: MockRole): Info {
       permissions: PERMISSIONS[role].map((name) => ({
         name,
         description: DESCRIPTIONS[name] ?? name,
-        default: !['audit:read', 'clusters:admin', 'tokens:admin', 'kubeconfig:read', 'tokens:write'].includes(name),
+        default: !['audit:read', 'clusters:admin', 'tokens:admin', 'clusters:connect', 'tokens:write', 'usage:read'].includes(name),
       })),
     },
   };
 }
 
 export const PROFILES: Profile[] = [
-  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxTtl: '7d', defaultTtl: '1d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
-  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxTtl: '30d', defaultTtl: '7d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Retain' },
+  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
+  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Retain' },
 ];
 
-export const LIMITS = { clusters: 3, cpu: 12, memoryGi: 24, storageGi: 80 };
+export const LIMITS: Totals = { clusters: 3, cpu: '12', memory: '24Gi', storage: '80Gi' };
+export const TEAMS: Record<string, { limit: Totals; configured: boolean }> = {
+  payments: { limit: { clusters: 6, cpu: '20', memory: '40Gi', storage: '80Gi' }, configured: true },
+  search: { limit: { clusters: 10, cpu: '20', memory: '40Gi', storage: '100Gi' }, configured: false },
+};
 
 const HOUR = 3_600_000;
 const iso = (offset: number) => new Date(Date.now() + offset).toISOString();
 
-export type StoredCluster = Omit<Cluster, 'actions' | 'own'> & { readyAt?: number; goneAt?: number };
+export type StoredCluster = Omit<Cluster, 'actions' | 'own'> & { readyAt?: number; goneAt?: number; idleDays?: number };
 
-export function makeCluster(name: string, owner: string, profile: Profile, ttl: string, ttlHours: number, createdAgo = 0): StoredCluster {
+export function makeCluster(name: string, owner: string, profile: Profile, ageHours: number, createdAgo = 0, team: string | null = null): StoredCluster {
   return {
     name,
     owner,
+    ownerKind: 'User',
+    team,
     profile: profile.name,
     kubernetesVersion: profile.versions[0] ?? null,
     budget: profile.budget,
@@ -70,9 +86,8 @@ export function makeCluster(name: string, owner: string, profile: Profile, ttl: 
     deleting: false,
     endpoint: null,
     createdAt: iso(-createdAgo),
-    ttl,
-    expiresAt: iso(ttlHours * HOUR - createdAgo),
-    maxTtl: profile.maxTtl,
+    expiresAt: iso(ageHours * HOUR - createdAgo),
+    lastActivity: null,
     volumes: profile.volumes,
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
   };
@@ -95,11 +110,13 @@ export function ready(c: StoredCluster): StoredCluster {
 export function initialClusters(): StoredCluster[] {
   const [small, large] = PROFILES as [Profile, Profile];
   const blocked: StoredCluster = {
-    ...makeCluster('payments-integration-environment-eu', 'sam@example.com', large, '14d', 336, 26 * HOUR),
+    ...makeCluster('payments-integration-environment-eu', 'sam@example.com', large, 336, 26 * HOUR, 'payments'),
     phase: 'Blocked',
     conditions: [{ type: 'Ready', status: 'False', reason: 'QuotaExceeded', message: 'The host cluster has no room for the control plane. <b>Text stays text.</b>', lastTransitionTime: iso(-HOUR) }],
   };
-  return [ready(makeCluster('demo', NAMES.admin, small, '1d', 24, 3 * HOUR)), blocked];
+  const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
+  idle.used = { cpu: '0', memory: '0', storage: '6Gi', ephemeralStorage: '0', pods: '0' };
+  return [ready(makeCluster('demo', NAMES.admin, small, 24, 3 * HOUR)), blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
 }
 
 export function initialTokens(): Token[] {

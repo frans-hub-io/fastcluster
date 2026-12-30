@@ -16,7 +16,7 @@ kind: VirtualCluster
 metadata:
   name: anna
 spec:
-  owner: anna@example.com
+  owner: {kind: User, name: anna@example.com}
   budget:
     cpu: "10"
     memory: 32Gi

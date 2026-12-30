@@ -154,3 +154,51 @@
 header [data-testid='user-menu']::after {
   inset: -5px;
 }
+
+.fc-meter {
+  position: relative;
+  height: 10px;
+  margin: 6px 0 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fh-color-text) 14%, transparent);
+}
+
+.fc-meter-granted,
+.fc-meter-used {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 0 4px 4px 0;
+}
+
+.fc-meter-granted {
+  background: color-mix(in srgb, var(--fh-chart-categorical-1) 50%, var(--mantine-color-body));
+}
+
+.fc-meter-used {
+  background: var(--fh-chart-categorical-1);
+}
+
+.fc-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.fc-key::before {
+  content: '';
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fh-color-text) 14%, transparent);
+}
+
+.fc-key-granted::before {
+  background: color-mix(in srgb, var(--fh-chart-categorical-1) 50%, var(--mantine-color-body));
+}
+
+.fc-key-used::before {
+  background: var(--fh-chart-categorical-1);
+}

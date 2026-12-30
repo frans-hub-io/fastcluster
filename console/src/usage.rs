@@ -136,7 +136,8 @@ fn cluster(vc: &VirtualCluster, pods_seen: &HashMap<String, DateTime<Utc>>) -> m
     let used = Amount::used(vc);
     model::ClusterUsage {
         name: name_of(vc).to_string(),
-        owner: bounded(&vc.spec.owner, 253),
+        owner: bounded(&vc.spec.owner.name, 253),
+        owner_kind: vc.spec.owner.kind,
         team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         state: state(vc),
         expires_at: expires_at(vc),
@@ -147,10 +148,14 @@ fn cluster(vc: &VirtualCluster, pods_seen: &HashMap<String, DateTime<Utc>>) -> m
     }
 }
 
+/// Clusters of the team itself or of a robot count in the total of the team, not for a person.
 fn members(limit: &Amount, clusters: &Objects) -> Vec<model::Member> {
     let mut by_name: BTreeMap<&str, (Amount, Amount)> = BTreeMap::new();
     for vc in clusters {
-        let sum = by_name.entry(&vc.spec.owner).or_default();
+        let Some(person) = vc.spec.owner.person() else {
+            continue;
+        };
+        let sum = by_name.entry(person).or_default();
         sum.0 = sum.0.plus(Amount::granted(vc));
         sum.1 = sum.1.plus(Amount::used(vc));
     }
@@ -167,7 +172,7 @@ fn members(limit: &Amount, clusters: &Objects) -> Vec<model::Member> {
 
 fn names(all: &Objects, kind: LimitKind) -> impl Iterator<Item = &str> {
     all.iter().filter_map(move |vc| match kind {
-        LimitKind::Owner => Some(vc.spec.owner.as_str()),
+        LimitKind::Owner => vc.spec.owner.person(),
         LimitKind::Team => vc.spec.team.as_deref(),
     })
 }
