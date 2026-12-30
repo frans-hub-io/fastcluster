@@ -10,22 +10,104 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
+// keyPeriod is how long a deleted signing key may be missing.
+const keyPeriod = 30 * time.Second
+
 // credentials issues every key and certificate of the cluster and reports how to reach it.
 func (r *Reconciler) credentials(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
-	certs, err := r.syncSecrets(ctx, vc, cidrs, addresses, now)
+	issuer, err := r.issuerFiles(ctx, addresses)
 	if err != nil {
 		return nil, err
 	}
-	vc.Status.Endpoint = controlplane.Endpoint(vc)
+	certs, err := r.syncSecrets(ctx, vc, cidrs, addresses, issuer, now)
+	if err != nil {
+		return nil, err
+	}
+	if route := controlplane.APIRoute(vc, r.Settings); route != nil {
+		err = r.apply(ctx, route)
+	} else {
+		err = r.removeAPIRoute(ctx, vc)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("route for the API address: %w", err)
+	}
+	vc.Status.Endpoint = controlplane.Endpoint(vc, r.Settings)
+	vc.Status.CertificateAuthority = certs.root["serving-ca.crt"]
 	vc.Status.KubeconfigSecret = &corev1.SecretReference{Namespace: names.SystemNamespace(vc.Name), Name: names.KubeconfigSecret}
 	return certs, nil
+}
+
+// keepCredentialKey creates the key before the first cluster exists, because the console mounts it, and again after an
+// administrator has deleted it.
+func (r *Reconciler) keepCredentialKey(ctx context.Context) error {
+	wait.UntilWithContext(ctx, func(ctx context.Context) {
+		if _, err := r.credentialKey(ctx); err != nil {
+			log.FromContext(ctx).Error(err, "Cannot keep the key for credentials")
+		}
+	}, keyPeriod)
+	return nil
+}
+
+// credentialKey returns the data of the Secret with the signing key and creates it when it is missing. It never changes
+// an existing one. Without a console there is no key.
+func (r *Reconciler) credentialKey(ctx context.Context) (map[string][]byte, error) {
+	if r.Settings.ConsoleURL == "" {
+		return nil, nil
+	}
+	secret := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: r.Settings.OperatorNamespace, Name: names.CredentialKeySecret}
+	err := r.APIReader.Get(ctx, key, secret)
+	if !apierrors.IsNotFound(err) {
+		return secret.Data, err
+	}
+	data, err := controlplane.NewCredentialKey()
+	if err != nil {
+		return nil, err
+	}
+	created := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Type: corev1.SecretTypeOpaque, Data: data}
+	if err = r.Create(ctx, created); apierrors.IsAlreadyExists(err) {
+		// Another cluster was faster. All of them must publish the same key.
+		err = r.APIReader.Get(ctx, key, secret)
+		return secret.Data, err
+	}
+	return data, err
+}
+
+func (r *Reconciler) issuerFiles(ctx context.Context, addresses controlplane.Addresses) (map[string][]byte, error) {
+	key, err := r.credentialKey(ctx)
+	if key == nil || err != nil {
+		return nil, err
+	}
+	files, err := controlplane.IssuerFiles(r.Settings, addresses, key)
+	if err != nil {
+		return nil, fmt.Errorf("secret %s/%s is damaged, delete it to get a new key: %w", r.Settings.OperatorNamespace, names.CredentialKeySecret, err)
+	}
+	return files, nil
+}
+
+// removeAPIRoute deletes the route of a cluster that has no address on the Gateway any more.
+func (r *Reconciler) removeAPIRoute(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+	route := &gatewayv1.TLSRoute{}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: names.APIService}, route)
+	if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil || route.Labels[names.LabelClusterUID] != string(vc.UID) {
+		return err
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, route, client.Preconditions{UID: &route.UID}))
 }
 
 type certificates struct {
@@ -35,7 +117,7 @@ type certificates struct {
 }
 
 // syncSecrets creates the CA keys once and issues what the components and the administrator need.
-func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
+func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, issuer map[string][]byte, now time.Time) (*certificates, error) {
 	root, err := r.liveSecret(ctx, vc, names.PKISecret)
 	if err != nil {
 		return nil, err
@@ -78,13 +160,13 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 		return nil, err
 	}
 	kubeconfig, err := issue(names.KubeconfigSecret, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.DeveloperSecret(vc, root, current, now)
+		return controlplane.DeveloperSecret(vc, r.Settings, root, current, now)
 	})
 	if err != nil {
 		return nil, err
 	}
 	syncer, err := issue(names.ComponentSyncer, func(current map[string][]byte) (map[string][]byte, error) {
-		return controlplane.SyncerSecret(vc, addresses, root, current, now)
+		return controlplane.SyncerSecret(vc, addresses, issuer, root, current, now)
 	})
 	if err != nil {
 		return nil, err

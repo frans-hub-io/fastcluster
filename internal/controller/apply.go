@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -64,10 +65,10 @@ func (r *Reconciler) apply(ctx context.Context, desired client.Object) error {
 	return r.Update(ctx, updated)
 }
 
-// reader returns the API server for kinds that the operator may not list across namespaces.
+// reader returns the API server for kinds that the operator may not list across namespaces or that the host may not have.
 func (r *Reconciler) reader(obj client.Object) client.Reader {
 	switch obj.(type) {
-	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease:
+	case *corev1.Secret, *corev1.ConfigMap, *coordinationv1.Lease, *gatewayv1.TLSRoute:
 		return r.APIReader
 	}
 	return r.Client
@@ -76,7 +77,7 @@ func (r *Reconciler) reader(obj client.Object) client.Reader {
 // hashed kinds get defaults from the API server, so their live spec never equals the desired one.
 func hashed(obj client.Object) bool {
 	switch obj.(type) {
-	case *appsv1.StatefulSet, *appsv1.Deployment, *corev1.Service:
+	case *appsv1.StatefulSet, *appsv1.Deployment, *corev1.Service, *gatewayv1.TLSRoute:
 		return true
 	}
 	return false
@@ -96,6 +97,8 @@ func differs(desired, live client.Object) bool {
 		return !equal.DeepDerivative(d.Spec, live.(*appsv1.Deployment).Spec)
 	case *corev1.Service:
 		return !equal.DeepDerivative(d.Spec, live.(*corev1.Service).Spec)
+	case *gatewayv1.TLSRoute:
+		return !equal.DeepDerivative(d.Spec, live.(*gatewayv1.TLSRoute).Spec)
 	case *corev1.Secret:
 		return !equal.DeepEqual(d.Data, live.(*corev1.Secret).Data)
 	case *corev1.ResourceQuota:
@@ -127,6 +130,8 @@ func copySpec(desired, target client.Object) {
 	case *corev1.Service:
 		t := target.(*corev1.Service)
 		t.Spec.Type, t.Spec.Selector, t.Spec.Ports = d.Spec.Type, d.Spec.Selector, d.Spec.Ports
+	case *gatewayv1.TLSRoute:
+		target.(*gatewayv1.TLSRoute).Spec = d.Spec
 	case *corev1.Secret:
 		target.(*corev1.Secret).Data = d.Data
 	case *corev1.ResourceQuota:

@@ -33,6 +33,9 @@ spec:
     - expression: >-
         !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster', 'fastcluster-console-kubeconfig'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
       message: the operator may bind only the roles of its chart to ServiceAccounts
+    - expression: >-
+        request.resource.group != '' || request.resource.resource != 'secrets' || request.namespace != '{{ .Release.Namespace }}' || request.operation == 'DELETE' || (request.name == 'fastcluster-credential-key' && object.type == 'Opaque')
+      message: the only Secret of the operator in its own namespace is the key for credentials
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

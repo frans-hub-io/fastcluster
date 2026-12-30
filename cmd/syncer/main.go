@@ -67,7 +67,7 @@ func run() error {
 	flag.StringVar(&servers.Dir, "server-dir", "", "directory with the certificates of the webhook and streaming servers")
 	flag.StringVar(&servers.WebhookAddress, "webhook-bind-address", fmt.Sprintf(":%d", controlplane.WebhookPort), "webhook address")
 	flag.StringVar(&servers.StreamingAddress, "streaming-bind-address", fmt.Sprintf(":%d", controlplane.StreamingPort), "streaming address")
-	flag.StringVar(&servers.KeysAddress, "keys-bind-address", fmt.Sprintf(":%d", controlplane.KeysPort), "address for the key of console credentials; not used yet")
+	flag.StringVar(&servers.KeysAddress, "keys-bind-address", fmt.Sprintf(":%d", controlplane.KeysPort), "address for the public key of console credentials")
 	flag.StringVar(&kubeconfig, "virtual-kubeconfig", "", "kubeconfig of the virtual cluster")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")

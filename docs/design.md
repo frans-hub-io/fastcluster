@@ -22,7 +22,7 @@ Checked on 2026-12-29. Rule: no release younger than two weeks.
 | kine | 0.17.9 | 0.17.10 and 0.18.0 are 12 days old |
 | CoreDNS | 1.15.0 | |
 | Cilium | 1.20.x | Exact patch pinned in stage 1. Only CNI tested in v1 |
-| Gateway API (host) | 1.7.0 | Needed only for sections 19 and 20. `HTTPRoute` and `TLSRoute` are `v1` in the standard channel since 1.5. 1.7.1 is 12 days old |
+| Gateway API (host) | 1.7.0 | Needed only when an administrator sets a Gateway for the addresses of sections 19 and 20. `HTTPRoute` and `TLSRoute` are `v1` in the standard channel since 1.5. 1.7.1 is 12 days old |
 | kind | 0.33.0 | |
 
 ## 2. Components
@@ -86,7 +86,7 @@ derived from them and is only for display.
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
 and when it changed, section 22), `certificateAuthority` (the public certificate that
-a kubeconfig needs) [P6], `routing` [P7], `refused` (section 24).
+a kubeconfig needs), `routing` [P7], `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
@@ -368,9 +368,9 @@ All others stay on, including `ephemeral-volume`, `endpointslice`, `root-ca-cert
 
 **API server access:** anonymous requests only for `/livez` and `/readyz`. Authentication is a configuration file, which
 the API server reads again when it changes. The group `fastcluster:admins` is bound to `cluster-admin` through a
-ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. Until [P6] the
-kubeconfig uses a client certificate of that group, valid for 24 hours and reissued by the operator. After it, that
-kubeconfig is only for administrators of the host, and developers use credentials of the console (section 19).
+ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. The
+Secret `kubeconfig` holds a client certificate of that group, valid for 24 hours and reissued by the operator. It is for
+administrators of the host; until [C2] the console hands it out too. Developers use credentials of the console (section 19).
 
 **Certificates:** separate CAs for serving, clients, front proxy and kubelet clients, plus the ServiceAccount key.
 All are Secrets in the system namespace. Leaf certificates rotate at two thirds of their lifetime.
@@ -391,9 +391,9 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 | From | Allowed to |
 |---|---|
 | Developer Pods | Pods of the same cluster, CoreDNS, virtual API, and outside the cluster what `spec.egress` allows (section 21) |
-| API server | Developer Pods (webhooks, aggregated APIs), syncer, DNS |
+| API server | Developer Pods (webhooks, aggregated APIs), syncer (webhook, streaming, key), DNS |
 | Pods of the shared Gateway [P7] | Developer Pods, only when `routing.gateway` is `Shared` |
-| Pods of the Gateway for API addresses [P6] | API server, only its port |
+| Pods of the Gateway for API addresses | API server, only its port |
 | controller-manager | Virtual API |
 | CoreDNS | Virtual API, port 53 of the resolvers |
 | Syncer | Virtual API, host API |
@@ -434,10 +434,12 @@ apply only in the two namespaces of the cluster.
 
 It cannot create Roles, read other namespaces or read host PersistentVolumes.
 
-**Operator permissions.** Cluster-wide it manages namespaces and bindings. It may `bind` only the named ClusterRoles of the
-chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets and
-the other kinds it manages there, so it cannot read Secrets anywhere else. A `ValidatingAdmissionPolicy` limits its writes to
-its own namespace and to namespaces with a cluster UID label.
+**Operator permissions.** Cluster-wide it manages namespaces and bindings. It may `bind` only the named ClusterRoles of
+the chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets
+and the other kinds it manages there, so it cannot read Secrets anywhere else, except the one Secret with the signing
+key in its own namespace (section 19). A `ValidatingAdmissionPolicy` limits its writes to its own namespace, where that
+key is the only Secret it can create, and to namespaces with a cluster UID label. The right on the key exists only when
+the chart installs a console.
 
 **Host admission policies.** Two more policies hold for every user in workload namespaces, and a third for the syncers: Pods need the `workload`
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
@@ -561,7 +563,7 @@ Found during design, and visible to developers:
 | Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance | P3 |
 | Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness | P4 |
 | Update limit | Never more clusters than the limit in an update; a bad image stops at the limit | P5 |
-| Console credentials | Wrong audience, expired, too long, other key and other issuer are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
+| Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
@@ -670,7 +672,7 @@ refused.
 Left out: lists of members with roles other than administrator on one cluster; moving a cluster between teams;
 sign-in of a pipeline with the identity token of its CI system; access for support staff through the console.
 
-## 19. Credentials for the virtual API [P6]
+## 19. Credentials for the virtual API
 
 No long-lived key lies in a file, in a pipeline variable or in the context of a model. A person or a robot proves to
 the console who it is, and the console gives out a credential for one virtual cluster that is valid for minutes.
@@ -679,10 +681,10 @@ the console who it is, and the console gives out a credential for one virtual cl
 
 | Part | Where | What |
 |---|---|---|
-| Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it once; the console mounts it read-only and has no API right on Secrets | ECDSA P-256 key with a key id |
+| Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it at its start, before the first cluster, and never changes it; the console mounts it read-only and has no API right on Secrets | One file, `key.pem`: an ECDSA P-256 key as PKCS #8. The key id is its thumbprint after RFC 7638, so both sides derive it and no second file can disagree |
 | Credential | Made by the console for one principal and one cluster | A signed token (JWT, ES256) |
 | Trust | `authentication.yaml` of every virtual API server, written by the operator | One token issuer: the audience of this cluster, where the key is, and the rules below |
-| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts it into the Secret of the syncer, next to its certificates; a change of this one file does not restart the syncer |
+| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
 | `fastcluster` | A program on the machine of the developer, the pipeline or the agent | Signs in, writes the kubeconfig and is the `exec` plugin that kubectl calls |
 
 kube-apiserver accepts the key of a token issuer only from an HTTPS address; a file is not possible. The syncer serves
@@ -692,24 +694,35 @@ documents. The serving certificate is the one the syncer already has.
 
 | Claim | Value |
 |---|---|
-| `iss` | `<public URL of the console>/credentials`. The operator gets the URL with the flag `--console-url` |
+| `iss` | `<origin of the console>/credentials`. The operator gets the public URL with the flag `--console-url` and writes it as browsers write an origin: lower case, no slash at the end, no port 443. The console must send the same text |
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
 | `sub` | `user:<name>` or `robot:<team>/<name>`. A user name has neither colon nor slash, so the two cannot collide |
-| `groups` | `admins` |
-| `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60 |
-| `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, so the audit events of the virtual cluster name the credential |
+| `groups` | `["admins"]`, a list with this one entry |
+| `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60. `nbf` is required, and `exp` is at most one hour after it |
+| `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, with the prefix `JTI=`, so the audit events of the virtual cluster name the credential |
 
 Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcluster:admins`. The mapping uses
-`claim` and `prefix`. The configuration refuses a token that lives longer than one hour (`claims.exp - claims.iat <=
-3600`), whatever was signed. The virtual API server accepts three kinds of credentials and no other: certificates
+`claim` and `prefix`. Four rules hold whatever was signed:
+
+- `claims.exp - claims.nbf <= 3600`: no token works longer than one hour. The rule counts from `nbf`, because kube-apiserver
+  compares `nbf` with its clock and does not compare `iat`.
+- `exp` and `nbf` are written in lower case only, so that every part of kube-apiserver reads the same times.
+- `sub` has one of the two forms above.
+- `groups` is exactly `["admins"]`.
+
+**The console needs an https URL.** Kubernetes accepts only an `https` issuer, and with another one the API server would
+not start. The chart refuses `console.publicUrl` with `http://` and names this reason, and so does the operator at its
+start. This includes `http://localhost`, which the console itself accepts for development.
+
+The virtual API server accepts three kinds of credentials and no other: certificates
 signed by the operator (the components and the kubeconfig of the host administrator), credentials of the console, and
 ServiceAccount tokens of the cluster itself. Certificate signing, bootstrap tokens and static tokens stay off.
 
-Checked with kube-apiserver 1.37.0 and a key server of our own: the API server starts and is ready while the key
-address does not answer, refuses console credentials during that time and accepts them 8 seconds after the address
-answers; a wrong audience, an expired token, a lifetime of two hours, another key with the same key id and another
-issuer are refused; a group mapping written as a CEL comprehension over the claim does not compile, hence `claim` and
-`prefix`.
+Checked with kube-apiserver 1.37.0 and a key server of our own: the API server starts and is ready while the key address
+does not answer, refuses console credentials during that time and accepts them 8 seconds after the address answers; a
+wrong audience, an expired token, a lifetime of two hours, another key with the same key id and another issuer are
+refused; a running API server takes over a changed configuration without a restart; a group mapping written as a CEL
+comprehension over the claim does not compile, hence `claim` and `prefix`.
 
 ### Issuing
 
@@ -744,11 +757,13 @@ types.
 With the operator flags `--api-gateway=<namespace>/<name>/<listener>`, `--api-domain` and
 `--api-gateway-pods=<namespace>/<label selector>`, which belong together, each cluster gets a host `TLSRoute` in
 `vc-<name>-system` with the host name `<name>.<api domain>` and the Service `kube-apiserver` as backend, and that name
-is added to the serving certificate. The listener works in `Passthrough` mode: TLS ends in the virtual API server with
-the certificate authority of the cluster, and the Gateway sees no credential. The administrator lets the listener accept
-routes only from namespaces with the label `fastcluster.franshub.io/system`, which the operator puts on system
-namespaces. `spec.access.hostname` replaces the name for administrators who publish the API another way; then the
-operator creates no route.
+is added to the serving certificate. Setting these flags therefore restarts the API servers once. The Gateway must run
+as Pods with the given labels, because the NetworkPolicy of the API server lets in only those. The listener works in
+`Passthrough` mode: TLS ends in the virtual API server with the certificate authority of the cluster, and the Gateway
+sees no credential. The administrator lets the listener accept routes only from namespaces with the label
+`fastcluster.franshub.io/system`, which the operator puts on system namespaces. `spec.access.hostname` replaces the name
+for administrators who publish the API another way; then the operator creates no route and removes the one it made, as
+it does when the flags are gone.
 
 ### What revocation means
 
@@ -771,8 +786,9 @@ operator creates no route.
 | Console down | No new credentials. Issued ones work until they end; then `fastcluster` reports that the console cannot be reached. Pods, their ServiceAccount tokens, addresses of applications and the syncer are not affected. Administrators of the host use the Secret `kubeconfig` |
 | Syncer down while its API server starts | Console credentials are refused until the syncer answers; the API server asks every 10 seconds. An API server that is running keeps the key in memory |
 | Operator down | Nothing changes for clusters that exist |
-| Key replaced | A virtual API server keeps the old key until it sees a token with the new one or restarts. Old credentials end by their lifetime at the latest |
-| No console installed | No signing key, no token issuer in the configuration. The Secret `kubeconfig` is the only way in |
+| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. A virtual API server keeps the old key until it sees a token with the new one or restarts, and remembers an accepted token for 10 seconds. Old credentials end by their lifetime at the latest |
+| No console installed | No signing key, no token issuer in the configuration; the key address answers 404. The Secret `kubeconfig` is the only way in. A key from an earlier console stays until somebody deletes it |
+| The Secret with the key is damaged | The operator reports it and changes nothing. Deleting the Secret makes a new key |
 
 | What somebody can try | What stops it |
 |---|---|
@@ -781,7 +797,9 @@ operator creates no route.
 | Make the virtual API server send a credential to a webhook or an aggregated API | Kubernetes passes them the user name, the groups and the credential id, never the token |
 | Point a webhook of the virtual cluster at the key port | It answers `GET` with public data and nothing else |
 | Keep access with a stolen credential | It ends within the lifetime; it cannot be renewed without the console |
-| Sign a credential that lives for a year, with a stolen console | The one-hour rule in every cluster; replacing the key ends them all |
+| Sign a credential that lives for a year, with a stolen console | The rules above in every cluster; replacing the key ends them all |
+| Name `system:masters` or another reserved user or group in a token | The rules above refuse it, and the prefix would make another name of it |
+| Sign with the public key (`HS256`), or not at all (`none`) | kube-apiserver accepts only asymmetric algorithms |
 
 Tests: each refused case above against a real kube-apiserver; a revoked token is refused at the next request for a
 credential; a credential for one cluster is refused by another; the console cannot read any Secret in a `vc-*`

@@ -68,7 +68,7 @@ func HostCache(c Cluster) cache.Options {
 // Servers says where the servers for the virtual API server listen and where their files are.
 type Servers struct {
 	WebhookAddress, StreamingAddress, Dir string
-	// KeysAddress has no server yet.
+	// KeysAddress publishes the key of console credentials.
 	KeysAddress string
 }
 
@@ -128,7 +128,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		Handler: streams.Handler(),
 	}
 	sweeper := &Sweeper{pods}
-	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook), mgr.Add(streaming), mgr.Add(sweeper)); err != nil {
+	if err := errors.Join(mgr.Add(host), mgr.Add(guard), mgr.Add(webhook), mgr.Add(streaming), mgr.Add(&KeyServer{Address: servers.KeysAddress, Dir: servers.Dir}), mgr.Add(sweeper)); err != nil {
 		return nil, err
 	}
 

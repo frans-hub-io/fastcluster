@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
@@ -60,8 +61,12 @@ func TestMain(m *testing.M) {
 		fmt.Println("KUBEBUILDER_ASSETS is not set, skipping envtest; run make test")
 		os.Exit(0)
 	}
+	routes, err := testenv.GatewayCRD("tlsroutes")
+	if err != nil {
+		panic(err)
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")},
+		CRDDirectoryPaths:     []string{routes, filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")},
 		ErrorIfCRDPathMissing: true,
 	}
 	// Every cluster of the tests takes addresses, and the default range has room for about 250.
@@ -74,6 +79,7 @@ func TestMain(m *testing.M) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
+	_ = gatewayv1.Install(scheme)
 	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
 	if err != nil {
 		panic(err)
@@ -425,7 +431,7 @@ func TestSpecRules(t *testing.T) {
 }
 
 func TestReconcileIsIdempotent(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t).withConsole().withGateway()
 	vc := cluster("idem")
 	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerRobot, Name: "ci"}, "payments"
 	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "198.51.100.0/24"}}}

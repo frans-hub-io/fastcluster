@@ -43,6 +43,7 @@ jobs:
       - run: test/e2e/egress.sh
       - run: test/e2e/updates.sh
       - run: test/e2e/warnings.sh
+      - run: test/e2e/credentials.sh
       - name: Diagnostics
         if: failure()
         run: |
