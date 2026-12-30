@@ -399,7 +399,7 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 |---|---|
 | Developer Pods | Pods of the same cluster, CoreDNS, virtual API, and outside the cluster what `spec.egress` allows (section 21) |
 | API server | Developer Pods (webhooks, aggregated APIs), syncer (webhook, streaming, key), DNS |
-| Pods of the shared Gateway | Developer Pods, only when `routing.gateway` is `Shared` |
+| Pods of the shared Gateway | Developer Pods behind a Service that an accepted route names, only the target ports of that route (section 20) |
 | Pods of the Gateway for API addresses | API server, only its port |
 | controller-manager | Virtual API |
 | CoreDNS | Virtual API, port 53 of the resolvers |
@@ -473,8 +473,8 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
 
 **Sizes.** The operator serves all clusters from one process, so it never holds more than a few objects that a syncer wrote.
 Its cache has only the metadata of NetworkPolicies, reduced to the labels and the mark of a translated one, and of Services
-and claims only its own. It reads whole NetworkPolicies one at a time, only when the resource version or the allowance has
-changed, lists their metadata 50 at a time, and reads routes ten at a time. The spec of a translated NetworkPolicy or
+and claims only its own. It reads whole NetworkPolicies one at a time, only when the resource version, the allowance or the
+Gateway has changed, lists their metadata 50 at a time, and reads routes ten at a time. The spec of a translated NetworkPolicy or
 route has at most 64 KiB as JSON. A larger route is refused; a larger policy becomes one without rules that closes all
 Pods of its virtual namespace, because its own selector may be what is large. Both are reported by an Event and a
 warning. The host policies bound the same objects by the number and the length of their parts, without the translator.
@@ -920,7 +920,7 @@ for a field without a rule.
 A backend must be a Service that was created with a selector and still has one. The host then computes the endpoints from
 Pods of this namespace only. A headless or `ExternalName` Service has no host object and cannot be a backend. A Service
 without selector is refused as a backend, although its EndpointSlices are filtered (section 7): a slice can be older than
-the Pods, and the Gateway is allowed to reach every cluster. The names from section 4 keep the two kinds apart. The
+the Pods, and the Gateway serves many clusters. The names from section 4 keep the two kinds apart. The
 translator writes only names without the prefix `unselected-`, the host refuses a route with one that has it, and it
 refuses a slice of the syncer for a Service without it. So a Service that a route names never has endpoints from the
 virtual cluster, in whatever order the objects change.
@@ -936,8 +936,8 @@ the host that reads annotations.
 | Object | Made by | Note |
 |---|---|---|
 | `HTTPRoute` in `vc-<name>` | Syncer | Name from section 4, with cluster UID and virtual UID. Rights: the row in section 11. The operator may list and delete them, for the status and for the cases below |
-| NetworkPolicy `workload-gateway` in `vc-<name>` | Operator | From the Pods of the Gateway to all Pods of the cluster. The operator may delete the policy of this name, and no other one |
-| Annotations `route-domain` and `route-parent` on the namespace `vc-<name>` | Operator | The values that the host policy compares with |
+| NetworkPolicy `gateway.<host Service>` in `vc-<name>` | Syncer | One for each Service that an accepted route names, see below |
+| Annotations `route-domain`, `route-parent` and `route-pods` on the namespace `vc-<name>` | Operator | The values that the host policies compare with. All three are empty without `Shared` |
 | Quota `count/httproutes.gateway.networking.k8s.io: 50` | Operator | |
 
 A host route is a derived object without data, like a translated NetworkPolicy: the syncer removes it when the virtual
@@ -949,13 +949,39 @@ only Gateway API kind is `HTTPRoute`; every host name follows the rule above for
 the namespace; the only parent is the one written on the namespace; a backend is a Service and never one of another
 namespace or one with the prefix `unselected-`; filter types are from the list; no match is a regular expression; a rule has
 no other fields than those of the table above; the route carries the labels of its cluster, and no other labels and
-annotations than ours. Without the annotations every route is refused. An update that leaves the spec, the labels and the
+annotations than ours. When they are empty every route is refused. An update that leaves the spec, the labels and the
 annotations as they are passes, so that an old route can lose its finalizers. A syncer that is wrong
 or taken over can therefore not claim a foreign name, attach to another Gateway or listener, or create a
 `ReferenceGrant`.
 
-A virtual NetworkPolicy does not close a Pod to the shared Gateway. To take an application off its address, delete
-the route.
+### The way from the Gateway to a Pod
+
+The Gateway can connect only to what a cluster publishes. For each host Service that an accepted route names, the syncer
+writes one NetworkPolicy: it selects the Pods of the Service, the only source is the Pods of the Gateway, and the ports are
+the target ports, by number or by name, of the Service ports that the routes name. An address that is old or foreign
+therefore leads at most to an application that its owner has published on that port. The syncer is the writer because it
+has the routes and Services already; the operator does not keep the Services of syncers in memory (section 11).
+
+- The policy is made from the host objects only, which the host policies have checked. It exists once the Gateway says
+  `Accepted` and goes with the last such route, with the Service or with its selector. While the Gateway looks at a changed
+  route, its last answer counts, so a change does not interrupt the application. A new application can answer a moment
+  later than its route is accepted.
+- The operator passes the Pods of the Gateway to the syncer and writes them in the annotation `route-pods`. The host
+  policy for NetworkPolicies takes a source in another namespace only when it has every requirement of that annotation,
+  the rule has single TCP ports and the policy selects Pods of a virtual namespace. The other such source is the API server of
+  the cluster. A translated virtual NetworkPolicy never has the Gateway as a source.
+- The operator looks at the sources of these policies whenever it looks at their address blocks (section 21). When routing is
+  switched off, or the Pods of the Gateway change, it empties the annotation or writes the new one first and then removes
+  the rules for the earlier Gateway. It needs no syncer for that, and no right to delete policies. The syncer deletes the empty ones.
+- They count in the quota of 200 NetworkPolicies of the cluster and have the same limit of 64 KiB. When the host refuses
+  one, an Event at the route has the reason, and the route shows `ResolvedRefs=False` with the reason `BackendNotOpen` for as
+  long as the way is closed. When the host refuses a change, the syncer removes the policy, because its old form does not
+  fit any more.
+- Earlier versions had one policy `workload-gateway` for all Pods of a cluster. The operator deletes it and
+  may delete no other NetworkPolicy. Applications answer again when the new syncer of their cluster runs.
+
+A virtual NetworkPolicy does not close a Pod to the shared Gateway on the port of a route. To take an application off its
+address, delete the route.
 
 ### Status
 
@@ -980,6 +1006,8 @@ Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `
 | Wait until a cluster is deleted and create one with its name, to receive its bookmarks and cookies | The console keeps a name for its last owner or team for seven days (section 18) |
 | A backend in another namespace, of another kind, or an `ExternalName` Service that points into the network of the host | Only Services of the own namespace that exist on the host; `ExternalName` never reaches the host |
 | An EndpointSlice with a foreign address behind a routed Service | Only Services with a selector are backends |
+| An address that a Pod of another cluster has now | The Gateway connects only to Pods and ports that their own cluster has published with a route |
+| A virtual NetworkPolicy with the namespace and labels of the Gateway as its source | Virtual selectors match only Pods of the own cluster; on the host only the exact Pods of the Gateway are taken, and only for single ports |
 | Another Gateway or listener of the host, for example the one for API addresses | The parent is fixed by the translator and the host policy, and the listener accepts only its own namespaces |
 | A `ReferenceGrant` that lets a foreign route use Services of this cluster, or a Gateway of its own | No right for the syncer, and the host policy refuses every kind but `HTTPRoute` |
 | Annotations that a controller of the host reads | Not copied |
@@ -994,7 +1022,7 @@ Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `
 | Syncer down or paused | Host routes stay; applications stay reachable. Changes wait |
 | The virtual database is not the known one | No route is created or removed (section 13) |
 | The Gateway refuses a route | The reason is copied to the virtual route |
-| `routing.gateway` set back to `None` | The operator removes every route of the namespace, the policy and the annotations |
+| `routing.gateway` set back to `None` | The operator empties the annotations, closes every policy for the Gateway and removes every route of the namespace |
 | Another domain or Gateway | The operator removes every route that does not have the labels of the cluster, the new parent and host names below the new domain. It does so whenever it looks at the cluster and needs no syncer. New routes come from the syncer once it runs with the new settings |
 | Gateway API missing on the host | `RoutingReady=False`; the syncer is started without the feature, the rest of the cluster works |
 
@@ -1005,7 +1033,9 @@ Tests: every row of both tables above, each refused case once through the transl
 host policy with the translator bypassed; the name rule with the exhaustive search; an application answers on its
 name through a real Gateway in kind, and a second cluster cannot take or shadow that name; a route to a Service
 without selector, to a headless and to an `ExternalName` Service serves nothing; with an empty database no host route
-is removed; a Pod of another cluster is not reachable through any route.
+is removed; a Pod of another cluster is not reachable through any route; a Pod with the namespace and the labels of the
+Gateway reaches the port of a route and neither another port of that Pod, nor a Pod without a route, nor either of
+them in a second cluster, and nothing after the route is deleted or the feature is switched off; every wider source is refused by the host.
 
 Left out: `Ingress`; `GRPCRoute`, `TLSRoute` and `TCPRoute` for applications; a Gateway object in the virtual
 cluster; backends across namespaces; more than one shared Gateway; own domains and certificates; a Gateway that is
@@ -1079,7 +1109,7 @@ A change of `spec.egress` or of a host range applies to running Pods and restart
 | Nodes, the host API or Pods of others inside an allowed private range | Host ranges are cut out of every rule; other clusters also refuse the traffic on their side |
 | An `ExternalName` Service or an EndpointSlice with an outside address | Never copied to the host (section 7) |
 | The virtual API server as a relay, through a webhook or an aggregated API with an inside address | The API server may reach developer Pods, the syncer and DNS only |
-| The shared Gateway as a relay | A route reaches only Services of its own cluster (section 20) |
+| The shared Gateway as a relay | A route reaches only Services of its own cluster, and the Gateway only published ports (section 20) |
 | Change a policy on the host | A developer has no access to the host; the only thing written there on their behalf is the translation, cut down as above |
 
 Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port, and neither another port nor

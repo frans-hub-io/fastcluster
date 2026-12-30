@@ -181,6 +181,9 @@ spec:
       expression: "request.operation == 'DELETE' ? {} : {'podSelector': object.spec.?podSelector.orValue({})}"
     - name: peers
       expression: "variables.ingress.map(r, r.?from.orValue([])) + variables.egress.map(r, r.?to.orValue([])) + [[variables.selected]]"
+    - name: gateway
+      expression: >-
+        namespaceObject.metadata.?annotations[?'fastcluster.franshub.io/route-pods'].orValue('').split(';').filter(a, a != '')
     - name: size
       expression: >-
         (variables.ingress + variables.egress).map(r, 10 + r.?ports.orValue([]).map(q, 19 + (has(q.port) ? 8 + string(q.port).size() : 0) + (has(q.endPort) ? 11 + string(q.endPort).size() : 0)).sum()).sum() + variables.peers.map(l, l.map(p, 18 + p.?ipBlock.?cidr.orValue('').size() + p.?ipBlock.?except.orValue([]).map(e, 3 + e.size()).sum() + [p.?podSelector.orValue({}), p.?namespaceSelector.orValue({})].map(s, s.?matchLabels.orValue({}).map(k, 6 + k.size() + s.matchLabels[k].size()).sum() + s.?matchExpressions.orValue([]).map(e, 20 + e.key.size() + e.?values.orValue([]).map(v, 3 + v.size()).sum()).sum()).sum()).sum()).sum()
@@ -200,8 +203,12 @@ spec:
         variables.ingress.all(r, r.from.all(p, !has(p.ipBlock)))
       message: address blocks are not allowed as a source
     - expression: >-
-        variables.ingress.all(r, r.from.all(p, !has(p.namespaceSelector) || (p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') == 'apiserver')))
-      message: only the API server of the cluster is allowed as a source in another namespace
+        variables.ingress.all(r, r.from.all(p, !has(p.namespaceSelector) || (p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') == 'apiserver') ||
+        (variables.gateway.size() > 1 && has(p.podSelector) && p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': variables.gateway[0]} &&
+        [p.podSelector.?matchLabels.orValue({}).map(k, k + '=' + p.podSelector.matchLabels[k]) + p.podSelector.?matchExpressions.orValue([]).map(e, e.key + ' ' + e.operator + ' ' + e.?values.orValue([]).join(','))].all(pods, variables.gateway.all(a, a == variables.gateway[0] || a in pods)) &&
+        object.spec.?podSelector.?matchLabels[?'fastcluster.franshub.io/virtual-namespace'].orValue('') != '' &&
+        r.?ports.orValue([]).size() > 0 && r.ports.all(q, has(q.port) && !has(q.endPort) && q.?protocol.orValue('TCP') == 'TCP'))))
+      message: only the API server of the cluster, and the shared Gateway for single ports of selected Pods, are allowed as a source in another namespace
     - expression: >-
         variables.egress.all(r, r.to.all(p, !has(p.namespaceSelector) || (r.?ports.orValue([]).size() > 0 && p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') in ['apiserver', 'coredns'])))
       message: only the API server and the DNS server of the cluster are allowed as destinations in another namespace

@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -38,13 +39,27 @@ const (
 // routedWorld is a world whose applications get addresses.
 func routedWorld(t *testing.T) *world {
 	w := newWorld(t)
-	w.AppGateway, w.AppDomain = &controlplane.Listener{Namespace: "gateways", Name: "public", Section: "https"}, routeDomain
-	w.annotate(map[string]string{names.AnnotationRouteDomain: routeDomain, names.AnnotationRouteParent: w.AppGateway.String()})
+	w.useGateway("gateways/public/https", "gateways/app=proxy,tier in (edge,front)")
 	t.Cleanup(func() {
 		w.stop()
 		_ = virtualAPI.DeleteAllOf(context.Background(), newVirtualRoute(), client.InNamespace(w.namespace))
 	})
 	return w
+}
+
+// useGateway does what the operator does when an administrator names a Gateway.
+func (w *world) useGateway(listener, pods string) {
+	w.Helper()
+	gateway, err := controlplane.ParseGateway(listener, routeDomain, pods)
+	w.must(err)
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name}, Spec: v1alpha1.VirtualClusterSpec{Routing: v1alpha1.Routing{Gateway: v1alpha1.RoutingShared}}}
+	settings := controlplane.Settings{AppGateway: gateway}
+	for _, ns := range controlplane.Namespaces(vc, settings, w.Egress) {
+		if ns.Name == w.workload() {
+			w.annotate(ns.Annotations)
+		}
+	}
+	w.AppGateway, w.AppDomain, w.GatewayPods = &gateway.Listener, gateway.Domain, controlplane.GatewayPeer(vc, settings)
 }
 
 func (w *world) annotate(annotations map[string]string) {
@@ -580,7 +595,7 @@ func TestHostPolicyForRoutes(t *testing.T) {
 	if err := hostAPI.Update(t.Context(), bare); err == nil || !strings.Contains(err.Error(), "labels of its cluster") {
 		t.Errorf("a route loses its labels: %v", err)
 	}
-	w.annotate(map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: ""})
+	w.annotate(map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: "", names.AnnotationRoutePods: ""})
 	w.eventually("a cluster without the feature gets no route", func() bool {
 		err := onHostDirectly(hostConfig, w, w.routeSpecForHost())
 		return err != nil && strings.Contains(err.Error(), "no addresses for applications")

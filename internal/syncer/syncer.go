@@ -54,9 +54,10 @@ type Cluster struct {
 	NodeSelector map[string]string
 	// Egress is what Pods may reach outside the cluster. withEgress fills it in.
 	Egress []translate.Allowance
-	// AppGateway and AppDomain give applications an address. Without them the syncer handles no routes.
-	AppGateway *controlplane.Listener
-	AppDomain  string
+	// AppGateway, AppDomain and GatewayPods give applications an address. Without them the syncer handles no routes.
+	AppGateway  *controlplane.Listener
+	AppDomain   string
+	GatewayPods *networkingv1.NetworkPolicyPeer
 }
 
 func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }
@@ -71,7 +72,7 @@ func (c Cluster) owns(obj metav1.Object) bool {
 
 func (c Cluster) options() translate.Options {
 	apiServer, dns := controlplane.SystemPods(c.Name, c.UID)
-	addresses := translate.Addresses{Cluster: c.Name, Domain: c.AppDomain}
+	addresses := translate.Addresses{Cluster: c.Name, Domain: c.AppDomain, Pods: c.GatewayPods}
 	if g := c.AppGateway; g != nil {
 		addresses.Parent = gatewayv1.ParentReference{
 			Group: new(gatewayv1.Group(gatewayv1.GroupName)), Kind: new(gatewayv1.Kind("Gateway")),

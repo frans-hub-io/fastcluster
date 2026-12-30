@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -104,6 +105,27 @@ func Narrow(rules []networkingv1.NetworkPolicyEgressRule, allowed []Allowance) (
 		}
 		if changed && len(out) > maxNarrowed {
 			return nil, true
+		}
+	}
+	return out, changed
+}
+
+// NarrowSources takes away the sources in other namespaces, except the system namespace of the cluster and the Gateway, and
+// reports whether there were any. The Gateway can be nil.
+func NarrowSources(rules []networkingv1.NetworkPolicyIngressRule, system string, gateway *networkingv1.NetworkPolicyPeer) ([]networkingv1.NetworkPolicyIngressRule, bool) {
+	var out []networkingv1.NetworkPolicyIngressRule
+	changed := false
+	for _, rule := range rules {
+		var kept []networkingv1.NetworkPolicyPeer
+		for _, peer := range rule.From {
+			if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] == system ||
+				gateway != nil && equality.Semantic.DeepEqual(peer, *gateway) {
+				kept = append(kept, peer)
+			}
+		}
+		changed = changed || len(kept) != len(rule.From) || len(rule.From) == 0
+		if len(kept) > 0 { // A rule without sources would allow all of them.
+			out = append(out, networkingv1.NetworkPolicyIngressRule{From: kept, Ports: rule.Ports})
 		}
 	}
 	return out, changed

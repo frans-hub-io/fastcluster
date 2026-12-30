@@ -175,6 +175,85 @@ func TestHostPolicyForSyncer(t *testing.T) {
 	}
 }
 
+// TestHostPolicyForTheGateway uses the rights of the syncer directly. The Pods of the Gateway come from the namespace.
+func TestHostPolicyForTheGateway(t *testing.T) {
+	w := routedWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	try := func(change func(*networkingv1.NetworkPolicy)) error {
+		p := &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "gateway.web", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}},
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: translate.Labels(w.labels(), "shop", map[string]string{"app": "web"})},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From:  []networkingv1.NetworkPolicyPeer{*w.GatewayPods.DeepCopy()},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8080))}, {Port: new(intstr.FromString("http"))}},
+				}},
+			},
+		}
+		change(p)
+		return syncer.Create(t.Context(), p, client.DryRunAll)
+	}
+	type (
+		policy = networkingv1.NetworkPolicy
+		rule   = networkingv1.NetworkPolicyIngressRule
+		peer   = networkingv1.NetworkPolicyPeer
+	)
+	w.eventually("the host has its rules", func() bool {
+		return try(func(p *policy) { p.Spec.Ingress[0].From[0] = peer{NamespaceSelector: &metav1.LabelSelector{}} }) != nil
+	})
+	w.eventually("the host knows the Gateway", func() bool { return try(func(*policy) {}) == nil })
+	for name, change := range map[string]func(*policy, *rule, *peer){
+		"another namespace": func(_ *policy, _ *rule, from *peer) {
+			from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] = "default"
+		},
+		"every namespace": func(_ *policy, _ *rule, from *peer) {
+			from.NamespaceSelector.MatchLabels = nil
+		},
+		"another label": func(_ *policy, _ *rule, from *peer) {
+			from.PodSelector.MatchLabels["app"] = "other"
+		},
+		"one requirement less": func(_ *policy, _ *rule, from *peer) {
+			from.PodSelector.MatchExpressions = nil
+		},
+		"one value more": func(_ *policy, _ *rule, from *peer) {
+			from.PodSelector.MatchExpressions[0].Values = append(from.PodSelector.MatchExpressions[0].Values, "x")
+		},
+		"another operator": func(_ *policy, _ *rule, from *peer) {
+			from.PodSelector.MatchExpressions[0].Operator = metav1.LabelSelectorOpNotIn
+		},
+		"every Pod there": func(_ *policy, _ *rule, from *peer) {
+			from.PodSelector = nil
+		},
+		"a second source": func(_ *policy, r *rule, _ *peer) {
+			r.From = append(r.From, networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{}})
+		},
+		"every port":       func(_ *policy, r *rule, _ *peer) { r.Ports = nil },
+		"a whole protocol": func(_ *policy, r *rule, _ *peer) { r.Ports[0].Port = nil },
+		"a range of ports": func(_ *policy, r *rule, _ *peer) { r.Ports[0].EndPort = new(int32(65535)) },
+		"another protocol": func(_ *policy, r *rule, _ *peer) { r.Ports[0].Protocol = new(corev1.ProtocolUDP) },
+		"every Pod here": func(p *policy, _ *rule, _ *peer) {
+			p.Spec.PodSelector = metav1.LabelSelector{}
+		},
+	} {
+		err := try(func(p *networkingv1.NetworkPolicy) { change(p, &p.Spec.Ingress[0], &p.Spec.Ingress[0].From[0]) })
+		if err == nil || !strings.Contains(err.Error(), "as a source in another namespace") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	refused := func() bool {
+		err := try(func(*networkingv1.NetworkPolicy) {})
+		return err != nil && strings.Contains(err.Error(), "as a source in another namespace")
+	}
+	old := *w.GatewayPods
+	w.useGateway("gateways/public/https", "gateways/app=proxy,version=2")
+	w.GatewayPods = &old
+	w.eventually("the Pods of an earlier Gateway are refused", refused)
+	w.annotate(map[string]string{names.AnnotationRoutePods: ""})
+	w.eventually("a cluster without the feature has no such source", refused)
+}
+
 // TestHostPolicyFollowsEgress uses the rights of the syncer directly too. The allowance comes from the namespace, which
 // the syncer cannot change.
 func TestHostPolicyFollowsEgress(t *testing.T) {

@@ -61,7 +61,7 @@ func (r *Reconciler) applyIsolation(ctx context.Context, vc *v1alpha1.VirtualClu
 			return nil, nil, err
 		}
 	}
-	return cidrs, problems, r.narrowPolicies(ctx, vc, egress)
+	return cidrs, problems, r.narrowPolicies(ctx, vc, egress, controlplane.GatewayPeer(vc, r.Settings))
 }
 
 // policiesPerPage is how many policies of a syncer the operator lists at a time, as metadata.
@@ -73,10 +73,10 @@ type narrowedPolicies struct {
 	versions  map[types.UID]string
 }
 
-// narrowPolicies cuts the policies that the syncer has written down to the allowance. The admission policy stops only new
-// writes, and the syncer may be away, paused or old.
-func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1alpha1.VirtualCluster, allowed []translate.Allowance) error {
-	allowance, err := hashJSON(allowed)
+// narrowPolicies cuts the policies that the syncer has written down to the allowance and closes them for every Gateway but
+// the present one, which can be nil. The admission policy stops only new writes, and the syncer may be away, paused or old.
+func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1alpha1.VirtualCluster, allowed []translate.Allowance, gateway *networkingv1.NetworkPolicyPeer) error {
+	allowance, err := hashJSON([]any{allowed, gateway})
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1alpha1.VirtualClu
 			}
 			version := known.versions[p.UID]
 			if version != p.ResourceVersion {
-				if version, err = r.narrow(ctx, client.ObjectKeyFromObject(p), allowed); err != nil {
+				if version, err = r.narrow(ctx, client.ObjectKeyFromObject(p), names.SystemNamespace(vc.Name), allowed, gateway); err != nil {
 					failures = append(failures, fmt.Errorf("NetworkPolicy %s: %w", p.Name, err))
 					continue
 				}
@@ -131,7 +131,7 @@ func translated(p client.Object) bool {
 }
 
 // narrow returns the resource version that is inside the allowance.
-func (r *Reconciler) narrow(ctx context.Context, key client.ObjectKey, allowed []translate.Allowance) (version string, err error) {
+func (r *Reconciler) narrow(ctx context.Context, key client.ObjectKey, system string, allowed []translate.Allowance, gateway *networkingv1.NetworkPolicyPeer) (version string, err error) {
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		live := &networkingv1.NetworkPolicy{}
 		if err := r.APIReader.Get(ctx, key, live); err != nil {
@@ -139,11 +139,12 @@ func (r *Reconciler) narrow(ctx context.Context, key client.ObjectKey, allowed [
 		}
 		version = live.ResourceVersion
 		rules, changed := translate.Narrow(live.Spec.Egress, allowed)
-		if !changed {
+		sources, closed := translate.NarrowSources(live.Spec.Ingress, system, gateway)
+		if !changed && !closed {
 			return nil
 		}
-		log.FromContext(ctx).Info("Narrowing a NetworkPolicy to the allowance of its cluster", "policy", live.Name)
-		live.Spec.Egress = rules
+		log.FromContext(ctx).Info("Narrowing a NetworkPolicy to what its cluster may open", "policy", live.Name)
+		live.Spec.Egress, live.Spec.Ingress = rules, sources
 		err := r.Update(ctx, live)
 		if err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
 			// The result may not fit. Without rules the policy still closes its Pods.

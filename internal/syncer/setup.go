@@ -233,6 +233,9 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		return nil, err
 	}
 
+	if err := setupGateway(mgr, host, &GatewayReconciler{Cluster: c, Host: hostSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}}); err != nil {
+		return nil, err
+	}
 	if c.AppGateway != nil {
 		reconciler := &RouteReconciler{
 			Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
@@ -301,6 +304,42 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	return sweeper, err
 }
 
+// setupGateway watches the policies also in a cluster without a Gateway, to remove those that an earlier one has left.
+func setupGateway(mgr ctrl.Manager, host cluster.Cluster, r *GatewayReconciler) error {
+	request := func(service string) reconcile.Request {
+		return reconcile.Request{NamespacedName: types.NamespacedName{Namespace: r.Cluster.workload(), Name: service}}
+	}
+	b := ctrl.NewControllerManagedBy(mgr).Named("gateway").
+		WatchesRawSource(source.Kind(host.GetCache(), &networkingv1.NetworkPolicy{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+				if service, ok := translate.GatewayPolicyService(policy.Name); ok {
+					return []reconcile.Request{request(service)}
+				}
+				return nil
+			})))
+	if r.Cluster.AppGateway != nil {
+		if err := host.GetFieldIndexer().IndexField(context.Background(), &gatewayv1.HTTPRoute{}, indexBackend, func(obj client.Object) []string {
+			return translate.Backends(obj.(*gatewayv1.HTTPRoute))
+		}); err != nil {
+			return err
+		}
+		b = b.WatchesRawSource(source.Kind(host.GetCache(), &corev1.Service{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(_ context.Context, service *corev1.Service) []reconcile.Request {
+				return []reconcile.Request{request(service.Name)}
+			}))).
+			// After a change these are the backends of both the old and the new route.
+			WatchesRawSource(source.Kind(host.GetCache(), &gatewayv1.HTTPRoute{}, handler.TypedEnqueueRequestsFromMapFunc(
+				func(_ context.Context, route *gatewayv1.HTTPRoute) []reconcile.Request {
+					var out []reconcile.Request
+					for _, service := range translate.Backends(route) {
+						out = append(out, request(service))
+					}
+					return out
+				})))
+	}
+	return b.Complete(tracked("GatewayPolicy", r))
+}
+
 // startRoutes adds the controller for routes as soon as the virtual cluster has their kind and the syncer has read them all.
 // The operator installs the kind, but the developer can break it. Every controller waits for its whole cache and ends the
 // syncer when that takes too long, so the routes have a cache of their own.
@@ -355,6 +394,13 @@ func startRoutes(ctx context.Context, mgr ctrl.Manager, host cluster.Cluster, r 
 			func(ctx context.Context, service *corev1.Service) []reconcile.Request {
 				if namespace := service.GetAnnotations()[translate.AnnotationNamespace]; namespace != "" {
 					return inNamespace(ctx, namespace)
+				}
+				return nil
+			}))).
+		WatchesRawSource(source.Kind(host.GetCache(), &networkingv1.NetworkPolicy{}, handler.TypedEnqueueRequestsFromMapFunc(
+			func(ctx context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+				if _, ok := translate.GatewayPolicyService(policy.Name); ok {
+					return inNamespace(ctx, policy.GetAnnotations()[translate.AnnotationNamespace])
 				}
 				return nil
 			}))).

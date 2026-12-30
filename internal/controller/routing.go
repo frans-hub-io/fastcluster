@@ -37,6 +37,9 @@ const (
 // more. It returns the settings for the syncer, which cannot start with a Gateway while the host has no Gateway API.
 func (r *Reconciler) routing(ctx context.Context, vc *v1alpha1.VirtualCluster) (controlplane.Settings, error) {
 	settings := r.Settings
+	if err := r.removeOpenPolicy(ctx, vc); err != nil {
+		return settings, err
+	}
 	if !controlplane.Routed(vc, settings) {
 		vc.Status.Routing = nil
 		if vc.Spec.Routing.Gateway == v1alpha1.RoutingShared {
@@ -115,28 +118,22 @@ func accepted(route *gatewayv1.HTTPRoute, gateway controlplane.Gateway) bool {
 
 func missingKind(err error) bool { return meta.IsNoMatchError(err) || apierrors.IsNotFound(err) }
 
-// closeRouting takes back what routing has opened. Without the annotations the host refuses every new route, also from a
-// syncer that still runs with the old settings. That is why they go first.
+// removeOpenPolicy takes away the policy with which earlier versions let the Gateway reach every Pod of a cluster.
+func (r *Reconciler) removeOpenPolicy(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+	policy := &networkingv1.NetworkPolicy{}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.WorkloadNamespace(vc.Name), Name: names.GatewayPolicy}, policy)
+	if err == nil {
+		err = r.Delete(ctx, policy, client.Preconditions{UID: &policy.UID})
+	}
+	return client.IgnoreNotFound(err)
+}
+
+// closeRouting deletes the routes. isolate has emptied the annotations and closed the policies for the Gateway before, so
+// the host refuses every new route, also from a syncer that still runs with the old settings.
 func (r *Reconciler) closeRouting(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: names.WorkloadNamespace(vc.Name)}, ns); err != nil {
 		return client.IgnoreNotFound(err) // The cache does not have a new namespace yet, and nothing is open there.
-	}
-	before := ns.DeepCopy()
-	delete(ns.Annotations, names.AnnotationRouteDomain)
-	delete(ns.Annotations, names.AnnotationRouteParent)
-	if len(ns.Annotations) != len(before.Annotations) {
-		if err := r.Patch(ctx, ns, client.MergeFrom(before)); err != nil {
-			return err
-		}
-	}
-	policy := &networkingv1.NetworkPolicy{}
-	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: names.GatewayPolicy}, policy)
-	if err == nil {
-		err = r.Delete(ctx, policy, client.Preconditions{UID: &policy.UID})
-	}
-	if client.IgnoreNotFound(err) != nil {
-		return err
 	}
 	// Every route of the namespace, also one without the labels of the cluster.
 	routes := &gatewayv1.HTTPRouteList{}

@@ -5,9 +5,14 @@ package controlplane
 
 import (
 	_ "embed" // For the definition of HTTPRoute.
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
@@ -20,34 +25,47 @@ func Routed(vc *v1alpha1.VirtualCluster, s Settings) bool {
 	return s.AppGateway.Enabled() && vc.Spec.Routing.Gateway == v1alpha1.RoutingShared
 }
 
-// routingPolicies open the developer's Pods to the shared Gateway, also those that a virtual NetworkPolicy closes.
-func routingPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.NetworkPolicy {
+// GatewayPeer returns the Pods of the shared Gateway as a source of traffic, or nil when the cluster has no addresses for
+// applications.
+func GatewayPeer(vc *v1alpha1.VirtualCluster, s Settings) *networkingv1.NetworkPolicyPeer {
 	if !Routed(vc, s) {
 		return nil
 	}
-	return []*networkingv1.NetworkPolicy{{
-		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), names.GatewayPolicy, ""),
-		Spec: networkingv1.NetworkPolicySpec{
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(s.AppGateway.PodNamespace, s.AppGateway.Pods)}}},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-		},
-	}}
+	return new(inNamespace(s.AppGateway.PodNamespace, s.AppGateway.Pods))
 }
 
-// routingAnnotations tell the host admission policy the domain and the Gateway.
+// routingAnnotations tell the host admission policies the domain, the Gateway and its Pods. They are empty when the
+// cluster has no addresses for applications, and the host refuses new routes and sources then.
 func routingAnnotations(vc *v1alpha1.VirtualCluster, s Settings) map[string]string {
-	if !Routed(vc, s) {
-		return nil
+	out := map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: "", names.AnnotationRoutePods: ""}
+	if peer := GatewayPeer(vc, s); peer != nil {
+		out[names.AnnotationRouteDomain], out[names.AnnotationRouteParent] = s.AppGateway.Domain, s.AppGateway.Listener.String()
+		out[names.AnnotationRoutePods] = podsText(s.AppGateway.PodNamespace, peer.PodSelector)
 	}
-	return map[string]string{names.AnnotationRouteDomain: s.AppGateway.Domain, names.AnnotationRouteParent: s.AppGateway.Listener.String()}
+	return out
+}
+
+// podsText is <namespace>;<requirement>;... for CEL, which cannot read JSON. A requirement is <key>=<value> or
+// <key> <operator> <values>, with commas between the values.
+func podsText(namespace string, pods *metav1.LabelSelector) string {
+	parts := []string{namespace}
+	for _, key := range slices.Sorted(maps.Keys(pods.MatchLabels)) {
+		parts = append(parts, key+"="+pods.MatchLabels[key])
+	}
+	for _, e := range pods.MatchExpressions {
+		parts = append(parts, e.Key+" "+string(e.Operator)+" "+strings.Join(e.Values, ","))
+	}
+	return strings.Join(parts, ";")
 }
 
 // routingArgs pass the Gateway to the syncer. Without them it handles no routes.
 func routingArgs(vc *v1alpha1.VirtualCluster, s Settings) []string {
-	if !Routed(vc, s) {
+	peer := GatewayPeer(vc, s)
+	if peer == nil {
 		return nil
 	}
-	return []string{"--app-gateway=" + s.AppGateway.Listener.String(), "--app-domain=" + s.AppGateway.Domain}
+	pods, _ := json.Marshal(peer) // Strings only.
+	return []string{"--app-gateway=" + s.AppGateway.Listener.String(), "--app-domain=" + s.AppGateway.Domain, "--app-gateway-pods=" + string(pods)}
 }
 
 //go:embed crds/httproutes.yaml
