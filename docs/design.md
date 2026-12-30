@@ -691,7 +691,7 @@ documents. The serving certificate is the one the syncer already has.
 
 | Claim | Value |
 |---|---|
-| `iss` | `<public URL of the console>/credentials` |
+| `iss` | `<public URL of the console>/credentials`. The operator gets the URL with the flag `--console-url` |
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
 | `sub` | `user:<name>` or `robot:<team>/<name>`. A user name has neither colon nor slash, so the two cannot collide |
 | `groups` | `admins` |
@@ -740,13 +740,14 @@ types.
 
 ### Address from outside
 
-With the operator flags `--api-gateway=<namespace>/<name>/<listener>` and `--api-domain`, each cluster gets a host
-`TLSRoute` in `vc-<name>-system` with the host name `<name>.<api domain>` and the Service `kube-apiserver` as backend,
-and that name is added to the serving certificate. The listener works in `Passthrough` mode: TLS ends in the virtual
-API server with the certificate authority of the cluster, and the Gateway sees no credential. The administrator lets
-the listener accept routes only from namespaces with the label `fastcluster.franshub.io/system`, which the operator
-puts on system namespaces. `spec.access.hostname` replaces the name for administrators who publish the API another
-way; then the operator creates no route.
+With the operator flags `--api-gateway=<namespace>/<name>/<listener>`, `--api-domain` and
+`--api-gateway-pods=<namespace>/<label selector>`, which belong together, each cluster gets a host `TLSRoute` in
+`vc-<name>-system` with the host name `<name>.<api domain>` and the Service `kube-apiserver` as backend, and that name
+is added to the serving certificate. The listener works in `Passthrough` mode: TLS ends in the virtual API server with
+the certificate authority of the cluster, and the Gateway sees no credential. The administrator lets the listener accept
+routes only from namespaces with the label `fastcluster.franshub.io/system`, which the operator puts on system
+namespaces. `spec.access.hostname` replaces the name for administrators who publish the API another way; then the
+operator creates no route.
 
 ### What revocation means
 
@@ -798,9 +799,9 @@ share. The syncer creates the host route. The developer never gets a certificate
 
 ### Set by the administrator
 
-Operator flags: `--app-gateway=<namespace>/<name>/<listener>`, `--app-domain=<domain>` and `--app-gateway-pods=
-<namespace>/<label selector>`. `spec.routing.gateway: Shared` turns the feature on for one cluster. Requirements on
-the host:
+Operator flags, all three or none: `--app-gateway=<namespace>/<name>/<listener>`, `--app-domain=<domain>` and
+`--app-gateway-pods=<namespace>/<label selector>`. `spec.routing.gateway: Shared` turns the feature on for one cluster.
+Requirements on the host:
 
 1. Gateway API 1.5 or newer, standard channel.
 2. One HTTPS listener with the host name `*.<domain>`, a wildcard certificate, and `allowedRoutes` limited to

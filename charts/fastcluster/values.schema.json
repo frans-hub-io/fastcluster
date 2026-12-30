@@ -52,6 +52,119 @@
         "maximum": 65535
       }
     },
+    "hostCIDRs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "maxConcurrentUpdates": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "apiGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listener": {
+          "type": "string",
+          "pattern": "^([^/]+/[^/]+/[^/]+)?$"
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+        },
+        "pods": {
+          "type": "string",
+          "pattern": "^([^/]+/.+)?$"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "listener": {
+              "maxLength": 0
+            },
+            "domain": {
+              "maxLength": 0
+            },
+            "pods": {
+              "maxLength": 0
+            }
+          }
+        },
+        {
+          "required": [
+            "listener",
+            "domain",
+            "pods"
+          ],
+          "properties": {
+            "listener": {
+              "minLength": 1
+            },
+            "domain": {
+              "minLength": 1
+            },
+            "pods": {
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "appGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listener": {
+          "type": "string",
+          "pattern": "^([^/]+/[^/]+/[^/]+)?$"
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+        },
+        "pods": {
+          "type": "string",
+          "pattern": "^([^/]+/.+)?$"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "listener": {
+              "maxLength": 0
+            },
+            "domain": {
+              "maxLength": 0
+            },
+            "pods": {
+              "maxLength": 0
+            }
+          }
+        },
+        {
+          "required": [
+            "listener",
+            "domain",
+            "pods"
+          ],
+          "properties": {
+            "listener": {
+              "minLength": 1
+            },
+            "domain": {
+              "minLength": 1
+            },
+            "pods": {
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
     "controlPlane": {
       "type": "object",
       "additionalProperties": false,

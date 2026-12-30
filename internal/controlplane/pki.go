@@ -31,10 +31,6 @@ const (
 	secretAPIServer         = "apiserver"
 	secretControllerManager = "controller-manager"
 
-	// AdminGroup is cluster-admin in every virtual cluster.
-	AdminGroup = "fastcluster:admins"
-	// KubeconfigUser is the name in the certificate of the Secret kubeconfig. It is the same for every owner.
-	KubeconfigUser = "fastcluster:kubeconfig"
 	// SyncerUser cannot collide with a user of the console: their names start with fastcluster:.
 	SyncerUser = "system:fastcluster:syncer"
 )
@@ -86,8 +82,8 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 type Addresses struct{ API, DNS, Syncer string }
 
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
-	dns, ips, err := servingNames(vc, serviceCIDRs, addresses.API)
+func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+	dns, ips, err := servingNames(vc, s, serviceCIDRs, addresses.API)
 	if err != nil {
 		return nil, err
 	}
@@ -126,21 +122,11 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, address
 		"front-proxy-client.key": proxy.Key,
 		"sa.key":                 root["sa.key"],
 		"sa.pub":                 root["sa.pub"],
-		"authentication.yaml":    []byte(authenticationConfig),
+		"authentication.yaml":    authenticationConfig(vc, s),
 	}
 	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
 	return data, nil
 }
-
-// Anonymous access is limited to the probe endpoints.
-const authenticationConfig = `apiVersion: apiserver.config.k8s.io/v1
-kind: AuthenticationConfiguration
-anonymous:
-  enabled: true
-  conditions:
-  - path: /livez
-  - path: /readyz
-`
 
 // SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its two servers.
 func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
@@ -233,7 +219,7 @@ func NextRenewal(secrets ...map[string][]byte) time.Time {
 	return next
 }
 
-func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
+func servingNames(vc *v1alpha1.VirtualCluster, _ Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
 	ns := names.SystemNamespace(vc.Name)
 	dns := []string{
 		names.APIService,

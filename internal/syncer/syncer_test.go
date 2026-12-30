@@ -125,14 +125,14 @@ func writeFiles(dir string) error {
 		return err
 	}
 	addresses := controlplane.Addresses{API: "127.0.0.1", DNS: "127.0.0.1", Syncer: "127.0.0.1"}
-	server, err := controlplane.APIServerSecret(vc, []string{"10.0.0.0/24"}, addresses, root, nil, now)
+	server, err := controlplane.APIServerSecret(vc, controlplane.Settings{}, []string{"10.0.0.0/24"}, addresses, root, nil, now)
 	if err != nil {
 		return err
 	}
-	files := controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]})
-	files["webhooks/webhooks.yaml"], files["policies/policies.yaml"] = files["webhooks.yaml"], files["policies.yaml"]
-	delete(files, "webhooks.yaml")
-	delete(files, "policies.yaml")
+	files := map[string][]byte{}
+	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}) {
+		files[controlplane.AdmissionPaths()[key]] = data
+	}
 	syncer, err := controlplane.SyncerSecret(vc, addresses, root, nil, now)
 	if err != nil {
 		return err
@@ -190,12 +190,12 @@ func newWorld(t *testing.T) *world {
 	w := &world{T: t, host: hostAPI, virtual: virtualAPI, namespace: fmt.Sprintf("shop-%d", n), stop: func() {}}
 	w.budget.Store(-1)
 	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local",
-		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast"}
+		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast", Egress: translate.DefaultEgress()}
 	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	vc.Spec.Isolation.PodSecurity = "baseline"
 	vc.Spec.Budget = v1alpha1.Budget{CPU: resource.MustParse("100"), Memory: resource.MustParse("100Gi"), Storage: resource.MustParse("10Gi"), EphemeralStorage: resource.MustParse("200Gi"), Pods: 100}
 	var objects []client.Object
-	for _, ns := range controlplane.Namespaces(vc) {
+	for _, ns := range controlplane.Namespaces(vc, controlplane.Settings{}, translate.DefaultEgress()) {
 		objects = append(objects, ns)
 	}
 	objects = append(objects, controlplane.Quota(vc), controlplane.Limits(vc), controlplane.WorkloadServiceAccount(vc),

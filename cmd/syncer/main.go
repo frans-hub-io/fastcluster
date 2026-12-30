@@ -55,9 +55,19 @@ func run() error {
 	flag.Func("node-selector", "labels of the host nodes that this cluster may use, as a JSON object", func(s string) error {
 		return json.Unmarshal([]byte(s), &c.NodeSelector)
 	})
+	flag.Func("egress", "address blocks that Pods may reach outside the cluster, as a JSON list", func(s string) error {
+		return json.Unmarshal([]byte(s), &c.Egress)
+	})
+	flag.Func("app-gateway", "Gateway for application addresses on the host, as <namespace>/<name>/<listener>; not used yet", func(s string) error {
+		listener, err := controlplane.ParseListener(s)
+		c.AppGateway = &listener
+		return err
+	})
+	flag.StringVar(&c.AppDomain, "app-domain", "", "domain of application addresses; not used yet")
 	flag.StringVar(&servers.Dir, "server-dir", "", "directory with the certificates of the webhook and streaming servers")
 	flag.StringVar(&servers.WebhookAddress, "webhook-bind-address", fmt.Sprintf(":%d", controlplane.WebhookPort), "webhook address")
 	flag.StringVar(&servers.StreamingAddress, "streaming-bind-address", fmt.Sprintf(":%d", controlplane.StreamingPort), "streaming address")
+	flag.StringVar(&servers.KeysAddress, "keys-bind-address", fmt.Sprintf(":%d", controlplane.KeysPort), "address for the key of console credentials; not used yet")
 	flag.StringVar(&kubeconfig, "virtual-kubeconfig", "", "kubeconfig of the virtual cluster")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
@@ -65,8 +75,8 @@ func run() error {
 	options.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options)))
-	if c.Name == "" || c.UID == "" || c.APIAddress == "" || c.DNSAddress == "" || c.NodeAddress == "" || servers.Dir == "" || kubeconfig == "" {
-		return errors.New("--cluster, --cluster-uid, --api-address, --dns-address, --node-address, --server-dir and --virtual-kubeconfig are required")
+	if c.Name == "" || c.UID == "" || c.APIAddress == "" || c.DNSAddress == "" || c.NodeAddress == "" || servers.Dir == "" || kubeconfig == "" || c.Egress == nil {
+		return errors.New("--cluster, --cluster-uid, --api-address, --dns-address, --node-address, --egress, --server-dir and --virtual-kubeconfig are required")
 	}
 	c.StorageClasses = strings.FieldsFunc(classes, func(r rune) bool { return r == ',' })
 	ctx := ctrl.SetupSignalHandler()

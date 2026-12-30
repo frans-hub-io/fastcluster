@@ -66,7 +66,11 @@ func HostCache(c Cluster) cache.Options {
 }
 
 // Servers says where the servers for the virtual API server listen and where their files are.
-type Servers struct{ WebhookAddress, StreamingAddress, Dir string }
+type Servers struct {
+	WebhookAddress, StreamingAddress, Dir string
+	// KeysAddress has no server yet.
+	KeysAddress string
+}
 
 func virtualKey(host client.Object) []reconcile.Request {
 	key := types.NamespacedName{Namespace: host.GetAnnotations()[translate.AnnotationNamespace], Name: host.GetAnnotations()[translate.AnnotationName]}

@@ -11,6 +11,7 @@ import (
 	"context"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -49,6 +50,11 @@ type Cluster struct {
 	DefaultStorageClass string
 	// NodeSelector limits the host nodes.
 	NodeSelector map[string]string
+	// Egress is what Pods may reach outside the cluster.
+	Egress []networkingv1.IPBlock
+	// AppGateway and AppDomain give applications an address. They have no effect yet.
+	AppGateway *controlplane.Listener
+	AppDomain  string
 }
 
 func (c Cluster) workload() string { return names.WorkloadNamespace(c.Name) }
@@ -66,7 +72,7 @@ func (c Cluster) options() translate.Options {
 	return translate.Options{
 		Namespace: c.workload(), OwnerLabels: c.labels(),
 		APIAddress: c.APIAddress, DNSAddress: c.DNSAddress, ClusterDomain: c.Domain, NodeSelector: c.NodeSelector,
-		APIServer: apiServer, DNS: dns, Egress: translate.DefaultEgress(),
+		APIServer: apiServer, DNS: dns, Egress: c.Egress,
 	}
 }
 

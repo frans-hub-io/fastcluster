@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -40,6 +41,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
@@ -122,8 +124,8 @@ func newHarness(t *testing.T) *harness {
 		},
 	})
 	h.Reconciler = &Reconciler{
-		Client: counted, APIReader: asOperator, Namespace: operatorNamespace, ServiceAccount: operatorAccount,
-		HostAPIPorts:          []int{443, 6443},
+		Client: counted, APIReader: asOperator, ServiceAccount: operatorAccount,
+		Settings:              controlplane.Settings{OperatorNamespace: operatorNamespace, HostAPIPorts: []int{443, 6443}},
 		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
@@ -554,6 +556,35 @@ func TestOwnerStaysOutOfTheVirtualCluster(t *testing.T) {
 	}
 	if secret().ResourceVersion != first.ResourceVersion {
 		t.Error("a change of the owner changed the Secret kubeconfig")
+	}
+}
+
+func TestSettingsReachTheSyncer(t *testing.T) {
+	h := newHarness(t)
+	gateway, err := controlplane.ParseGateway("gateways/shared/https", "apps.example.com", "gateways/app=proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Settings.AppGateway = gateway
+	for name, value := range map[string]v1alpha1.RoutingGateway{"routed": v1alpha1.RoutingShared, "unrouted": v1alpha1.RoutingNone} {
+		vc := cluster(name)
+		vc.Spec.Routing.Gateway = value
+		h.create(vc)
+		h.mustReconcile(name)
+		deploy := &appsv1.Deployment{}
+		h.get(deploy, names.SystemNamespace(name), names.ComponentSyncer)
+		command := deploy.Spec.Template.Spec.Containers[0].Command
+		if got := slices.Contains(command, "--app-gateway=gateways/shared/https") && slices.Contains(command, "--app-domain=apps.example.com"); got != (value == v1alpha1.RoutingShared) {
+			t.Errorf("%s: %q", name, command)
+		}
+		i := slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--egress=") })
+		if i < 0 {
+			t.Fatalf("%s: no --egress in %q", name, command)
+		}
+		var egress []networkingv1.IPBlock
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || !reflect.DeepEqual(egress, translate.DefaultEgress()) {
+			t.Errorf("%s: egress %+v: %v", name, egress, err)
+		}
 	}
 }
 
