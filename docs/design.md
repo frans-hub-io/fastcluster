@@ -684,7 +684,7 @@ the console who it is, and the console gives out a credential for one virtual cl
 | Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it at its start, before the first cluster, and never changes it; the console mounts it read-only and has no API right on Secrets | One file, `key.pem`: an ECDSA P-256 key as PKCS #8. The key id is its thumbprint after RFC 7638, so both sides derive it and no second file can disagree |
 | Credential | Made by the console for one principal and one cluster | A signed token (JWT, ES256) |
 | Trust | `authentication.yaml` of every virtual API server, written by the operator | One token issuer: the audience of this cluster, where the key is, and the rules below |
-| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
+| Key address | The syncer, port 9444, `/credentials/<key id>/.well-known/openid-configuration` and `/credentials/<key id>/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
 | `fastcluster` | A program on the machine of the developer, the pipeline or the agent | Signs in, writes the kubeconfig and is the `exec` plugin that kubectl calls |
 
 kube-apiserver accepts the key of a token issuer only from an HTTPS address; a file is not possible. The syncer serves
@@ -692,18 +692,26 @@ it because the API server already connects to the syncer, so there is no new pat
 server never connects to the console. The port asks for no client certificate and answers `GET` with two fixed
 documents. The serving certificate is the one the syncer already has.
 
+The key id in the path ends the trust in a replaced key. kube-apiserver reads the keys of an issuer again only after a
+signature that it cannot check, so with a fixed address a cluster that nobody visits would keep the old key. A new key
+changes the address in `authentication.yaml`, so the API server builds a new authenticator, which knows only the new
+key. The syncer answers 404 for every other key id. The console sees nothing of this: `iss` has no key id, and the
+console only signs with the key in the Secret and puts the key id into the header `kid`, as RFC 7638 defines it.
+
 | Claim | Value |
 |---|---|
 | `iss` | `<origin of the console>/credentials`. The operator gets the public URL with the flag `--console-url` and writes it as browsers write an origin: lower case, no slash at the end, no port 443. The console must send the same text |
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
-| `sub` | `user:<name>` or `robot:<team>/<name>`. A user name has neither colon nor slash, so the two cannot collide |
+| `sub` | `user:<name>` or `robot:<team>/<name>`, with the characters that `spec.owner` allows: letters, digits and `. _ % + @ -` for a user, a letter or digit first; DNS labels for a team and a robot. So the two cannot collide, and no name looks like another |
 | `groups` | `["admins"]`, a list with this one entry |
 | `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60. `nbf` is required, and `exp` is at most one hour after it |
 | `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, with the prefix `JTI=`, so the audit events of the virtual cluster name the credential |
 
 Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcluster:admins`. The mapping uses
-`claim` and `prefix`. Four rules hold whatever was signed:
+`claim` and `prefix`. Five rules hold whatever was signed:
 
+- `0 <= nbf <= exp`, and `exp` is not after the year 9999. kube-apiserver computes with these numbers in other types
+  than its rules do; within these bounds both get the same result.
 - `claims.exp - claims.nbf <= 3600`: no token works longer than one hour. The rule counts from `nbf`, because kube-apiserver
   compares `nbf` with its clock and does not compare `iat`.
 - `exp` and `nbf` are written in lower case only, so that every part of kube-apiserver reads the same times.
@@ -776,8 +784,9 @@ it does when the flags are gone.
    it themselves, as in any Kubernetes cluster, and FastCluster does not manage those. The documents for administrators
    say this where they describe how a person leaves. A cluster whose people are gone records no activity and ends by its
    idle time unless somebody takes it over (section 22).
-4. Deleting the signing key Secret makes the operator create a new key. Every credential of the installation ends
-   within one lifetime, and new ones are accepted as soon as the new key has reached the syncers.
+4. Deleting the signing key Secret makes the operator create a new key. Each virtual API server drops the old key when
+   the new one has reached it and its syncer, whether anybody signs in there or not. Every credential that was signed
+   with the old key ends then, and by its lifetime at the latest.
 
 ### Failure and restart
 
@@ -786,9 +795,9 @@ it does when the flags are gone.
 | Console down | No new credentials. Issued ones work until they end; then `fastcluster` reports that the console cannot be reached. Pods, their ServiceAccount tokens, addresses of applications and the syncer are not affected. Administrators of the host use the Secret `kubeconfig` |
 | Syncer down while its API server starts | Console credentials are refused until the syncer answers; the API server asks every 10 seconds. An API server that is running keeps the key in memory |
 | Operator down | Nothing changes for clusters that exist |
-| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. A virtual API server keeps the old key until it sees a token with the new one or restarts, and remembers an accepted token for 10 seconds. Old credentials end by their lifetime at the latest |
+| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. There a virtual API server changes to the new one without a restart. It keeps the old one while its syncer does not answer with the new one, and remembers an accepted token for 10 seconds |
 | No console installed | No signing key, no token issuer in the configuration; the key address answers 404. The Secret `kubeconfig` is the only way in. A key from an earlier console stays until somebody deletes it |
-| The Secret with the key is damaged | The operator reports it and changes nothing. Deleting the Secret makes a new key |
+| The Secret with the key is damaged or empty | The operator reports it in its log and with the Event `CredentialKeyDamaged`. Clusters keep the key that they have, and everything else goes on, the renewal of certificates included; a new cluster accepts no credentials of the console yet. Deleting the Secret makes a new key |
 
 | What somebody can try | What stops it |
 |---|---|

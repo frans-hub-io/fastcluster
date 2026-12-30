@@ -268,8 +268,12 @@ func (r *Reconciler) reportStopped(p places, stopped bool, now time.Time) {
 		return
 	}
 	u.reported, u.reportedAt = p.stalled, now
-	operator := &corev1.ObjectReference{APIVersion: "v1", Kind: rbacv1.ServiceAccountKind, Namespace: r.Settings.OperatorNamespace, Name: r.ServiceAccount}
-	r.Events.Eventf(operator, nil, corev1.EventTypeWarning, "UpdatesStopped", "Update", "%d virtual clusters are stalled after an update, so no other one is updated; the limit is %d", p.stalled, r.MaxConcurrentUpdates)
+	r.Events.Eventf(r.self(), nil, corev1.EventTypeWarning, "UpdatesStopped", "Update", "%d virtual clusters are stalled after an update, so no other one is updated; the limit is %d", p.stalled, r.MaxConcurrentUpdates)
+}
+
+// self is what Events about the whole installation belong to.
+func (r *Reconciler) self() *corev1.ObjectReference {
+	return &corev1.ObjectReference{APIVersion: "v1", Kind: rbacv1.ServiceAccountKind, Namespace: r.Settings.OperatorNamespace, Name: r.ServiceAccount}
 }
 
 func (u *updates) set(uid types.UID, state updateState) {

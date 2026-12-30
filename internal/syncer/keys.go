@@ -29,12 +29,13 @@ func (s *KeyServer) Start(ctx context.Context) error {
 
 func (s *KeyServer) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+controlplane.IssuerPath, s.file(controlplane.IssuerFile))
-	mux.HandleFunc("GET "+controlplane.KeysPath, s.file(controlplane.KeysFile))
+	mux.HandleFunc("GET "+controlplane.IssuerPath("{key}"), s.file(controlplane.IssuerFile))
+	mux.HandleFunc("GET "+controlplane.KeysPath("{key}"), s.file(controlplane.KeysFile))
 	return mux
 }
 
-// file reads the document for every request, because a new key comes without a restart. Without a console there is none.
+// file reads the document for every request, because a new key comes without a restart. Without a console there is none,
+// and a document of another key does not exist.
 func (s *KeyServer) file(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := os.ReadFile(filepath.Join(s.Dir, name))
@@ -47,8 +48,11 @@ func (s *KeyServer) file(name string) http.HandlerFunc {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		if !controlplane.DocumentOf(data, r.PathValue("key")) {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		// The API server asks again for an unknown key only when it may not keep the old answer.
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(data)
 	}

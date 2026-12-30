@@ -82,7 +82,7 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 type Addresses struct{ API, DNS, Syncer string }
 
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	dns, ips, err := servingNames(vc, s, serviceCIDRs, addresses.API)
 	if err != nil {
 		return nil, err
@@ -122,15 +122,14 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []str
 		"front-proxy-client.key": proxy.Key,
 		"sa.key":                 root["sa.key"],
 		"sa.pub":                 root["sa.pub"],
-		authenticationFile:       authenticationConfig(vc, s, addresses, root["serving-ca.crt"]),
+		authenticationFile:       authenticationConfig(vc, s, addresses, trust, root["serving-ca.crt"], current[authenticationFile]),
 	}
 	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook, Routed(vc, s)))
 	return data, nil
 }
 
-// SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its servers. issuer is the
-// result of IssuerFiles, or nothing without a console.
-func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, issuer, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+// SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its servers.
+func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -150,7 +149,12 @@ func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, issuer, root
 		"tls.crt": serving.Cert, "tls.key": serving.Key,
 		"webhook-client-ca.crt": root["webhook-client-ca.crt"], "streaming-client-ca.crt": root["streaming-client-ca.crt"],
 	}
-	maps.Copy(data, issuer)
+	maps.Copy(data, trust.Files)
+	for _, name := range []string{IssuerFile, KeysFile} {
+		if file, ok := current[name]; ok && trust.Keep {
+			data[name] = file
+		}
+	}
 	return data, nil
 }
 

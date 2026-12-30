@@ -58,7 +58,8 @@ call() {
 not_trusted() { local code=0; call "$@" || code=$?; echo "  curl ended with $code"; [[ "$code" == 60 ]]; }
 uid_of() { kubectl get vc "$1" -o jsonpath='{.metadata.uid}'; }
 fetch_key() { kubectl -n fastcluster get secret fastcluster-credential-key -o jsonpath='{.data.key\.pem}' | base64 -d > "$WORK/key.pem" && [[ -s "$WORK/key.pem" ]]; }
-sign() { local cluster=$1; shift; "$WORK/signer" --key "$WORK/key.pem" --console-url "$CONSOLE" --cluster-uid "$(uid_of "$cluster")" "$@"; }
+sign_with() { local key=$1 cluster=$2; shift 2; "$WORK/signer" --key "$WORK/$key.pem" --console-url "$CONSOLE" --cluster-uid "$(uid_of "$cluster")" "$@"; }
+sign() { sign_with key "$@"; }
 restarts() {
   kubectl -n "vc-$1-system" get pods -l 'fastcluster.franshub.io/component in (apiserver,syncer)' \
     -o jsonpath='{range .items[*]}{.metadata.uid}{" "}{.status.containerStatuses[*].restartCount}{"\n"}{end}' | sort
@@ -136,15 +137,19 @@ check "a reserved name is refused" eventually value_is 401 call "$A" "$A" "$(sig
 check "the name of the second cluster does not reach the first" eventually not_trusted "$B" "$A" "$TOKEN_A"
 check "the name of the first cluster does not reach the second" eventually not_trusted "$A" "$B" "$TOKEN_B"
 check "the name of no cluster does not reach the first" eventually not_trusted e2e-none "$A" "$TOKEN_A"
-kubectl -n default apply -f - > /dev/null <<YAML
+intruder() {
+  kubectl -n "$1" apply -f - <<YAML
 apiVersion: gateway.networking.k8s.io/v1
 kind: TLSRoute
 metadata: {name: intruder}
 spec:
   parentRefs: [{namespace: gateway, name: shared, sectionName: api}]
-  hostnames: ["intruder.$DOMAIN"]
+  hostnames: ["$B.$DOMAIN"]
   rules: [{backendRefs: [{name: kubernetes, port: 443}]}]
 YAML
+}
+check "the workload namespace of a cluster takes no route for an API address" value_has "HTTPRoute is the only kind of the Gateway API here" intruder "vc-$A"
+intruder default > /dev/null
 check "the listener takes no route from another namespace" eventually value_is NotAllowedByListeners kubectl -n default get tlsroute intruder \
   -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].reason}'
 kubectl -n default delete tlsroute intruder > /dev/null
@@ -169,10 +174,14 @@ cp "$WORK/key.pem" "$WORK/old.pem"
 kubectl -n fastcluster delete secret fastcluster-credential-key > /dev/null
 new_key() { fetch_key && ! cmp -s "$WORK/key.pem" "$WORK/old.pem"; }
 check "the operator makes another key" eventually new_key
+old_is_refused() { value_is 401 call "$B" "$B" "$(sign_with old "$B" --lifetime 10m)"; }
+check "a cluster that saw no new credential refuses what the old key signs now" long_wait old_is_refused
+check "it accepts the new key" eventually value_is 200 call "$B" "$B" "$(sign "$B" --lifetime 10m)"
 NEW_A=$(sign "$A" --lifetime 1h)
 check "a credential with the new key works" long_wait value_is 200 call "$A" "$A" "$NEW_A"
 check "the old one ends" eventually value_is 401 call "$A" "$A" "$TOKEN_A"
 check "still nothing restarted" value_is "$BEFORE_A" restarts "$A"
+check "nor in the other cluster" value_is "$BEFORE_B" restarts "$B"
 
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 upgrade --set console.enabled=false,apiGateway.listener=,apiGateway.domain=,apiGateway.pods= > /dev/null

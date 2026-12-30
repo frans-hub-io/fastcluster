@@ -146,7 +146,7 @@ func writeFiles(dir string) error {
 		return err
 	}
 	addresses := controlplane.Addresses{API: "127.0.0.1", DNS: "127.0.0.1", Syncer: "127.0.0.1"}
-	server, err := controlplane.APIServerSecret(vc, controlplane.Settings{}, []string{"10.0.0.0/24"}, addresses, root, nil, now)
+	server, err := controlplane.APIServerSecret(vc, controlplane.Settings{}, []string{"10.0.0.0/24"}, addresses, controlplane.Trust{}, root, nil, now)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func writeFiles(dir string) error {
 	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}, true) {
 		files[controlplane.AdmissionPaths()[key]] = data
 	}
-	syncer, err := controlplane.SyncerSecret(vc, addresses, nil, root, nil, now)
+	syncer, err := controlplane.SyncerSecret(vc, addresses, controlplane.Trust{}, root, nil, now)
 	if err != nil {
 		return err
 	}

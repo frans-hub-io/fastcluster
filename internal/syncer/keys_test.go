@@ -101,19 +101,19 @@ func (a *trusting) write(s controlplane.Settings, key map[string][]byte) {
 		a.Fatal(err)
 	}
 	addresses := controlplane.Addresses{API: "127.0.0.1", DNS: "127.0.0.1", Syncer: "127.0.0.1"}
-	server, err := controlplane.APIServerSecret(vc, s, []string{"10.0.0.0/24"}, addresses, root, nil, time.Now())
+	var trust controlplane.Trust
+	if s.ConsoleURL != "" {
+		if trust, err = controlplane.NewTrust(s, addresses, key); err != nil {
+			a.Fatal(err)
+		}
+	}
+	server, err := controlplane.APIServerSecret(vc, s, []string{"10.0.0.0/24"}, addresses, trust, root, nil, time.Now())
 	if err != nil {
 		a.Fatal(err)
 	}
 	files := map[string][]byte{"authentication.yaml": server["authentication.yaml"]}
-	if s.ConsoleURL != "" {
-		issuer, err := controlplane.IssuerFiles(s, addresses, key)
-		if err != nil {
-			a.Fatal(err)
-		}
-		maps.Copy(files, issuer)
-	}
-	syncer, err := controlplane.SyncerSecret(vc, addresses, nil, root, nil, time.Now())
+	maps.Copy(files, trust.Files)
+	syncer, err := controlplane.SyncerSecret(vc, addresses, trust, root, nil, time.Now())
 	if err != nil {
 		a.Fatal(err)
 	}
@@ -258,6 +258,7 @@ func TestCredentials(t *testing.T) {
 		t.Errorf("%+v", user)
 	}
 	a.accepts("a robot", sign(t, key, nil, claims(map[string]any{"sub": "robot:payments/ci"})))
+	a.accepts("a user name with every character that is allowed", sign(t, key, nil, claims(map[string]any{"sub": "user:Anna.B+x_1%@example-1.com"})))
 	now := time.Now().Unix()
 	a.accepts("a lifetime of one hour", sign(t, key, nil, claims(map[string]any{"nbf": now, "exp": now + 3600})))
 
@@ -272,6 +273,7 @@ func TestCredentials(t *testing.T) {
 		algorithm = "unsupported algorithm"
 		tooLong   = "lives longer than an hour"
 		lowerCase = "written in lower case"
+		times     = "not two times in order"
 		subject   = "neither a user nor a robot"
 		group     = "the only group is admins"
 	)
@@ -314,6 +316,46 @@ func TestCredentials(t *testing.T) {
 	} {
 		a.refuses(c.name, c.reason, sign(t, c.key, c.header, c.claims))
 	}
+	year := now + 31536000
+	timed := func(text string, values ...any) json.RawMessage {
+		return json.RawMessage(strings.TrimSuffix(raw(t, claims(map[string]any{"nbf": nil, "exp": nil})), "}") + "," + fmt.Sprintf(text, values...) + "}")
+	}
+	const noNumber = "no such overload"
+	for _, c := range []struct {
+		name, reason string
+		claims       any
+	}{
+		{"the largest nbf", times, timed(`"nbf":9223372036854775807,"exp":%d`, year)},
+		{"the largest nbf and exp", "token is expired", timed(`"nbf":9223372036854775807,"exp":9223372036854775807`)},
+		{"nbf above the largest number", times, timed(`"nbf":9223372036854775808,"exp":%d`, year)},
+		{"the smallest nbf", times, timed(`"nbf":-9223372036854775808,"exp":%d`, year)},
+		{"nbf below the smallest number", times, timed(`"nbf":-9223372036854775809,"exp":%d`, year)},
+		{"nbf just before the largest number", times, timed(`"nbf":9223372036854775000,"exp":%d`, year)},
+		{"nbf below zero", times, timed(`"nbf":-1,"exp":%d`, year)},
+		{"nbf after exp", "before the nbf", timed(`"nbf":%d,"exp":%d`, now+200, now+100)},
+		{"two large floats", times, timed(`"nbf":9.3e18,"exp":9.2e18`)},
+		{"two larger floats", "token is expired", timed(`"nbf":1e300,"exp":1e300`)},
+		{"a small float", times, timed(`"nbf":-9.3e18,"exp":%d.5`, year)},
+		{"a fraction of a second too long", tooLong, timed(`"nbf":%d,"exp":%d.5`, now, now+3600)},
+		{"times after the year 9999", times, timed(`"nbf":%d,"exp":253402300800`, now)},
+		{"nbf null", noNumber, timed(`"nbf":null,"exp":%d`, year)},
+		{"nbf as text", noNumber, timed(`"nbf":"%d","exp":%d`, now, year)},
+		{"both as text", noNumber, timed(`"nbf":"%d","exp":"%d"`, now, year)},
+		{"exp twice", tooLong, timed(`"nbf":%d,"exp":%d,"exp":%d`, now, now+600, year)},
+		{"exp twice, once escaped", tooLong, timed(`"nbf":%d,"exp":%d,"\u0065xp":%d`, now, now+600, year)},
+		{"nbf of today and exp in a year", tooLong, timed(`"nbf":%d,"exp":%d`, now, year)},
+		{"one second too long", tooLong, timed(`"nbf":%d,"exp":%d`, now, now+3601)},
+		{"sub with a line break at the end", subject, claims(map[string]any{"sub": "user:anna\n"})},
+		{"sub with a space", subject, claims(map[string]any{"sub": "user:an na"})},
+		{"sub with a control character", subject, claims(map[string]any{"sub": "user:anna\x01"})},
+		{"sub with a letter that looks like another", subject, claims(map[string]any{"sub": "user:\u0430nna"})},
+		{"sub without a name", subject, claims(map[string]any{"sub": "user:"})},
+		{"sub that is too long", subject, claims(map[string]any{"sub": "user:" + strings.Repeat("a", 254)})},
+		{"a robot in upper case", subject, claims(map[string]any{"sub": "robot:Payments/ci"})},
+		{"a robot with a line break", subject, claims(map[string]any{"sub": "robot:payments/ci\n"})},
+	} {
+		a.refuses(c.name, c.reason, sign(t, key, nil, c.claims))
+	}
 
 	input := func(alg string) string {
 		text, err := testenv.SigningInput(map[string]any{"alg": alg, "typ": "JWT", "kid": id}, good)
@@ -350,20 +392,22 @@ func TestCredentials(t *testing.T) {
 	a.refuses("a credential of the second cluster", "expected audience", ofB)
 	b.refuses("a credential of the first cluster", "expected audience", token)
 
-	// The administrator has deleted the Secret, and the operator made a new key.
+	// The administrator has deleted the Secret, and the operator made a new key. Nobody uses it on this API server.
 	second, newer := newKey(t)
-	fresh := sign(t, newer, nil, claims(nil))
-	a.refuses("a new key that has not reached the syncer", signature, fresh)
+	a.refuses("a new key that has not reached the syncer", signature, sign(t, newer, nil, claims(nil)))
 	a.write(settings, second)
-	a.accepts("an old credential until the API server sees a new one", token)
-	a.accepts("the new key, at once", fresh)
-	a.refuses("the old key", signature, sign(t, key, nil, claims(nil)))
-	// The API server remembers for ten seconds that it has accepted a token.
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if _, err := a.whoami(token); err != nil {
+	for deadline := time.Now().Add(40 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		if _, err := a.whoami(sign(t, key, nil, claims(nil))); apierrors.IsUnauthorized(err) {
 			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("the API server trusts the old key, although nobody uses the new one")
+		}
 	}
+	a.accepts("the new key", sign(t, newer, nil, claims(nil)))
+	a.refuses("the old key", signature, sign(t, key, nil, claims(nil)))
+	// The API server remembers for ten seconds that it has accepted a token.
+	time.Sleep(11 * time.Second)
 	a.refuses("the old credential", signature, token)
 }
 
@@ -382,22 +426,31 @@ func publicKey(t *testing.T, key *ecdsa.PrivateKey) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := controlplane.IssuerFiles(controlplane.Settings{ConsoleURL: testConsole}, controlplane.Addresses{Syncer: "127.0.0.1"},
+	trust, err := controlplane.NewTrust(controlplane.Settings{ConsoleURL: testConsole}, controlplane.Addresses{Syncer: "127.0.0.1"},
 		map[string][]byte{controlplane.CredentialKeyFile: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var set struct{ Keys []json.RawMessage }
-	if err := json.Unmarshal(files[controlplane.KeysFile], &set); err != nil || len(set.Keys) != 1 {
-		t.Fatal(err, string(files[controlplane.KeysFile]))
+	if err := json.Unmarshal(trust.Files[controlplane.KeysFile], &set); err != nil || len(set.Keys) != 1 {
+		t.Fatal(err, string(trust.Files[controlplane.KeysFile]))
 	}
 	return set.Keys[0]
 }
 
 func TestKeyServerHasTwoPublicDocuments(t *testing.T) {
-	secret, _ := newKey(t)
+	secret, key := newKey(t)
 	a := &trusting{T: t, uid: uidA, dir: t.TempDir(), keys: "127.0.0.1:19445"}
 	a.write(controlplane.Settings{ConsoleURL: testConsole}, secret)
+	id := func(key *ecdsa.PrivateKey) string {
+		out, err := controlplane.KeyID(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := id(key)
+	issuerPath, keysPath := controlplane.IssuerPath(first), controlplane.KeysPath(first)
 	root, err := testRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -424,15 +477,18 @@ func TestKeyServerHasTwoPublicDocuments(t *testing.T) {
 		t.Fatal(err)
 		return 0, ""
 	}
-	if code, body := do(http.MethodGet, controlplane.IssuerPath); code != http.StatusOK || !strings.Contains(body, `"issuer":"https://console.example.com/credentials"`) {
+	if code, body := do(http.MethodGet, issuerPath); code != http.StatusOK || !strings.Contains(body, `"issuer":"https://console.example.com/credentials"`) {
 		t.Errorf("%d %s", code, body)
 	}
-	code, body := do(http.MethodGet, controlplane.KeysPath)
+	code, body := do(http.MethodGet, keysPath)
 	if code != http.StatusOK || strings.Contains(body, `"d"`) || strings.Contains(body, "PRIVATE") {
 		t.Errorf("%d %s", code, body)
 	}
 	for path, want := range map[string]int{
 		"/": http.StatusNotFound, "/credentials/": http.StatusNotFound, "/tls.key": http.StatusNotFound, "/credentials/tls.key": http.StatusNotFound,
+		"/credentials/keys": http.StatusNotFound, "/credentials/.well-known/openid-configuration": http.StatusNotFound,
+		"/credentials//keys": http.StatusTemporaryRedirect, controlplane.KeysPath("x"): http.StatusNotFound, controlplane.KeysPath(first[:42]): http.StatusNotFound,
+		controlplane.KeysPath("%22"): http.StatusNotFound, keysPath + "/": http.StatusNotFound,
 		"/credentials/keys/..%2f..%2ftls.key": http.StatusNotFound, "/services": http.StatusNotFound,
 	} {
 		if code, body := do(http.MethodGet, path); code != want || strings.Contains(body, "KEY") {
@@ -440,14 +496,23 @@ func TestKeyServerHasTwoPublicDocuments(t *testing.T) {
 		}
 	}
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
-		if code, _ := do(method, controlplane.KeysPath); code != http.StatusMethodNotAllowed {
+		if code, _ := do(method, keysPath); code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: %d", method, code)
+		}
+	}
+	second, newer := newKey(t)
+	a.write(controlplane.Settings{ConsoleURL: testConsole}, second)
+	for path, want := range map[string]int{
+		issuerPath: http.StatusNotFound, keysPath: http.StatusNotFound, controlplane.IssuerPath(id(newer)): http.StatusOK, controlplane.KeysPath(id(newer)): http.StatusOK,
+	} {
+		if code, body := do(http.MethodGet, path); code != want || strings.Contains(body, first) {
+			t.Errorf("after a new key %s: %d %s", path, code, body)
 		}
 	}
 	if err := errors.Join(os.Remove(filepath.Join(a.dir, controlplane.IssuerFile)), os.Remove(filepath.Join(a.dir, controlplane.KeysFile))); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{controlplane.IssuerPath, controlplane.KeysPath} {
+	for _, path := range []string{controlplane.IssuerPath(id(newer)), controlplane.KeysPath(id(newer))} {
 		if code, _ := do(http.MethodGet, path); code != http.StatusNotFound {
 			t.Errorf("without a console %s: %d", path, code)
 		}

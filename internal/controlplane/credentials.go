@@ -4,6 +4,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -27,9 +29,6 @@ import (
 const (
 	// KeysPort is where the syncer publishes the key that signs credentials of the console.
 	KeysPort = 9444
-	// IssuerPath and KeysPath are the only documents on that port.
-	IssuerPath = "/credentials/.well-known/openid-configuration"
-	KeysPath   = "/credentials/keys"
 	// IssuerFile and KeysFile hold them in the Secret of the syncer.
 	IssuerFile = "credential-issuer.json"
 	KeysFile   = "credential-keys.json"
@@ -50,14 +49,35 @@ func Issuer(consoleURL string) string { return consoleURL + "/credentials" }
 // Audience is the name of one virtual cluster in these tokens.
 func Audience(clusterUID string) string { return "fastcluster:" + clusterUID }
 
+// IssuerPath and KeysPath are the only documents on KeysPort. An API server asks for keys again only after a signature
+// that it cannot check, so a new key needs new addresses: they change the configuration and end the trust in the old key.
+func IssuerPath(keyID string) string {
+	return "/credentials/" + keyID + "/.well-known/openid-configuration"
+}
+
+// KeysPath is described at IssuerPath.
+func KeysPath(keyID string) string { return "/credentials/" + keyID + "/keys" }
+
 func keysURL(addresses Addresses, path string) string {
 	return "https://" + net.JoinHostPort(addresses.Syncer, strconv.Itoa(KeysPort)) + path
+}
+
+// Trust is the public side of the key that signs credentials. The zero value is an installation without a console.
+type Trust struct {
+	KeyID string
+	// Files are the two public documents that the syncer serves.
+	Files map[string][]byte
+	// Keep leaves a cluster with what it has, because the key cannot be read.
+	Keep bool
 }
 
 // authenticationConfig says whom the virtual API server accepts. Anonymous access is limited to the probe endpoints.
 //
 // The rules hold whatever the console signs; docs/design.md, section 19, gives the reason for each.
-func authenticationConfig(vc *v1alpha1.VirtualCluster, s Settings, addresses Addresses, servingCA []byte) []byte {
+func authenticationConfig(vc *v1alpha1.VirtualCluster, s Settings, addresses Addresses, trust Trust, servingCA, current []byte) []byte {
+	if trust.Keep && len(current) > 0 {
+		return current
+	}
 	// The API server reads a changed file without a restart, except for the part about anonymous access.
 	config := `apiVersion: apiserver.config.k8s.io/v1
 kind: AuthenticationConfiguration
@@ -67,7 +87,7 @@ anonymous:
   - path: /livez
   - path: /readyz
 `
-	if s.ConsoleURL == "" {
+	if trust.KeyID == "" {
 		return []byte(config)
 	}
 	return []byte(config + fmt.Sprintf(`jwt:
@@ -77,18 +97,20 @@ anonymous:
     certificateAuthority: %q
     audiences: [%q]
   claimValidationRules:
+  - expression: "0 <= claims.nbf && claims.nbf <= claims.exp && claims.exp <= 253402300799"
+    message: nbf and exp are not two times in order
   - expression: "claims.exp - claims.nbf <= 3600"
     message: the credential lives longer than an hour
   - expression: "!(has(claims.Exp) || has(claims.eXp) || has(claims.exP) || has(claims.EXp) || has(claims.ExP) || has(claims.eXP) || has(claims.EXP) || has(claims.Nbf) || has(claims.nBf) || has(claims.nbF) || has(claims.NBf) || has(claims.NbF) || has(claims.nBF) || has(claims.NBF))"
     message: exp and nbf are written in lower case
-  - expression: "claims.sub.matches('^(user:[^:/]+|robot:[^:/]+/[^:/]+)$')"
+  - expression: "claims.sub.matches('^(user:[A-Za-z0-9][A-Za-z0-9._%%+@-]{0,252}|robot:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$')"
     message: the subject is neither a user nor a robot
   - expression: "claims.groups == ['admins']"
     message: the only group is admins
   claimMappings:
     username: {claim: sub, prefix: "fastcluster:"}
     groups: {claim: groups, prefix: "fastcluster:"}
-`, Issuer(s.ConsoleURL), keysURL(addresses, IssuerPath), servingCA, Audience(string(vc.UID))))
+`, Issuer(s.ConsoleURL), keysURL(addresses, IssuerPath(trust.KeyID)), servingCA, Audience(string(vc.UID))))
 }
 
 // NewCredentialKey returns the data of the Secret with the key that signs credentials.
@@ -155,28 +177,36 @@ func KeyID(key *ecdsa.PublicKey) (string, error) {
 	return out.Kid, err
 }
 
-// IssuerFiles returns the two public documents that the syncer serves, from the data of the Secret with the key.
-func IssuerFiles(s Settings, addresses Addresses, secret map[string][]byte) (map[string][]byte, error) {
+// NewTrust derives everything from the data of the Secret with the key.
+func NewTrust(s Settings, addresses Addresses, secret map[string][]byte) (Trust, error) {
 	private, err := ParseCredentialKey(secret[CredentialKeyFile])
 	if err != nil {
-		return nil, err
+		return Trust{}, err
 	}
 	key, err := newWebKey(&private.PublicKey)
 	if err != nil {
-		return nil, err
+		return Trust{}, err
 	}
 	keys, err := json.Marshal(map[string]any{"keys": []webKey{key}})
 	if err != nil {
-		return nil, err
+		return Trust{}, err
 	}
 	issuer, err := json.Marshal(map[string]any{
-		"issuer": Issuer(s.ConsoleURL), "jwks_uri": keysURL(addresses, KeysPath), "id_token_signing_alg_values_supported": []string{key.Alg},
+		"issuer": Issuer(s.ConsoleURL), "jwks_uri": keysURL(addresses, KeysPath(key.Kid)), "id_token_signing_alg_values_supported": []string{key.Alg},
 		"response_types_supported": []string{"id_token"}, "subject_types_supported": []string{"public"},
 	})
 	if err != nil {
-		return nil, err
+		return Trust{}, err
 	}
-	return map[string][]byte{IssuerFile: issuer, KeysFile: keys}, nil
+	return Trust{KeyID: key.Kid, Files: map[string][]byte{IssuerFile: issuer, KeysFile: keys}}, nil
+}
+
+var keyIDForm = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// DocumentOf reports whether one of the two documents belongs to this key.
+func DocumentOf(document []byte, keyID string) bool {
+	return keyIDForm.MatchString(keyID) &&
+		(bytes.Contains(document, []byte(KeysPath(keyID)+`"`)) || bytes.Contains(document, []byte(`"kid":"`+keyID+`"`)))
 }
 
 // apiHostname is the name of the virtual API server outside the host cluster, or nothing.
