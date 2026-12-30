@@ -141,8 +141,9 @@ virtual Pod is deleted.
 ### Events
 
 Host Events about the Pods and volumes of a cluster are copied to the virtual objects. The object must match by host UID and
-virtual UID. Host names are replaced by virtual ones, and text in braces, which describes the taints of the nodes, is
-removed. A failure of a storage driver is replaced by a general message, because its text describes the host.
+virtual UID. The text is copied only for a fixed list of reasons of the scheduler, the kubelet and the volume controllers.
+Host names in it are replaced by virtual ones, and text in braces, which describes the taints of the nodes, is removed.
+Every other Event keeps its reason and gets a general message, because its text can describe the host.
 
 ### Field handling
 

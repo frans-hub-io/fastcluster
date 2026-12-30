@@ -107,10 +107,28 @@ func (r *EventReconciler) names(host, virtual client.Object) *strings.Replacer {
 var volumeMessages = regexp.MustCompile(`^MountVolume\.SetUp failed for volume "[^"]*" : ((secret|configmap) "[^"]*" not found|(configmap )?references non-existent (secret|config) key: \S+)$` +
 	`|^Unable to attach or mount volumes: unmounted volumes=\[[^\]]*\][^:]*: timed out waiting for the condition$`)
 
+// openReasons are the reasons whose messages are about the developer's own Pod or claim. The status of the Pod says the
+// same for most of them. Any program on the host can write Events, so the text of every other one stays there.
+var openReasons = map[string]bool{
+	"Scheduled": true, "FailedScheduling": true,
+	"Pulling": true, "Pulled": true, "Created": true, "Started": true, "Killing": true, "BackOff": true, "Failed": true,
+	"Unhealthy": true, "InspectFailed": true, "ErrImageNeverPull": true, "DNSConfigForming": true,
+	"FailedPostStartHook": true, "FailedPreStopHook": true, "ExceededGracePeriod": true,
+	"SuccessfulAttachVolume": true, "WaitForFirstConsumer": true, "WaitForPodScheduled": true, "ProvisioningSucceeded": true,
+}
+
 func translateEvent(event *corev1.Event, virtual client.Object, text *strings.Replacer) *corev1.Event {
 	message := translate.WithoutBraces(text.Replace(event.Message))
-	if event.Type != corev1.EventTypeNormal && volumeReason(event.Reason) && !volumeMessages.MatchString(message) {
-		message = "the host cannot provide a volume; an administrator can see the reason"
+	source := event.Source
+	if source.Component == "" {
+		source.Component = event.ReportingController
+	}
+	switch {
+	case openReasons[event.Reason] || event.Reason == "FailedMount" && volumeMessages.MatchString(message):
+	case event.Type != corev1.EventTypeNormal && volumeReason(event.Reason):
+		message, source = "the host cannot provide a volume; an administrator can see the reason", corev1.EventSource{Component: "host"}
+	default:
+		message, source = "an administrator can see the details on the host", corev1.EventSource{Component: "host"}
 	}
 	first, last, count := event.FirstTimestamp, event.LastTimestamp, max(1, event.Count)
 	if first.IsZero() {
@@ -125,10 +143,6 @@ func translateEvent(event *corev1.Event, virtual client.Object, text *strings.Re
 	kind := "Pod"
 	if _, ok := virtual.(*corev1.PersistentVolumeClaim); ok {
 		kind = "PersistentVolumeClaim"
-	}
-	source := event.Source
-	if source.Component == "" {
-		source.Component = event.ReportingController
 	}
 	return &corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{Namespace: virtual.GetNamespace(), Name: translate.HostName(virtual.GetNamespace(), virtual.GetName()+"."+string(event.UID))},

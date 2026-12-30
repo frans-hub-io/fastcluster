@@ -346,6 +346,7 @@ func TestHostEvents(t *testing.T) {
 	}
 	report("mount", "FailedMount", `MountVolume.SetUp failed for volume "v" : secret "`+translate.HostName(w.namespace, "db")+`" not found`, "")
 	report("driver", "FailedAttachVolume", `AttachVolume.Attach failed: rpc error: storage-7.example.com refused`, "")
+	report("agent", "PolicyViolation", "agent-7.example.com found something", "")
 	report("other", "Foreign", "of a Pod with another UID", "other")
 	schedule := report("schedule", "FailedScheduling", pod.Namespace+"/"+pod.Name+": 1 node(s) had untolerated taint {rack: 7}.", "")
 
@@ -354,6 +355,7 @@ func TestHostEvents(t *testing.T) {
 		return w.hasEvent("FailedScheduling", w.namespace+"/web: 1 node(s) had untolerated taint .")
 	})
 	w.eventually("the message of the driver is hidden", func() bool { return w.hasEvent("FailedAttachVolume", "an administrator can see the reason") })
+	w.eventually("the message of an unknown program is hidden", func() bool { return w.hasEvent("PolicyViolation", "an administrator can see the details") })
 	schedule.Count = 5
 	w.must(w.host.Update(t.Context(), schedule))
 	w.eventually("a repeated Event is counted", func() bool {
@@ -361,7 +363,7 @@ func TestHostEvents(t *testing.T) {
 		w.must(w.virtual.List(context.Background(), events, client.InNamespace(w.namespace)))
 		return slices.ContainsFunc(events.Items, func(e corev1.Event) bool { return e.Reason == "FailedScheduling" && e.Count == 5 })
 	})
-	if w.hasEvent("Foreign", "") || w.hasEvent("", "storage-7") || w.hasEvent("", w.workload()) {
+	if w.hasEvent("Foreign", "") || w.hasEvent("", "storage-7") || w.hasEvent("", "agent-7") || w.hasEvent("", w.workload()) {
 		t.Error("an Event shows what belongs to the host")
 	}
 }
