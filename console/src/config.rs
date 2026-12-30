@@ -32,6 +32,13 @@ pub struct Config {
     pub log: Log,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
+    /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
+    #[serde(default = "yes")]
+    pub host_capacity: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize)]

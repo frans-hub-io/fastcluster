@@ -202,6 +202,7 @@ pub fn list(
     Ok(model::ClusterList {
         items: all.iter().map(|vc| view(s, caller, vc)).collect(),
         next,
+        stale_since: s.clusters.stale_since(),
     })
 }
 
@@ -219,7 +220,8 @@ async fn live(
 
 pub async fn get(s: &AppState, caller: &Caller, name: &str) -> Result<model::Cluster, ApiError> {
     caller.require_anywhere(CLUSTERS_READ)?;
-    if let Some(vc) = s.clusters.cached_get(name)
+    if s.clusters.stale_since().is_none()
+        && let Some(vc) = s.clusters.cached_get(name)
         && caller.decide(Action::Read, Some(&vc.spec)).is_ok()
     {
         return Ok(view(s, caller, &vc));

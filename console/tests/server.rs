@@ -31,7 +31,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 17);
+    assert_eq!(seen, 18);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -557,7 +557,7 @@ async fn mcp_refuses_foreign_origins_hosts_and_cookies() {
         .request(Method::POST, "/mcp", &base, Some(call.clone()))
         .await;
     assert_eq!(ok.status, 200, "{}", ok.text);
-    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 9);
     let mut foreign = base.to_vec();
     foreign.push(("origin", "https://evil.example.com"));
     let r = app
@@ -911,6 +911,43 @@ async fn no_token_reaches_beyond_the_clusters_of_its_owner() {
         assert_eq!(app.get("/api/v1/audit", t).await.status, 200);
         assert_eq!(app.get(all, t).await.status, 200);
     }
+}
+
+#[tokio::test]
+async fn only_an_administrator_revokes_all_tokens_of_somebody_else() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let (pat, quinn) = (unique("pat"), unique("quinn"));
+    let pat_t = app.idp.jwt(&pat, &["dev"]);
+    let quinn_t = app.idp.jwt(&quinn, &["dev"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let (one, _) = app.api_token(&pat_t, &["clusters:read"]).await;
+    let (two, _) = app.api_token(&pat_t, &["clusters:read"]).await;
+    let (other, _) = app
+        .api_token(&quinn_t, &["clusters:read", "tokens:write"])
+        .await;
+    let path = format!("/api/v1/tokens?owner={pat}");
+    for t in [&quinn_t, &other] {
+        let r = app.call(Method::DELETE, &path, t, None).await;
+        assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+    }
+    let r = app
+        .call(Method::DELETE, "/api/v1/tokens", &admin, None)
+        .await;
+    assert_eq!(r.status, 400, "{}", r.text);
+    assert_eq!(app.get("/api/v1/me", &one).await.status, 200);
+    let r = app.call(Method::DELETE, &path, &admin, None).await;
+    assert_eq!(r.body, json!({"revoked": 2}), "{}", r.text);
+    for (t, status) in [(&one, 401), (&two, 401), (&other, 200)] {
+        assert_eq!(app.get("/api/v1/me", t).await.status, status);
+    }
+    let events = app.audit_events("token.revoke").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["detail"]["owner"], pat);
+    assert_eq!(events[0]["detail"]["ids"].as_array().unwrap().len(), 2);
+    let own = format!("/api/v1/tokens?owner={quinn}");
+    let r = app.call(Method::DELETE, &own, &quinn_t, None).await;
+    assert_eq!(r.body, json!({"revoked": 1}), "{}", r.text);
 }
 
 #[tokio::test]

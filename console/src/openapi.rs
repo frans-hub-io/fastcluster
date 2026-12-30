@@ -56,6 +56,7 @@ impl Modify for Security {
         api::list_tokens,
         api::create_token,
         api::revoke_token,
+        api::revoke_tokens,
         api::usage_report,
         api::list_teams,
         api::audit_log,

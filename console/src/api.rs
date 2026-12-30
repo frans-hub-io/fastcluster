@@ -13,6 +13,9 @@ use crate::error::{ErrorCode, error};
 use crate::model::*;
 use crate::{service, tokens, usage};
 
+/// The operator does not delete idle clusters yet, so keeping one changes nothing that a person would notice.
+const SHOW_KEEP: bool = false;
+
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
 fn body<T>(b: Body<T>) -> Result<T, ApiError> {
@@ -32,7 +35,7 @@ fn no_store<T: serde::Serialize>(status: StatusCode, v: T) -> Response {
 }
 
 #[utoipa::path(get, path = "/api/v1/info", tag = "meta",
-    description = "Version, features and token settings. tokens.permissions lists what the caller may put into a token; default marks the preselected ones.",
+    description = "Version, features and token settings. tokens.permissions lists what the caller may put into a token, which is never a right over other people; default marks the preselected ones.",
     responses((status = 200, body = Info), (status = 401, body = ErrorBody)))]
 pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
     ApiJson(Info {
@@ -40,6 +43,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
         features: Features {
             oidc: s.platform.oidc().is_some(),
             mcp: true,
+            keep: SHOW_KEEP,
             kubeconfig: KubeconfigFeatures {
                 temporary: true,
                 signin: false,
@@ -108,7 +112,7 @@ pub async fn profiles(
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters", tag = "clusters",
-    description = "Clusters the caller may see, ordered by name. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read.",
+    description = "Clusters the caller may see, ordered by name. staleSince is set when the console has lost sight of the clusters for more than a minute. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read.",
     params(ListQuery),
     responses((status = 200, body = ClusterList), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn list_clusters(
@@ -176,7 +180,7 @@ pub async fn keep_cluster(
 #[utoipa::path(delete, path = "/api/v1/clusters/{name}", tag = "clusters",
     description = "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete.",
     params(("name" = String, Path)),
-    responses((status = 202, description = "Deletion started"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+    responses((status = 202, description = "Deletion started"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn delete_cluster(
     State(s): State<AppState>,
     caller: Caller,
@@ -233,7 +237,7 @@ pub async fn list_tokens(
 }
 
 #[utoipa::path(post, path = "/api/v1/tokens", tag = "tokens",
-    description = "Creates a token that acts for you with a subset of your permissions. Only for a signed-in person. The value is returned once. Needs tokens:write.",
+    description = "Creates a token that acts for you with a subset of your permissions. It cannot carry clusters:admin, tokens:admin, audit:read, usage:read or teams:lead. Only for a signed-in person. The value is returned once. Needs tokens:write.",
     request_body = CreateToken,
     responses(
         (status = 201, body = CreatedToken),
@@ -264,8 +268,21 @@ pub async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(delete, path = "/api/v1/tokens", tag = "tokens",
+    description = "Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write.",
+    params(OwnerQuery),
+    responses((status = 200, body = RevokedTokens), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn revoke_tokens(
+    State(s): State<AppState>,
+    caller: Caller,
+    q: Result<Query<OwnerQuery>, QueryRejection>,
+) -> ApiResult<ApiJson<RevokedTokens>> {
+    let owner = query(q).map(|q| q.owner);
+    tokens::revoke_all(s, caller, owner).await.map(ApiJson)
+}
+
 #[utoipa::path(get, path = "/api/v1/usage", tag = "usage",
-    description = "Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+    description = "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
     params(UsageQuery),
     responses((status = 200, body = UsageReport), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn usage_report(
@@ -323,7 +340,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/clusters/{name}/keep", post(keep_cluster))
         .route("/api/v1/clusters/{name}/events", get(cluster_events))
         .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
-        .route("/api/v1/tokens", get(list_tokens).post(create_token))
+        .route(
+            "/api/v1/tokens",
+            get(list_tokens).post(create_token).delete(revoke_tokens),
+        )
         .route("/api/v1/tokens/{id}", delete(revoke_token))
         .route("/api/v1/usage", get(usage_report))
         .route("/api/v1/teams", get(list_teams))

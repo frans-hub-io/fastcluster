@@ -52,3 +52,4 @@ limits:
       cpu: "40"
       memory: 80Gi
       storage: 200Gi
+hostCapacity: true

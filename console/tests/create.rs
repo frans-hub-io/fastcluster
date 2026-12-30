@@ -98,3 +98,49 @@ async fn a_create_without_an_answer_is_the_callers_own() {
     let r = app.create(&ann, &robot).await;
     assert_eq!((r.status, code(&r)), (409, "name_taken"), "{}", r.text);
 }
+
+#[tokio::test]
+async fn a_watch_that_hangs_shows_in_the_answers() {
+    let env = env_or_skip!();
+    let faults = Faults::default();
+    faults.hang_watch.store(true, Ordering::SeqCst);
+    let mut app = env.app_with(|_| {}, faults.clone()).await;
+    app.state.clusters = app
+        .state
+        .clusters
+        .clone()
+        .with_stale_after(Duration::from_secs(4));
+    app.router = fastcluster_console::app::router(app.state.clone());
+    let ann = app.idp.jwt(&unique("ann"), &["dev"]);
+    let list = "/api/v1/clusters?limit=500";
+    assert_eq!(
+        app.get(list, &ann).await.body["staleSince"],
+        Value::Null,
+        "it was read a moment ago"
+    );
+    let name = unique("unseen");
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    app.state.clusters.check().await;
+    for path in [list, "/api/v1/usage"] {
+        let r = app.get(path, &ann).await;
+        assert!(r.body["staleSince"].is_string(), "{path}: {}", r.text);
+    }
+    let r = app.mcp(&ann, "list_clusters", json!({})).await;
+    let v = &r.body["result"]["structuredContent"];
+    assert!(v["staleSince"].is_string(), "{}", r.text);
+
+    faults.hang_watch.store(false, Ordering::SeqCst);
+    app.cached(&[&name]).await;
+    let mut current = false;
+    for _ in 0..10 {
+        app.state.clusters.check().await;
+        let r = app.get(list, &ann).await;
+        current = r.body["staleSince"].is_null();
+        if current {
+            assert_eq!(r.body["items"][0]["name"], name);
+            break;
+        }
+    }
+    assert!(current, "the answer is still called stale");
+}

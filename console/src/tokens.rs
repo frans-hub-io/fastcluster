@@ -295,3 +295,50 @@ async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), Api
     }
     Ok(())
 }
+
+/// Every active token of a person, for the day they leave or lose a device.
+pub async fn revoke_all(
+    s: AppState,
+    caller: Caller,
+    owner: Result<String, ApiError>,
+) -> Result<model::RevokedTokens, ApiError> {
+    detached(async move {
+        let target = owner.as_ref().ok().cloned();
+        let result = revoke_all_inner(&s, &caller, owner).await;
+        refused(&s, &caller, "token.revoke", target.as_deref(), result).await
+    })
+    .await
+}
+
+async fn revoke_all_inner(
+    s: &AppState,
+    caller: &Caller,
+    owner: Result<String, ApiError>,
+) -> Result<model::RevokedTokens, ApiError> {
+    caller.require_anywhere(TOKENS_WRITE)?;
+    let owner = owner?;
+    if !caller.owns(&owner) {
+        caller.require(TOKENS_ADMIN)?;
+    }
+    let svc = service(s)?;
+    let now = stored_precision(Utc::now());
+    let mut ids = Vec::new();
+    let mut result = Ok(());
+    for (grant, token) in owned(s, Some(&owner)).await? {
+        if token.status(now) != TokenStatus::Active {
+            continue;
+        }
+        result = svc.store().revoke(grant.token_id, now).await.map(|_| ());
+        if result.is_err() {
+            break;
+        }
+        svc.forget(&token.sha256);
+        ids.push(grant.token_id);
+    }
+    if !ids.is_empty() {
+        let detail = json!({"owner": owner, "all": true, "ids": ids});
+        let _ = s.audit.record(caller, "token.revoke", None, detail).await;
+    }
+    result.map_err(store_error)?;
+    Ok(model::RevokedTokens { revoked: ids.len() })
+}
