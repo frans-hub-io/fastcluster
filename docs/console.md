@@ -58,10 +58,10 @@ so parallel requests cannot pass it together.
 
 ### Lifetime
 
-The profile sets it, not the caller. `maxAge` becomes `spec.ttl`: the cluster is deleted at that age and nothing moves the
-end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs the cluster, at
-most once in five minutes. `idleTimeout` of a profile is checked but has no effect until the operator can delete idle
-clusters, so the interface shows no such deadline.
+The profile sets it, not the caller. `maxAge` becomes `spec.lifetime.maxAge`: the cluster is deleted at that
+age and nothing moves the end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs the cluster, at
+most once in five minutes. `idleTimeout` of a profile is checked but not yet passed to the operator, so the
+interface shows no such deadline.
 
 ## 4. Kubeconfig
 

@@ -116,7 +116,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
-		Handler: (&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}).Handler(),
+		Handler: admissionHandler(&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}, NewWarnings(c)),
 	}
 
 	streams, err := NewStreaming(c, hostSide, virtualSide, host.GetConfig())

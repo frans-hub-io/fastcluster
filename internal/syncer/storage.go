@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -96,17 +97,9 @@ func (r *ClaimReconciler) create(ctx context.Context, virtual *corev1.Persistent
 		status.Phase = corev1.ClaimLost
 		return ctrl.Result{}, r.writeStatus(ctx, virtual, status)
 	}
-	class := r.Cluster.DefaultStorageClass
-	if virtual.Spec.StorageClassName != nil {
-		class = *virtual.Spec.StorageClassName
-	}
-	host, problems := translate.Claim(virtual, class, r.Cluster.options())
+	host, problems := r.Cluster.hostClaim(virtual)
 	if len(problems) > 0 {
 		r.event(ctx, virtual, reasonRejected, problems.ToAggregate().Error())
-		return ctrl.Result{}, nil
-	}
-	if !slices.Contains(r.Cluster.StorageClasses, class) {
-		r.event(ctx, virtual, reasonRejected, fmt.Sprintf("spec.storageClassName: %q is not available in this cluster", shorten(class, 253)))
 		return ctrl.Result{}, nil
 	}
 	if err := r.finalize(ctx, virtual, true); err != nil {
@@ -116,6 +109,19 @@ func (r *ClaimReconciler) create(ctx context.Context, virtual *corev1.Persistent
 		return ctrl.Result{RequeueAfter: budgetRetry}, r.refused(ctx, virtual, err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// hostClaim translates a claim and checks its class. Every refusal of a claim by the syncer comes from here.
+func (c Cluster) hostClaim(virtual *corev1.PersistentVolumeClaim) (*corev1.PersistentVolumeClaim, field.ErrorList) {
+	class := c.DefaultStorageClass
+	if virtual.Spec.StorageClassName != nil {
+		class = *virtual.Spec.StorageClassName
+	}
+	host, problems := translate.Claim(virtual, class, c.options())
+	if !slices.Contains(c.StorageClasses, class) {
+		problems = append(problems, field.Forbidden(field.NewPath("spec", "storageClassName"), fmt.Sprintf("%q is not available in this cluster", shorten(class, 253))))
+	}
+	return host, problems
 }
 
 // expand copies a larger request. A smaller one is not possible on any cluster.

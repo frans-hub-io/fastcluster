@@ -42,6 +42,7 @@ jobs:
       - run: test/e2e/stage4.sh
       - run: test/e2e/egress.sh
       - run: test/e2e/updates.sh
+      - run: test/e2e/warnings.sh
       - name: Diagnostics
         if: failure()
         run: |

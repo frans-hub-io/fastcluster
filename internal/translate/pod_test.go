@@ -64,6 +64,9 @@ var silent = regexp.MustCompile(`^spec\.(` + strings.Join([]string{
 	`volumes\[\]\.ephemeral\.volumeClaimTemplate\..*`,
 }, "|") + `)$`)
 
+// mapKey is a key at the end of a path. No list index stands there without a field after it, except in lists of values.
+var mapKey = regexp.MustCompile(`\[[^\]]*[^0-9\]][^\]]*\]$`)
+
 // TestEveryFieldHasADecision sets every field reachable from PodSpec, one at a time, and compares what happens with
 // testdata/podspec.golden. A new Kubernetes version that adds a field changes the file, so somebody has to look at it.
 // Run with -update after a review.
@@ -82,6 +85,11 @@ func TestEveryFieldHasADecision(t *testing.T) {
 		outcome := "translated"
 		got, errs := TranslatePod(p, opts)
 		base, baseErrs := TranslatePod(parent, opts)
+		for _, e := range errs {
+			if named := FieldPath(p, e.Field); mapKey.ReplaceAllString(e.Field, "[*]") != named {
+				t.Errorf("%s is refused as %s, and a warning would say %s", path, e.Field, named)
+			}
+		}
 		switch {
 		case len(errs) > len(baseErrs) || (len(errs) > 0 && len(baseErrs) == 0):
 			outcome = "rejected"

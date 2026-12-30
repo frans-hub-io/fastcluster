@@ -61,8 +61,8 @@ func run() error {
 	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
 	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
 	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
-	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; not used yet")
 	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time")
+	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; no cluster ends for idleness while it is old")
 	apiGateway.register("api", "virtual API servers")
 	appGateway.register("app", "applications")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
@@ -135,6 +135,7 @@ func run() error {
 		VirtualClient:         controller.ConnectVirtual,
 		ConsoleServiceAccount: console,
 		ConsoleLease:          lease,
+		ServerNow:             controller.ServerTime(mgr.GetClient(), namespace),
 		MaxConcurrentUpdates:  updates,
 		Events:                mgr.GetEventRecorder("fastcluster"),
 		Now:                   time.Now,

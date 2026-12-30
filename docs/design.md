@@ -69,7 +69,7 @@ Changes against the draft in the task:
 | `nodeSelector` | Which host nodes the cluster uses. Set only by the administrator |
 | `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
 | `routing.gateway` | New [P7]: `None` (default) or `Shared`, which gives applications an address (section 20) |
-| `lifetime.idleTimeout`, `lifetime.maxAge` | Replace `ttl` [P4]. The cluster ends after a time without activity, and at the latest at a fixed age (section 22). Until then `ttl` is the age at which the cluster is deleted |
+| `lifetime.idleTimeout`, `lifetime.maxAge` | The cluster ends after a time without activity, and at the latest at a fixed age (section 22) |
 | `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console sets `Delete` unless the profile says otherwise, because a self-service cluster that leaves its volumes behind also blocks its name |
 | `status.used` | Copied from the host `ResourceQuota` status |
 
@@ -84,8 +84,8 @@ Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`
 derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
-`idleNoticeSince` (the start of the notice period, section 22) [P4], `certificateAuthority` (the public certificate that
-a kubeconfig needs) [P6], `routing` [P7], `refused` [P2].
+`idleNoticeSince` (the start of the notice period, section 22), `certificateAuthority` (the public certificate that
+a kubeconfig needs) [P6], `routing` [P7], `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
@@ -285,7 +285,7 @@ creates the host Service first, receives the host-allocated IP and sets it on th
 - The reconciler compares the addresses, since a developer's own webhook can change the result. A difference is reported as
   `ServiceAddressConflict`.
 
-The same mechanism loads three policies: one keeps built-in API groups from being redirected to an aggregated API server, one
+The same mechanism loads the webhook for warnings (section 24) and three policies: one keeps built-in API groups from being redirected to an aggregated API server, one
 refuses to remove our finalizer from an object that is being deleted, one refuses `pods/resize`.
 
 Rejected alternatives: requesting the virtual IP on the host (separate allocators collide), recreating the virtual
@@ -484,7 +484,7 @@ developer's. Therefore a counter, the epoch, is stored on both sides and grows e
 
 | Record | Keys |
 |---|---|
-| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken` |
+| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken`, `refused` |
 | Virtual ConfigMap `kube-system/fastcluster-store` | `epoch` |
 
 The database is known when the UID of the virtual `kube-system` namespace is the recorded one and the virtual value equals
@@ -994,7 +994,7 @@ range; random virtual policies under random allowances, where the host opens exa
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.
 
-## 22. Lifetime and notifications [P4]
+## 22. Lifetime and notifications
 
 ```yaml
 lifetime:
@@ -1002,7 +1002,7 @@ lifetime:
   maxAge: 30d
 ```
 
-Both are optional, in hours or days, and `idleTimeout` is not above `maxAge`. They replace `spec.ttl`. A cluster
+Both are optional, in hours or days, and `idleTimeout` is not above `maxAge`. A cluster
 without `lifetime` does not end by itself.
 
 ### What counts as activity
@@ -1023,19 +1023,26 @@ leaves, and `maxAge` bounds it.
 
 ### Rules of the operator
 
-- `lastActivity` is the later of the creation time and the annotation. A value that does not parse is ignored with an
-  Event; a value in the future counts as now.
+- `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
+  an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
+  value in the future counts as now, in steps of five minutes.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
   `MaxAge` or `Idle`. `Expiring` is true in the last 7 days, with the reason.
 - `MaxAge`: the cluster is deleted when the time has come. Nothing postpones it.
 - `Idle`: the cluster is deleted only after a full notice period. The period is 24 hours, or half of `idleTimeout` if
   that is shorter. It starts when the idle end is that near and the console is alive, and its start is stored in
   `status.idleNoticeSince`. It starts again when the console was away in between. Right before deleting, the operator
-  reads the object and the Lease from the API server, not from its cache.
+  reads the object and the Lease from the API server, not from its cache, and it deletes only that version of the
+  object. When the Lease cannot be read, nothing is deleted. `expiresAt` can be over before the notice period is.
 - The console is alive when its Lease `fastcluster-console` in the namespace of the operator was renewed in the last
   three minutes. The console renews it every 30 seconds, and sets a new `acquireTime` when it finds the Lease older
   than three minutes. A notice period that started before `acquireTime` starts again. Without a console (no
   `--console-lease` flag) the Lease plays no part.
+- Before any deletion for its age or for idleness, the operator compares its clock with the one of the API server, which
+  sets the creation time of an object in a dry run. When its own is more than three minutes ahead, or there is no answer,
+  it deletes nothing.
+- A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
+  latest, and the read before the deletion sees every one.
 - Deletion follows `deletionPolicy`, as today.
 
 So a console that is down for a weekend deletes nothing: nobody could have connected or asked to keep a cluster
@@ -1063,10 +1070,12 @@ Event are the only notice.
 | Write the annotation from the virtual cluster | It is on the host object |
 | Outlive `maxAge` | Only the profile of the administrator sets it |
 | End somebody else's cluster early | Activity only moves an end later, and all clocks are the host's |
+| Stop the console to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
-idleness, and after the Lease returns a full notice period passes first; `maxAge` deletes with a stale Lease; a
+idleness, and after the Lease returns a full notice period passes first; `maxAge` deletes with a stale Lease; a clock
+that jumps deletes nothing; a new operator goes on with the notice period; a
 request to the virtual API with a ServiceAccount token leaves `lastActivity` unchanged; the console writes the
 annotation for a credential and for keep, and for nothing else; a warning is sent once per threshold.
 
@@ -1124,28 +1133,35 @@ holds across a restart of the operator; a new cluster is created during an updat
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.
 
-## 24. Warnings at admission [P2]
+## 24. Warnings at admission
 
 A developer learns of a refusal at `kubectl apply`, not from a Deployment that stays at `0/1`.
 
 A validating webhook, loaded from a file like the Service webhook (section 7) and therefore neither visible nor
 removable for a `cluster-admin`, sends these kinds to the syncer on create and update: Pods and everything with a Pod
 template (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs, ReplicationControllers, PodTemplates),
-PersistentVolumeClaims, Services, NetworkPolicies, HTTPRoutes and Ingresses. `failurePolicy: Ignore`, a timeout of
-three seconds, no side effects.
+PersistentVolumeClaims, Services, NetworkPolicies, Ingresses and HTTPRoutes [P7]. `failurePolicy: Ignore`, a timeout of
+three seconds, no side effects. Requests of the syncer and of ServiceAccounts in `kube-system`, where the controllers are,
+are left out: nobody reads their warnings, and a slow syncer must not slow the controllers down.
 
 The handler runs the same translator that later builds the host object, and answers "allowed" with warnings. It never
 denies. There is one place that decides, so a warning and the later refusal cannot differ. A warning is a field path
-and a fixed text, for example `spec.template.spec.hostNetwork: not available in this cluster; the Pod will not
-start`. It never repeats a value from the object. At most eight warnings of at most 120 characters are sent, then a
-count of the rest; kube-apiserver cuts longer ones. An Ingress gets the hint to use an HTTPRoute.
+and a fixed text, for example `spec.template.spec.hostNetwork: not available here; the Pod will not start`. It never
+repeats a value from the object: a path is followed through the Go type of the object, and a map key becomes `[*]`. At most
+eight warnings of at most 120 characters are sent, then a count of the rest; kube-apiserver cuts longer ones, so a long path
+loses its beginning. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An Ingress gets the hint
+to use an HTTPRoute when the cluster has application addresses. An object that the syncer has accepted already gets none.
+
+What the handler cannot read, and what comes while it looks at eight other objects, gets an HTTP error and not an answer,
+because the API server ignores an error but not a denial.
 
 Enforcement stays where it is: the translator when it syncs, and the host policies. A Pod that is refused still stays
 `Pending` with the reason `FastClusterRejected` and an Event (section 5).
 
 For the console, the syncer writes into its record `syncer-state` which fields are refused now, of which kind and for
-how many objects, with list indexes replaced by `[*]`, at most 20 entries. The operator accepts only that form and
-copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
+how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them
+every minute with the function that the handler uses. The operator accepts only that form, with fields that the kind has,
+and copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
 without reading the virtual cluster.
 
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
@@ -1159,8 +1175,8 @@ warnings appear in the output of `kubectl apply`, and with the webhook server st
 
 Tests: `kubectl apply` of a Deployment with `hostNetwork` prints the warning with the path and creates the object;
 the same fixtures give the same fields from the handler and from the syncer; a value from the object never appears in
-a warning; with the syncer stopped every kind can still be created; a `cluster-admin` finds no webhook configuration
-to delete; a record with a malformed entry is not copied to the status.
+a warning; with the syncer stopped or silent every kind but a Service with an address (section 7) can still be created; a
+`cluster-admin` finds no webhook configuration to delete; a record with a malformed entry is not copied to the status.
 
 Left out: denying at admission; warnings for kinds that are not synced at all, except Ingress.
 

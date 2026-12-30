@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -83,9 +84,21 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if err := policiesActive(); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
+}
+
+// policiesActive waits until the API server enforces the policies of the chart, which it loads after they are stored.
+func policiesActive() error {
+	return wait.PollUntilContextTimeout(context.Background(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		probe := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "probe"}}
+		err := asOperator.Create(ctx, probe, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "does not belong to a virtual cluster"), nil
+	})
 }
 
 type harness struct {
@@ -129,6 +142,7 @@ func newHarness(t *testing.T) *harness {
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
 		ConsoleServiceAccount: "fastcluster-console", MaxConcurrentUpdates: 5, Events: h.events,
+		ServerNow: func(context.Context) (time.Time, error) { return h.now, nil },
 	}
 	return h
 }
@@ -275,7 +289,7 @@ func TestTeamIsSetOnce(t *testing.T) {
 			}
 		}
 		vc := cluster(name)
-		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ttl":"9d"}}`))); err != nil {
+		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"lifetime":{"maxAge":"9d"}}}`))); err != nil {
 			t.Errorf("%s: another field: %v", name, err)
 		}
 	}
@@ -709,24 +723,6 @@ func TestDeveloperCertificateIsRenewed(t *testing.T) {
 	}
 	if api1.ResourceVersion != api2.ResourceVersion {
 		t.Error("API server certificates were renewed too early")
-	}
-}
-
-func TestTTL(t *testing.T) {
-	h := newHarness(t)
-	vc := cluster("ttl")
-	vc.Spec.TTL = "10d"
-	h.create(vc)
-	if vc := h.mustReconcile("ttl"); meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("expiring too early")
-	}
-	h.now = h.now.Add(4 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); !meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("no warning")
-	}
-	h.now = h.now.Add(7 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); vc.DeletionTimestamp.IsZero() {
-		t.Error("not deleted after the TTL")
 	}
 }
 

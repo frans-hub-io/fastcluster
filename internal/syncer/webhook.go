@@ -103,14 +103,15 @@ type ServiceWebhook struct {
 	Now           func() time.Time
 }
 
-// Handler returns the HTTP handler.
-func (w *ServiceWebhook) Handler() http.Handler {
-	hook := &admission.Webhook{Handler: w}
+// admissionHandler serves the two webhooks of the virtual API server.
+func admissionHandler(services *ServiceWebhook, warnings http.Handler) http.Handler {
+	hook := &admission.Webhook{Handler: services}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /services", func(rw http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(rw, r.Body, maxReviewBytes)
 		hook.ServeHTTP(rw, r)
 	})
+	mux.Handle("POST /warnings", warnings)
 	return mux
 }
 

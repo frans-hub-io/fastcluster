@@ -68,6 +68,7 @@ var staticFiles = []struct {
 }{
 	{"admission.yaml", "admission.yaml", admissionConfiguration},
 	{"policies.yaml", "policies/policies.yaml", builtinPolicies},
+	{"warnings.yaml", "warnings/warnings.yaml", warningWebhook},
 	{"webhook-client.yaml", "webhook-client.yaml", webhookClient},
 	{"webhooks.yaml", "webhooks/webhooks.yaml", serviceWebhook},
 }
@@ -112,6 +113,12 @@ plugins:
     kind: WebhookAdmissionConfiguration
     kubeConfigFile: %[1]s/webhook-client.yaml
     staticManifestsDir: %[1]s/webhooks
+- name: ValidatingAdmissionWebhook
+  configuration:
+    apiVersion: apiserver.config.k8s.io/v1
+    kind: WebhookAdmissionConfiguration
+    kubeConfigFile: %[1]s/webhook-client.yaml
+    staticManifestsDir: %[1]s/warnings
 - name: ValidatingAdmissionPolicy
   configuration:
     apiVersion: apiserver.config.k8s.io/v1
@@ -158,6 +165,45 @@ webhooks:
     operations: [CREATE, UPDATE]
     resources: [services]
 `, in.host, base64.StdEncoding.EncodeToString(in.servingCA))
+}
+
+// warningWebhook tells developers what the host will refuse. Nobody reads the warnings of a controller, and without these
+// requests a slow syncer does not slow the controllers down.
+func warningWebhook(in staticInput) []byte {
+	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: warnings.static.k8s.io
+webhooks:
+- name: warnings.fastcluster.franshub.io
+  admissionReviewVersions: [v1]
+  clientConfig:
+    url: https://%s/warnings
+    caBundle: %s
+  failurePolicy: Ignore
+  sideEffects: None
+  timeoutSeconds: 3
+  matchConditions:
+  - name: not-a-controller
+    expression: "request.userInfo.username != '%s' && !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')"
+  rules:
+  - apiGroups: [""]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [pods, replicationcontrollers, podtemplates, persistentvolumeclaims, services]
+  - apiGroups: [apps]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+  - apiGroups: [batch]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [jobs, cronjobs]
+  - apiGroups: [networking.k8s.io]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [networkpolicies, ingresses]
+`, in.host, base64.StdEncoding.EncodeToString(in.servingCA), SyncerUser)
 }
 
 // builtinPolicies guard the API groups of Kubernetes, the resources of running Pods and our finalizer.
