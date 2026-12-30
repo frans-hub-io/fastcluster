@@ -277,6 +277,7 @@ func (w *world) start() {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)
+	trimmed := w.trim(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -287,8 +288,24 @@ func (w *world) start() {
 	w.stop = func() {
 		cancel()
 		<-done
+		<-trimmed
 		w.stop = func() {}
 	}
+}
+
+// trim runs the part of the syncer that starts before the virtual API server answers.
+func (w *world) trim(ctx context.Context) (done chan struct{}) {
+	w.Helper()
+	mgr, err := NewTrimmer(testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer), scheme, w.Cluster)
+	w.must(err)
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := mgr.Start(ctx); err != nil {
+			fmt.Println("trimmer:", err)
+		}
+	}()
+	return done
 }
 
 // wrap records host writes and simulates a crash after a number of writes.

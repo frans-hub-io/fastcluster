@@ -104,6 +104,17 @@ func run() error {
 	virtualConfig = virtualapi.NoRedirects(virtualConfig)
 	virtualConfig.QPS, virtualConfig.Burst = 100, 200
 
+	trimmer, err := syncer.NewTrimmer(hostConfig, scheme, c)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := trimmer.Start(ctx); err != nil {
+			ctrl.Log.Error(err, "Trimmer stopped")
+			os.Exit(1)
+		}
+	}()
+
 	direct, err := client.New(virtualConfig, client.Options{Scheme: scheme, Mapper: syncer.Mapper()})
 	if err != nil {
 		return err

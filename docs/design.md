@@ -480,6 +480,8 @@ the UIDs of the held objects. To resume after a restore, the administrator puts 
 
 **Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
 exception: the syncer deletes them when a live read shows that the virtual object is gone and the database is the known one.
+An address in a host EndpointSlice goes even earlier: as soon as no running Pod of the cluster has it. That check reads
+only the host, so it also works while the syncer is paused or the virtual API server does not answer.
 
 **Metrics.** Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
 with the host and the age of the oldest, refused Pods by field, the remaining life of the ServiceAccount token that ends

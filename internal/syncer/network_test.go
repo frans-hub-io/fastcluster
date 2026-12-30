@@ -206,6 +206,90 @@ func TestEndpointSlices(t *testing.T) {
 	})
 }
 
+// copied puts the address of a running Pod into a host slice.
+func (w *world) copied() {
+	w.Helper()
+	w.pod("db", nil)
+	w.run("db") // Its address is 198.51.100.77.
+	w.must(w.virtual.Create(w.Context(), w.service("ext", func(s *corev1.Service) { s.Spec.Selector = nil })))
+	w.confirmed("ext")
+	w.must(w.virtual.Create(w.Context(), w.slice("ext")))
+	w.eventually("the address is on the host", func() bool { return len(w.addresses("ext-1")) == 1 })
+}
+
+func (w *world) slice(service string) *discoveryv1.EndpointSlice {
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: w.namespace, Name: service + "-1", Labels: map[string]string{discoveryv1.LabelServiceName: service}},
+		AddressType: discoveryv1.AddressTypeIPv4, Ports: []discoveryv1.EndpointPort{{Port: new(int32(80))}},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"198.51.100.77"}}},
+	}
+}
+
+func (w *world) addresses(slice string) []string {
+	host := &discoveryv1.EndpointSlice{}
+	if !w.onHost(slice, host) {
+		return nil
+	}
+	return sliceAddresses(host)
+}
+
+// finish ends the containers of a Pod. Its object stays.
+func (w *world) finish(name string) {
+	w.Helper()
+	host := w.hostPod(name)
+	host.Status.Phase, host.Status.ContainerStatuses = corev1.PodSucceeded, nil
+	w.must(w.host.Status().Update(w.Context(), host))
+}
+
+func TestAddressesAreRemovedWhilePaused(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	w.copied()
+	// The developer can delete the record at any time.
+	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.stop()
+	w.start()
+	state := &corev1.ConfigMap{}
+	w.eventually("the syncer is paused", func() bool {
+		w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: names.SystemNamespace(w.Name), Name: names.StateConfigMap}, state))
+		return state.Data[keyPaused] != ""
+	})
+	if len(w.addresses("ext-1")) != 1 {
+		t.Error("the address of a running Pod was removed")
+	}
+	w.finish("db")
+	w.eventually("the address is removed", func() bool { return len(w.addresses("ext-1")) == 0 })
+	if !w.onHost("ext-1", &discoveryv1.EndpointSlice{}) {
+		t.Error("the slice was deleted")
+	}
+}
+
+// TestAddressesAreRemovedWithoutTheVirtualAPI runs only what a syncer runs while it waits for the virtual API server.
+func TestAddressesAreRemovedWithoutTheVirtualAPI(t *testing.T) {
+	for name, finished := range map[string]bool{"before the start": true, "after the start": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.serve()
+			w.copied()
+			w.stop()
+			if finished {
+				w.finish("db")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := w.trim(ctx)
+			defer func() { cancel(); <-done }()
+			if !finished {
+				time.Sleep(time.Second)
+				if len(w.addresses("ext-1")) != 1 {
+					t.Error("the address of a running Pod was removed")
+				}
+				w.finish("db")
+			}
+			w.eventually("the address is removed", func() bool { return len(w.addresses("ext-1")) == 0 })
+		})
+	}
+}
+
 func TestHostEvents(t *testing.T) {
 	w := newWorld(t)
 	w.start()
