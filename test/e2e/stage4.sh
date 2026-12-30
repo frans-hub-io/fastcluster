@@ -163,14 +163,15 @@ kind: Pod
 metadata: {name: stranger, labels: {app: stranger}}
 spec:
   terminationGracePeriodSeconds: 1
-  containers: [{name: main, image: $TOOLS, args: [pause]}]
+  containers: [{name: main, image: $TOOLS, args: [netexec, --http-port=8080]}]
 YAML
   $c -n net wait pod --all --for=condition=Ready --timeout=180s > /dev/null
 done
 SERVER=$(va -n net get pod server -o jsonpath='{.status.podIP}')
 FOREIGN=$(vb -n net get pod server -o jsonpath='{.status.podIP}')
 reach() { local cluster=$1 pod=$2 to=$3; "$cluster" -n net exec "$pod" -- /agnhost connect --timeout=3s "$to"; }
-blocked() { ! reach "$@"; }
+blocked() { value_has TIMEOUT reach "$@"; }
+no_endpoint() { value_has REFUSED reach "$@" || value_has TIMEOUT reach "$@"; }
 check "without a policy every Pod of the cluster connects" reach va stranger "$SERVER:8080"
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
@@ -183,6 +184,19 @@ YAML
 check "a policy closes the Pod" eventually blocked va stranger "$SERVER:8080"
 check "the selected peer still connects" eventually reach va friend "$SERVER:8080"
 check "the same labels in the other cluster do not" blocked vb friend "$SERVER:8080"
+va -n net delete networkpolicy server > /dev/null
+va -n net apply -f - > /dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: from-blocks}
+spec:
+  podSelector: {matchLabels: {app: server}}
+  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]
+YAML
+check "an address block as a source is reported" eventually event_has va "spec.ingress[0].from[0].ipBlock"
+check "it does not open the Pod for a sender with open egress" eventually blocked va stranger "$SERVER:8080"
+check "nor for one of the other cluster" blocked vb stranger "$SERVER:8080"
+check "the same sender reaches other Pods" reach va friend "$(va -n net get pod stranger -o jsonpath='{.status.podIP}'):8080"
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -233,7 +247,7 @@ slice "$SERVER"
 check "a Service without a selector reaches a Pod of the cluster" eventually reach va friend manual.net.svc.cluster.local:8080
 slice "$FOREIGN"
 check "an address of another cluster is reported" eventually event_has va "left out: $FOREIGN"
-check "and gets no traffic" eventually blocked va friend manual.net.svc.cluster.local:8080
+check "and gets no traffic" eventually no_endpoint va friend manual.net.svc.cluster.local:8080
 check "the host slice is empty" value_is "" kubectl -n "vc-$A" get endpointslices -l endpointslice.kubernetes.io/managed-by=syncer.fastcluster.franshub.io -o jsonpath='{.items[*].endpoints[*].addresses}'
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: v1
@@ -250,11 +264,25 @@ va -n net patch svc loses --type json -p '[{"op":"remove","path":"/spec/selector
 check "without its selector the host empties its own slice" eventually value_is "" host_addresses ",endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io"
 listed() { value_is "$(virtual_addresses)" host_addresses ""; }
 check "the host names only what the virtual cluster lists" eventually listed
-va -n net delete endpoints loses > /dev/null 2>&1
-va -n net delete endpointslices -l kubernetes.io/service-name=loses > /dev/null
+forget_endpoints() { va -n net delete endpoints loses --ignore-not-found && va -n net delete endpointslices -l kubernetes.io/service-name=loses; }
+check "the endpoints are deleted in the virtual cluster" forget_endpoints
 check "the virtual cluster lists nothing" eventually value_is "" virtual_addresses
 check "and the host names nothing" eventually value_is "" host_addresses ""
-check "and it gets no traffic" eventually blocked va friend loses.net.svc.cluster.local:8080
+check "and it gets no traffic" eventually no_endpoint va friend loses.net.svc.cluster.local:8080
+
+check "the syncer stops" kubectl -n "vc-$A-system" scale deploy/syncer --replicas=0
+no_syncer() { count_is 0 kubectl -n "vc-$A-system" get pods -l fastcluster.franshub.io/component=syncer; }
+check "no syncer runs" long_wait no_syncer
+STALE=$(kubectl -n "vc-$A" get endpointslices -l endpointslice.kubernetes.io/managed-by=syncer.fastcluster.franshub.io -o jsonpath='{.items[0].metadata.name}')
+stale() { kubectl -n "vc-$A" patch endpointslice "$STALE" --type merge -p "{\"endpoints\":[{\"addresses\":[\"$1\"]}]}"; }
+check "a host slice names a Pod of the cluster" stale "$SERVER"
+check "it gets traffic without the syncer" eventually reach va friend manual.net.svc.cluster.local:8080
+check "the slice names a Pod of the other cluster" stale "$FOREIGN"
+check "the other cluster does not let the traffic in" eventually blocked va friend manual.net.svc.cluster.local:8080
+check "the syncer starts" kubectl -n "vc-$A-system" scale deploy/syncer --replicas=1
+check "the syncer is ready" kubectl -n "vc-$A-system" rollout status deploy/syncer --timeout=240s
+stale_addresses() { kubectl -n "vc-$A" get endpointslice "$STALE" -o jsonpath='{.endpoints[*].addresses[*]}'; }
+check "it removes the foreign address" eventually value_is "" stale_addresses
 
 echo "== Events and debug containers"
 va -n net apply -f - > /dev/null <<YAML
