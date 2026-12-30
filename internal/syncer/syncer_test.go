@@ -235,6 +235,11 @@ func newWorld(t *testing.T) *world {
 			_ = syncer.Update(context.Background(), &s)
 			_ = virtualAPI.Delete(context.Background(), &s)
 		}
+		// Both servers give out addresses of one small range. A Service that stays takes an address from later tests.
+		_ = hostAPI.List(context.Background(), services, client.InNamespace(w.workload()))
+		for _, s := range services.Items {
+			_ = hostAPI.Delete(context.Background(), &s)
+		}
 		claims := &corev1.PersistentVolumeClaimList{}
 		_ = virtualAPI.List(context.Background(), claims, client.InNamespace(w.namespace))
 		for _, c := range claims.Items {

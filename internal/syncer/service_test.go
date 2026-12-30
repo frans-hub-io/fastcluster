@@ -339,18 +339,19 @@ func TestWebhooksOfTheDeveloper(t *testing.T) {
 		t.Errorf("a webhook of the developer created %d host Services", got-before)
 	}
 
+	// The address is in the part of the range that a server does not give out by itself.
 	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		review := &reviewv1.AdmissionReview{}
 		_ = json.NewDecoder(r.Body).Decode(review)
 		review.Response = &reviewv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: new(reviewv1.PatchTypeJSONPatch),
-			Patch: []byte(`[{"op":"replace","path":"/spec/clusterIP","value":"10.0.0.222"},{"op":"replace","path":"/spec/clusterIPs","value":["10.0.0.222"]}]`)}
+			Patch: []byte(`[{"op":"replace","path":"/spec/clusterIP","value":"10.0.0.9"},{"op":"replace","path":"/spec/clusterIPs","value":["10.0.0.9"]}]`)}
 		rw.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(rw).Encode(review)
 	}))
 	defer server.Close()
 	w.webhook("address", server.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), "services")
 	w.must(w.virtual.Create(t.Context(), w.service("moved", nil)))
-	if got := w.virtualService("moved").Spec.ClusterIP; got != "10.0.0.222" {
+	if got := w.virtualService("moved").Spec.ClusterIP; got != "10.0.0.9" {
 		t.Fatalf("the webhook of the test had no effect: %s", got)
 	}
 	w.eventually("the conflict is reported", func() bool { return w.hasEvent(reasonAddress, "changed the address") })
