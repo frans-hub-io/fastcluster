@@ -73,7 +73,8 @@ type Reconciler struct {
 	ConsoleServiceAccount string
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
-	// ServerNow returns the time of the API server. A cluster is not deleted at its end when Now is far ahead of it.
+	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
+	// while Now is far from it.
 	ServerNow func(context.Context) (time.Time, error)
 	// MaxConcurrentUpdates limits how many clusters are in an update at one time, stalled ones included.
 	MaxConcurrentUpdates int

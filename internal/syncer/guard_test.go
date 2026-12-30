@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 var errCrash = errors.New("crash")
@@ -195,5 +197,47 @@ func TestMissingHostRecordWithExistingPodsPauses(t *testing.T) {
 	advance(t, g, 1)
 	if g.Writable() {
 		t.Error("adopted a host namespace with Pods for an unknown database")
+	}
+}
+
+// TestHeldObjectsAreReportedWithoutRefusedFields has a virtual API server that does not list network policies.
+func TestHeldObjectsAreReportedWithoutRefusedFields(t *testing.T) {
+	s := newStores("one")
+	g := s.process(&breaker{n: -1})
+	advance(t, g, 1)
+	record := func() map[string]string {
+		state := &corev1.ConfigMap{}
+		if err := s.host.Get(t.Context(), client.ObjectKey{Namespace: names.SystemNamespace("a"), Name: names.StateConfigMap}, state); err != nil {
+			t.Fatal(err)
+		}
+		return state.Data
+	}
+	bad := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "bad"}, Spec: podSpec(hostNetwork)}
+	if err := s.virtual.Create(t.Context(), bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.report(t.Context()); err != nil || record()[names.StateRefused] == "" {
+		t.Fatalf("%v, %v", err, record())
+	}
+
+	lost := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: g.Cluster.workload(), Name: "lost", Annotations: map[string]string{
+		translate.AnnotationNamespace: "shop", translate.AnnotationName: "lost", translate.AnnotationUID: "u",
+	}}}
+	if err := s.host.Create(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	g.Virtual.Client = interceptor.NewClient(s.virtual, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*networkingv1.NetworkPolicyList); ok {
+				return errCrash
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	if err := g.report(t.Context()); !errors.Is(err, errCrash) {
+		t.Errorf("the failure is hidden: %v", err)
+	}
+	if got := record(); got[names.StateHeldCount] != "1" || got[names.StateRefused] == "" {
+		t.Errorf("record %v", got)
 	}
 }

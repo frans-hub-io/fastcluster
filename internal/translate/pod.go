@@ -198,6 +198,7 @@ func take[T any](src *T) T {
 	return v
 }
 
+// deny refuses a field. The reason is a constant: warnings repeat it, and they must not contain text of the object.
 func (t *translator) deny(path *field.Path, reason string) {
 	t.errs = append(t.errs, field.Forbidden(path, reason))
 }

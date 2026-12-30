@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -84,10 +85,7 @@ func (g *Guard) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	refused, err := g.refusedFields(ctx)
-	if err != nil {
-		return err
-	}
+	refused, refusedErr := g.refusedFields(ctx) // The held objects matter more, so an error waits until they are written.
 	r, err := g.read(ctx)
 	if err != nil {
 		return err
@@ -99,9 +97,11 @@ func (g *Guard) report(ctx context.Context) error {
 	delete(data, names.StateHeld)
 	delete(data, names.StateHeldCount)
 	delete(data, names.StateAcceptToken)
-	delete(data, names.StateRefused)
-	if refused != "" {
-		data[names.StateRefused] = refused
+	if refusedErr == nil {
+		delete(data, names.StateRefused)
+		if refused != "" {
+			data[names.StateRefused] = refused
+		}
 	}
 	if len(held) > 0 {
 		lines := make([]string, 0, maxHeldNames)
@@ -116,13 +116,13 @@ func (g *Guard) report(ctx context.Context) error {
 		data[names.StateAcceptToken] = acceptToken(r, held)
 	}
 	if maps.Equal(data, r.host.Data) {
-		return nil
+		return refusedErr
 	}
 	if len(held) > 0 {
 		log.FromContext(ctx).Info("Holding host objects without a virtual object", "count", len(held))
 	}
 	r.host.Data = data
-	return g.Host.Update(ctx, r.host)
+	return errors.Join(refusedErr, g.Host.Update(ctx, r.host))
 }
 
 // acceptToken names one database in one state and one set of held objects. An approval of it covers nothing else.
