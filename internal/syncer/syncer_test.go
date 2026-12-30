@@ -68,7 +68,7 @@ func TestMain(m *testing.M) {
 	}
 	haveServers = true
 	hostEnv, virtualEnv := &envtest.Environment{}, &envtest.Environment{}
-	for _, resource := range []string{"httproutes", "referencegrants"} {
+	for _, resource := range []string{"httproutes", "referencegrants", "gatewayclasses"} {
 		path, err := testenv.GatewayCRD(resource)
 		if err != nil {
 			panic(err)

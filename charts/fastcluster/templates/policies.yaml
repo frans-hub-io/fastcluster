@@ -229,6 +229,7 @@ spec:
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE"]
         resources: ["*"]
+        scope: Namespaced
   matchConditions:
     - name: new-spec
       expression: request.operation == 'CREATE' || object.?spec != oldObject.?spec

@@ -458,6 +458,12 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		t.Errorf("a ReferenceGrant: %v", err)
 	}
 
+	// A namespace selector does not leave out objects without a namespace.
+	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "proxy"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: "example.com/gateway"}}
+	if err := hostAPI.Create(t.Context(), class, client.DryRunAll); err != nil {
+		t.Errorf("the administrator cannot create a GatewayClass: %v", err)
+	}
+
 	// The feature is switched off while a route exists.
 	existing := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "old", Finalizers: []string{"example.com/gateway"}}, Spec: w.routeSpecForHost()}
 	w.must(hostAPI.Create(t.Context(), existing))
