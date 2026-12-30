@@ -73,8 +73,6 @@ type Reconciler struct {
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
 	// VirtualDynamic is VirtualClient for kinds that Kubernetes does not have itself.
 	VirtualDynamic func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
-	// ConsoleServiceAccount in the namespace of the operator may read the developer kubeconfigs. Empty means no console.
-	ConsoleServiceAccount string
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
 	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
@@ -211,16 +209,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err := r.bindOperator(ctx, vc, names.WorkloadNamespace(vc.Name), names.SystemNamespace(vc.Name)); err != nil {
 		return 0, err
 	}
+	if err := r.unbindConsole(ctx, vc); err != nil {
+		return 0, err
+	}
 
 	// Isolation comes before anything that can run.
 	for _, policy := range controlplane.NetworkPolicies(vc, r.Settings, egress) {
 		if err := r.apply(ctx, policy); err != nil {
-			return 0, err
-		}
-	}
-	if r.ConsoleServiceAccount != "" {
-		subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Settings.OperatorNamespace, Name: r.ConsoleServiceAccount}
-		if err := r.apply(ctx, controlplane.ConsoleBinding(vc, subject)); err != nil {
 			return 0, err
 		}
 	}
@@ -401,6 +396,16 @@ func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualClust
 		}
 	}
 	return nil
+}
+
+// unbindConsole takes away the right to read the kubeconfig that earlier versions gave to the console.
+func (r *Reconciler) unbindConsole(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+	key := client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: "console"}
+	old := &rbacv1.RoleBinding{}
+	if err := r.Get(ctx, key, old); err != nil || old.Labels[names.LabelClusterUID] != string(vc.UID) {
+		return client.IgnoreNotFound(err)
+	}
+	return r.DeleteAllOf(ctx, old, client.InNamespace(key.Namespace), client.MatchingFields{"metadata.name": key.Name})
 }
 
 // applyServices creates the Services of the control plane and returns their addresses, which almost everything else

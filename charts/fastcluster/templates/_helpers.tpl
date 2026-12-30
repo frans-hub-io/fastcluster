@@ -38,6 +38,8 @@ database:
   urlFile: /etc/fastcluster-console/database/{{ .Values.console.database.key }}
 access:
   file: /etc/fastcluster-console/config/access.yaml
+credentials:
+  keyFile: /etc/fastcluster-console/credential-key/key.pem
 tokens:
   maxDays: {{ .Values.console.tokens.maxDays }}
 audit:

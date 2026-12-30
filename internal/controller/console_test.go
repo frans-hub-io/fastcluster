@@ -10,19 +10,23 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
 )
 
-func TestConsoleReadsOnlyTheKubeconfig(t *testing.T) {
+func TestConsoleReadsNoSecret(t *testing.T) {
 	h := newHarness(t)
-	h.create(cluster("console"))
+	vc := h.create(cluster("console"))
 	h.ready("console")
 	ctx := t.Context()
 	asConsole, err := client.New(testenv.As(hostConfig, operatorNamespace, "fastcluster-console"), client.Options{Scheme: api.Scheme()})
@@ -30,12 +34,90 @@ func TestConsoleReadsOnlyTheKubeconfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := names.SystemNamespace("console")
-	if err := asConsole.Get(ctx, client.ObjectKey{Namespace: system, Name: names.KubeconfigSecret}, &corev1.Secret{}); err != nil {
-		t.Errorf("the kubeconfig: %v", err)
+	read := func() error {
+		return asConsole.Get(ctx, client.ObjectKey{Namespace: system, Name: names.KubeconfigSecret}, &corev1.Secret{})
 	}
-	refused(t, "read the CA keys", "forbidden", asConsole.Get(ctx, client.ObjectKey{Namespace: system, Name: names.PKISecret}, &corev1.Secret{}))
-	refused(t, "list Secrets", "forbidden", asConsole.List(ctx, &corev1.SecretList{}, client.InNamespace(system)))
-	refused(t, "read a Secret of the developer", "forbidden", asConsole.Get(ctx, client.ObjectKey{Namespace: names.WorkloadNamespace("console"), Name: names.KubeconfigSecret}, &corev1.Secret{}))
+	refused(t, "read the kubeconfig", "forbidden", read())
+
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "earlier-console-kubeconfig"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{names.KubeconfigSecret}, Verbs: []string{"get"}}},
+	}
+	earlier := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: system, Name: "console", Labels: map[string]string{names.LabelClusterUID: string(vc.UID)}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: operatorNamespace, Name: "fastcluster-console"}},
+	}
+	for _, obj := range []client.Object{role, earlier} {
+		if err := api.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = api.Delete(context.Background(), role) })
+	err = wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) { return read() == nil, nil })
+	if err != nil {
+		t.Fatalf("the earlier binding has no effect: %v", err)
+	}
+	h.mustReconcile("console")
+	if err := api.Get(ctx, client.ObjectKeyFromObject(earlier), earlier); !apierrors.IsNotFound(err) {
+		t.Errorf("the earlier binding: %v", err)
+	}
+	kept := &rbacv1.RoleBindingList{}
+	if err := api.List(ctx, kept, client.InNamespace(system)); err != nil || len(kept.Items) != 2 {
+		t.Errorf("want the bindings of the operator and the syncer, got %d: %v", len(kept.Items), err)
+	}
+	h.writes.Store(0)
+	h.mustReconcile("console")
+	if n := h.writes.Load(); n != 0 {
+		t.Errorf("%d writes for an unchanged cluster", n)
+	}
+	err = wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) { return apierrors.IsForbidden(read()), nil })
+	if err != nil {
+		t.Errorf("the console still reads the kubeconfig: %v", err)
+	}
+}
+
+func TestConsoleRenewsOnlyItsLease(t *testing.T) {
+	ctx := t.Context()
+	if err := testenv.InstallConsole(ctx, api, filepath.Join("..", "..")); err != nil {
+		t.Fatal(err)
+	}
+	asConsole, err := client.New(testenv.As(hostConfig, operatorNamespace, "fastcluster-console"), client.Options{Scheme: api.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := func(name string) *coordinationv1.Lease {
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: name}}
+	}
+	own, other := lease("fastcluster-console"), lease("not-the-console")
+	for _, obj := range []*coordinationv1.Lease{own, other} {
+		if err := api.Create(ctx, obj); client.IgnoreAlreadyExists(err) != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = api.Delete(context.Background(), obj) })
+	}
+	err = wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+		return asConsole.Get(ctx, client.ObjectKeyFromObject(own), own) == nil, nil
+	})
+	if err != nil {
+		t.Fatal("the console cannot read its Lease")
+	}
+	own.Spec.RenewTime = new(metav1.NewMicroTime(time.Now()))
+	if err := asConsole.Update(ctx, own); err != nil {
+		t.Errorf("the console cannot renew its Lease: %v", err)
+	}
+	for what, err := range map[string]error{
+		"reads another Lease":    asConsole.Get(ctx, client.ObjectKeyFromObject(other), lease("")),
+		"changes another Lease":  asConsole.Update(ctx, other),
+		"creates a Lease":        asConsole.Create(ctx, lease("new")),
+		"deletes its Lease":      asConsole.Delete(ctx, own),
+		"reads the signing key":  asConsole.Get(ctx, client.ObjectKey{Namespace: operatorNamespace, Name: names.CredentialKeySecret}, &corev1.Secret{}),
+		"lists Secrets anywhere": asConsole.List(ctx, &corev1.SecretList{}),
+	} {
+		if !apierrors.IsForbidden(err) {
+			t.Errorf("the console %s: %v", what, err)
+		}
+	}
 }
 
 func TestConsoleChangesOnlyTheActivityAndTheOwner(t *testing.T) {

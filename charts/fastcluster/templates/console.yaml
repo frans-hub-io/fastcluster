@@ -116,6 +116,43 @@ subjects:
     name: {{ $name }}
     namespace: {{ .Release.Namespace }}
 ---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: fastcluster-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["fastcluster-console"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-lease
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -242,6 +279,9 @@ spec:
             - name: oidc
               mountPath: /etc/fastcluster-console/oidc
               readOnly: true
+            - name: credential-key
+              mountPath: /etc/fastcluster-console/credential-key
+              readOnly: true
       volumes:
         - name: config
           secret:
@@ -255,6 +295,11 @@ spec:
           secret:
             secretName: {{ .Values.console.oidc.existingSecret }}
             defaultMode: 0440
+        - name: credential-key
+          secret:
+            secretName: fastcluster-credential-key
+            defaultMode: 0440
+            optional: true
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

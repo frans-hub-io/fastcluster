@@ -154,11 +154,11 @@ func newHarness(t *testing.T) *harness {
 	})
 	h.Reconciler = &Reconciler{
 		Client: counted, APIReader: asOperator, ServiceAccount: operatorAccount,
-		Settings:              controlplane.Settings{OperatorNamespace: operatorNamespace, HostAPIPorts: []int{443, 6443}},
-		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
-		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
-		Now:                   func() time.Time { return h.now },
-		ConsoleServiceAccount: "fastcluster-console", MaxConcurrentUpdates: 5, Events: h.events,
+		Settings:             controlplane.Settings{OperatorNamespace: operatorNamespace, HostAPIPorts: []int{443, 6443}},
+		Images:               controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
+		VirtualClient:        func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
+		Now:                  func() time.Time { return h.now },
+		MaxConcurrentUpdates: 5, Events: h.events,
 		ServerNow: func(context.Context) (time.Time, error) { return h.now, nil },
 	}
 	h.VirtualDynamic = h.connectDynamic
