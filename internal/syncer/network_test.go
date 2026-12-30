@@ -115,6 +115,15 @@ func TestHostPolicyForSyncer(t *testing.T) {
 	anyPort.Egress[0].Ports = nil
 	pods := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}
 	private := translate.Internet()[0].Except
+	w.eventually("both policies are active", func() bool {
+		probe := func(reason string, labels map[string]string, finalizers ...string) bool {
+			err := syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: labels, Finalizers: finalizers, Annotations: map[string]string{translate.AnnotationUID: "u"}},
+			}, client.DryRunAll)
+			return err != nil && strings.Contains(err.Error(), reason)
+		}
+		return probe("the labels of its cluster", nil) && probe("adds no finalizers and owners", w.labels(), "example.com/x")
+	})
 	for name, c := range map[string]struct {
 		spec   networkingv1.NetworkPolicySpec
 		reason string
@@ -710,6 +719,14 @@ func TestHostPolicyForSizes(t *testing.T) {
 		}
 		return out
 	}
+	managed := func(count int, value string) []metav1.ManagedFieldsEntry {
+		var fields []string
+		for i := range count {
+			fields = append(fields, fmt.Sprintf(`"f:%060d":%s`, i, value))
+		}
+		return []metav1.ManagedFieldsEntry{{Manager: "x", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: "networking.k8s.io/v1", Time: new(metav1.Now()),
+			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{` + strings.Join(fields, ",") + `}}`)}}}
+	}
 	w.eventually("both policies are active", func() bool {
 		probe := func(change func(*networkingv1.NetworkPolicy)) bool {
 			p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}}
@@ -757,7 +774,10 @@ func TestHostPolicyForSizes(t *testing.T) {
 		"an owner": {func(p *networkingv1.NetworkPolicy) {
 			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: "x", UID: "x"}}
 		}, others},
-		"an empty mark": {func(p *networkingv1.NetworkPolicy) { p.Annotations[translate.AnnotationUID] = "" }, "only translated NetworkPolicies"},
+		"a long list of managed fields": {func(p *networkingv1.NetworkPolicy) { p.ManagedFields = managed(200, `{}`) }, "list of managed fields is too large"},
+		"deep managed fields":           {func(p *networkingv1.NetworkPolicy) { p.ManagedFields = managed(1, `{"f:c":{"f:d":{"f:e":{}}}}`) }, "list of managed fields is too large"},
+		"few managed fields":            {func(p *networkingv1.NetworkPolicy) { p.ManagedFields = managed(10, `{}`) }, ""},
+		"an empty mark":                 {func(p *networkingv1.NetworkPolicy) { p.Annotations[translate.AnnotationUID] = "" }, "only translated NetworkPolicies"},
 	} {
 		p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}}
 		c.change(p)

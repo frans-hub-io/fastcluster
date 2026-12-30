@@ -379,6 +379,9 @@ spec:
     - expression: >-
         !variables.read || object.metadata.?managedFields.orValue([]).size() <= 4 || object.metadata.managedFields.size() <= variables.old.?managedFields.orValue([]).size()
       message: the object has too many field managers
+    - expression: >-
+        !variables.read || object.metadata.?managedFields.orValue([]).all(m, !has(m.fieldsV1) || m.fieldsV1.map(a, a.size() + m.fieldsV1[a].map(b, b.size() + m.fieldsV1[a][b].map(c, c.size() + m.fieldsV1[a][b][c].map(d, d.size() + (m.fieldsV1[a][b][c][d].size() == 0 ? 0 : 65536)).sum()).sum()).sum()).sum() <= 8192)
+      message: the list of managed fields is too large
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
