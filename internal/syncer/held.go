@@ -78,9 +78,13 @@ func (g *Guard) findHeld(ctx context.Context) ([]heldObject, error) {
 	return out, nil
 }
 
-// report writes the held objects into the state record, where the operator reads them.
+// report writes the held objects and the refused fields into the state record, where the operator reads them.
 func (g *Guard) report(ctx context.Context) error {
 	held, err := g.findHeld(ctx)
+	if err != nil {
+		return err
+	}
+	refused, err := g.refusedFields(ctx)
 	if err != nil {
 		return err
 	}
@@ -95,6 +99,10 @@ func (g *Guard) report(ctx context.Context) error {
 	delete(data, names.StateHeld)
 	delete(data, names.StateHeldCount)
 	delete(data, names.StateAcceptToken)
+	delete(data, names.StateRefused)
+	if refused != "" {
+		data[names.StateRefused] = refused
+	}
 	if len(held) > 0 {
 		lines := make([]string, 0, maxHeldNames)
 		for _, h := range held[:min(len(held), maxHeldNames)] {

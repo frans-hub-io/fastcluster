@@ -455,7 +455,8 @@ var stateKeys = map[string]func(string) string{
 		}
 		return ""
 	},
-	names.StateHeld: func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
+	names.StateHeld:    func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
+	names.StateRefused: refusedRecord,
 }
 
 func knownState(data map[string]string) map[string]string {

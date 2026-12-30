@@ -59,6 +59,9 @@ const (
 	StateHeld        = "held"
 	StateHeldCount   = "heldCount"
 	StateAcceptToken = "acceptToken"
+	StateRefused     = "refused"
+	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
+	MaxRefused = 20
 	// DNSService is the Service of the virtual DNS server.
 	DNSService = "kube-dns"
 

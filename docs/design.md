@@ -85,7 +85,7 @@ Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22) [P4], `certificateAuthority` (the public certificate that
-a kubeconfig needs) [P6], `routing` [P7], `refused` [P2].
+a kubeconfig needs) [P6], `routing` [P7], `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
@@ -285,7 +285,7 @@ creates the host Service first, receives the host-allocated IP and sets it on th
 - The reconciler compares the addresses, since a developer's own webhook can change the result. A difference is reported as
   `ServiceAddressConflict`.
 
-The same mechanism loads three policies: one keeps built-in API groups from being redirected to an aggregated API server, one
+The same mechanism loads the webhook for warnings (section 24) and three policies: one keeps built-in API groups from being redirected to an aggregated API server, one
 refuses to remove our finalizer from an object that is being deleted, one refuses `pods/resize`.
 
 Rejected alternatives: requesting the virtual IP on the host (separate allocators collide), recreating the virtual
@@ -484,7 +484,7 @@ developer's. Therefore a counter, the epoch, is stored on both sides and grows e
 
 | Record | Keys |
 |---|---|
-| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken` |
+| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken`, `refused` |
 | Virtual ConfigMap `kube-system/fastcluster-store` | `epoch` |
 
 The database is known when the UID of the virtual `kube-system` namespace is the recorded one and the virtual value equals
@@ -1107,28 +1107,35 @@ is created during an update.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.
 
-## 24. Warnings at admission [P2]
+## 24. Warnings at admission
 
 A developer learns of a refusal at `kubectl apply`, not from a Deployment that stays at `0/1`.
 
 A validating webhook, loaded from a file like the Service webhook (section 7) and therefore neither visible nor
 removable for a `cluster-admin`, sends these kinds to the syncer on create and update: Pods and everything with a Pod
 template (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs, ReplicationControllers, PodTemplates),
-PersistentVolumeClaims, Services, NetworkPolicies, HTTPRoutes and Ingresses. `failurePolicy: Ignore`, a timeout of
-three seconds, no side effects.
+PersistentVolumeClaims, Services, NetworkPolicies, Ingresses and HTTPRoutes [P7]. `failurePolicy: Ignore`, a timeout of
+three seconds, no side effects. Requests of the syncer and of ServiceAccounts in `kube-system`, where the controllers are,
+are left out: nobody reads their warnings, and a slow syncer must not slow the controllers down.
 
 The handler runs the same translator that later builds the host object, and answers "allowed" with warnings. It never
 denies. There is one place that decides, so a warning and the later refusal cannot differ. A warning is a field path
-and a fixed text, for example `spec.template.spec.hostNetwork: not available in this cluster; the Pod will not
-start`. It never repeats a value from the object. At most eight warnings of at most 120 characters are sent, then a
-count of the rest; kube-apiserver cuts longer ones. An Ingress gets the hint to use an HTTPRoute.
+and a fixed text, for example `spec.template.spec.hostNetwork: not available here; the Pod will not start`. It never
+repeats a value from the object: a path is followed through the Go type of the object, and a map key becomes `[*]`. At most
+eight warnings of at most 120 characters are sent, then a count of the rest; kube-apiserver cuts longer ones, so a long path
+loses its beginning. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An Ingress gets the hint
+to use an HTTPRoute when the cluster has application addresses. An object that the syncer has accepted already gets none.
+
+What the handler cannot read, and what comes while it looks at eight other objects, gets an HTTP error and not an answer,
+because the API server ignores an error but not a denial.
 
 Enforcement stays where it is: the translator when it syncs, and the host policies. A Pod that is refused still stays
 `Pending` with the reason `FastClusterRejected` and an Event (section 5).
 
 For the console, the syncer writes into its record `syncer-state` which fields are refused now, of which kind and for
-how many objects, with list indexes replaced by `[*]`, at most 20 entries. The operator accepts only that form and
-copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
+how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them
+every minute with the function that the handler uses. The operator accepts only that form, with fields that the kind has,
+and copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
 without reading the virtual cluster.
 
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
@@ -1142,8 +1149,8 @@ warnings appear in the output of `kubectl apply`, and with the webhook server st
 
 Tests: `kubectl apply` of a Deployment with `hostNetwork` prints the warning with the path and creates the object;
 the same fixtures give the same fields from the handler and from the syncer; a value from the object never appears in
-a warning; with the syncer stopped every kind can still be created; a `cluster-admin` finds no webhook configuration
-to delete; a record with a malformed entry is not copied to the status.
+a warning; with the syncer stopped or silent every kind but a Service with an address (section 7) can still be created; a
+`cluster-admin` finds no webhook configuration to delete; a record with a malformed entry is not copied to the status.
 
 Left out: denying at admission; warnings for kinds that are not synced at all, except Ingress.
 

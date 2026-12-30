@@ -153,6 +153,9 @@ func budgetExists(ctx context.Context, host Side, c Cluster) error {
 	return nil
 }
 
+// prebound reports whether a Pod that is not on the host names a node. The syncer refuses it.
+func prebound(spec corev1.PodSpec) bool { return spec.NodeName != "" }
+
 func terminal(p *corev1.Pod) bool {
 	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 }
@@ -164,7 +167,7 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	if err := budgetExists(ctx, r.Host, r.Cluster); err != nil {
 		return ctrl.Result{}, err
 	}
-	if virtual.Spec.NodeName != "" {
+	if prebound(virtual.Spec) {
 		return ctrl.Result{}, r.lost(ctx, virtual)
 	}
 	if len(virtual.Spec.SchedulingGates) > 0 {
