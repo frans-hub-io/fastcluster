@@ -151,6 +151,36 @@ For every command kubectl asks the program `fastcluster` for a credential, and t
 minutes and for this cluster only. Issuing is audited without the token and counts as activity of the cluster. Section 19 of
 [design.md](design.md) has the details.
 
+### The program `fastcluster`
+
+| Command | What it does |
+|---|---|
+| `login --console https://console.example.com` | Shows a code to enter on the page `/login`. The sign-in lasts 12 hours. A new one replaces the old one |
+| `logout` | Revokes the token and deletes it with the credentials |
+| `kubeconfig NAME` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output |
+| `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
+| `keep NAME` | Records that the cluster is still in use |
+| `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
+| `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
+
+Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
+the sign-in, for pipelines and agents. Such a token goes only to the console that `--console` or `FC_CONSOLE` names, and when
+both are set they must agree. Set `FC_CONSOLE` wherever a kubeconfig comes from somebody else.
+
+The sign-in and the credentials are in `$XDG_CACHE_HOME/fastcluster/credentials.json`, or in `~/.cache`, on Windows in
+`%LOCALAPPDATA%`. Only the user can read the file; one that others can read is not used. No other file and no message has a
+secret, and there is no option for a token, because other users of a machine see arguments. The program trusts the
+certificate authorities of the system, and `SSL_CERT_FILE` on Linux.
+
+| Exit code | Meaning |
+|---|---|
+| 1 | Something else failed |
+| 2 | Wrong usage, also a variable without a token |
+| 3 | Sign in: no sign-in, one that has ended, or `sign_in_again` |
+| 4 | The person or token may not do this |
+| 5 | No such cluster |
+| 6 | Try again later: too many requests, a busy console, no network, not ready in time |
+
 ## 5. Tokens
 
 Created on the **Tokens** page for MCP and the REST API. The value has the prefix `fc_`, is shown once and stored as a SHA-256
@@ -172,6 +202,26 @@ replica. The page also shows a ready MCP client configuration.
 
 A failed authentication counts against the client address, and above `server.authFailuresPerMinute` the answer is `429`. A
 valid credential from the same address keeps working.
+
+### Sign-in of the program
+
+`fastcluster login` starts a sign-in without authentication and gets a **secret** and a **code** of eight letters. It shows
+only the code. A person who is signed in opens **/login**, enters the code and sees the address and the machine that started
+the sign-in, what the token allows and how long it lasts. **Confirm sign-in** or **Refuse** decides. The program then gets the
+token for its secret.
+
+- The token is one of the person as above: 12 hours, the cluster permissions that the person has, on the page **Tokens**.
+  Confirming needs `tokens:write`.
+- Only a browser session confirms, with the header of the interface like every change. A token cannot make another one here.
+- Code and secret are different random values, stored as hashes, and work once and for ten minutes. The console never fills the
+  code in from an address, so a link alone confirms nothing.
+- The end of access, a release of the name or a person whom the identity provider refuses also ends a sign-in between
+  confirmation and token.
+- A person can look at 20 codes in ten minutes. Starts, questions and wrong secrets are limited for each client address.
+- A token can always revoke itself, so `fastcluster logout` needs no further permission.
+
+The person must check that they started the sign-in themselves: whoever confirms the code of somebody else gives that person their
+own access.
 
 ## 6. MCP
 
@@ -196,7 +246,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 - **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create,
   update, change of owner and delete, new credentials, token create and revoke, robot create and delete, end of access,
-  release of a name, a person whom the provider refuses, each with time, principal, how it authenticated (browser, token,
+  release of a name, a person whom the provider refuses, a confirmed or refused sign-in of the program, each with time, principal, how it authenticated (browser, token,
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
   The record comes before the change for a new token, for a cluster that is created for another owner, and for every change
@@ -208,7 +258,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 ## 8. Interface
 
 Pages: Clusters, Cluster (who can connect, state, budget use, conditions, events, how to connect, change of owner, delete),
-New cluster, Tokens, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
+New cluster, Tokens, Sign in a program, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
 takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
 Playwright and axe.
 
@@ -228,6 +278,8 @@ Playwright and axe.
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
 | `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>`. `kind=User` or `kind=Robot` says which one when a person has such a name |
+| `POST /api/v1/logins`, `POST /api/v1/logins/token` | For a program without a browser: start a sign-in, and get the token. Without authentication |
+| `POST /api/v1/logins/find`, `POST /api/v1/logins/decide` | Which sign-in waits for a code; confirm or refuse it. Only in a browser session |
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
 | `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens, with those that the person created for robots |

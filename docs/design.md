@@ -845,13 +845,16 @@ secret in it, so it may be stored, pasted and shown to a model. The console has 
 the operator deletes the RoleBinding `console` that earlier versions made in the system namespaces, with or without a
 console.
 
-`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person confirms it in the
-console, and the program stores a session token that is valid for 12 hours, is listed on the Tokens page and can be
-revoked there. A pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person. kubectl
+`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person enters and confirms it
+in a signed-in session of the console, and the program stores a token of that person. The token is valid for 12 hours,
+has the cluster permissions of the person, is listed on the Tokens page and can be revoked there. The program asks for
+the token with a secret of its own that it never shows, so somebody who sees the code gets nothing with it. Code and
+secret work once and for ten minutes, and the end of the access of the person also ends a sign-in that waits. A pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person. kubectl
 starts the plugin anew for every command, so the program keeps the credential in a file that only the user can read,
 until one minute before its end. That file is the only place where a credential rests, and it is worthless after
-minutes. The program is a Rust binary built from `console/`, because it speaks only to the console and shares its
-types.
+minutes. The token of `fastcluster login` is in the same file. The program sends a token only over HTTPS, or to the
+machine itself, and follows no redirect. It is a Rust binary of its own in `console/cli`, tested against the real
+console. It shares no code with the server, because a small program must not contain one.
 
 ### Address from outside
 
