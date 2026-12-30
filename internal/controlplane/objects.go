@@ -10,13 +10,13 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 const (
@@ -75,7 +75,7 @@ func meta(vc *v1alpha1.VirtualCluster, namespace, name, component string) metav1
 }
 
 // Namespaces returns the system and the workload namespace. The host admission policies read the annotations.
-func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.IPBlock) []*corev1.Namespace {
+func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*corev1.Namespace {
 	build := func(name string, level v1alpha1.PodSecurityLevel) *corev1.Namespace {
 		labels := Labels(vc, "")
 		for _, mode := range []string{"enforce", "warn", "audit"} {
@@ -86,7 +86,7 @@ func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.I
 	workload := build(names.WorkloadNamespace(vc.Name), vc.Spec.Isolation.PodSecurity)
 	workload.Labels[names.LabelWorkload] = "true"
 	workload.Annotations = map[string]string{}
-	maps.Copy(workload.Annotations, egressAnnotations(vc, egress))
+	maps.Copy(workload.Annotations, egressAnnotations(egress))
 	maps.Copy(workload.Annotations, routingAnnotations(vc, s))
 	return []*corev1.Namespace{build(names.SystemNamespace(vc.Name), "restricted"), workload}
 }

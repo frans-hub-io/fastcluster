@@ -63,7 +63,7 @@ type VirtualClusterSpec struct {
 	// +optional
 	DNS DNS `json:"dns,omitempty"`
 
-	// Egress says what the developer's Pods may reach outside the cluster. The field has no effect yet.
+	// Egress says what the developer's Pods may reach outside the cluster.
 	// +kubebuilder:default={internet: true}
 	Egress Egress `json:"egress,omitempty"`
 
@@ -233,6 +233,14 @@ type EgressPort struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	EndPort *int32 `json:"endPort,omitempty"`
+}
+
+// Last returns the last port of the range.
+func (p EgressPort) Last() int32 {
+	if p.EndPort == nil {
+		return p.Port
+	}
+	return *p.EndPort
 }
 
 // RoutingGateway selects the Gateway for application addresses.

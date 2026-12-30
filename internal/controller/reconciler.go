@@ -178,7 +178,12 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err != nil {
 		return 0, err
 	}
-	egress := controlplane.Egress(vc, r.Settings, cidrs)
+	egress, problems := controlplane.Egress(vc, r.Settings, cidrs)
+	if len(problems) == 0 {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
+	} else {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
+	}
 	for _, ns := range controlplane.Namespaces(vc, r.Settings, egress) {
 		if err := r.applyNamespace(ctx, vc, ns); err != nil {
 			return 0, err

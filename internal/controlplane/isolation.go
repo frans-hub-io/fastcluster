@@ -83,7 +83,7 @@ func open(label string) metav1.LabelSelector {
 }
 
 // NetworkPolicies returns everything that the host allows. Policies add up, so each part of the product has its own.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
 	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), credentialPolicies(vc, s), routingPolicies(vc, s))
 }
 

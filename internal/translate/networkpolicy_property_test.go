@@ -1,0 +1,187 @@
+// Copyright The FastCluster Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package translate
+
+import (
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+)
+
+// The test looks at every address of two small ranges and at a few ports, so it needs no samples.
+var (
+	tinyRanges = []netip.Prefix{netip.MustParsePrefix("10.9.8.0/28"), netip.MustParsePrefix("2001:db8::/124")}
+	tinyPorts  = []int32{1, 2, 3, 4, 5, 6, 65535}
+	protocols  = []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP, corev1.ProtocolSCTP}
+)
+
+func randomPrefix(r *rand.Rand, in netip.Prefix, shortest int) netip.Prefix {
+	addr := in.Addr()
+	for range r.IntN(16) {
+		addr = addr.Next()
+	}
+	return netip.PrefixFrom(addr, shortest+r.IntN(addr.BitLen()-shortest+1)).Masked()
+}
+
+func randomBlock(r *rand.Rand) networkingv1.IPBlock {
+	family := tinyRanges[r.IntN(2)]
+	cidr := randomPrefix(r, family, family.Bits())
+	if r.IntN(4) == 0 {
+		cidr = netip.PrefixFrom(family.Addr(), r.IntN(family.Bits())).Masked()
+	}
+	block := networkingv1.IPBlock{CIDR: cidr.String()}
+	for range r.IntN(4) {
+		if e := randomPrefix(r, family, family.Bits()); e.Bits() > cidr.Bits() && cidr.Contains(e.Addr()) {
+			block.Except = append(block.Except, e.String())
+		}
+	}
+	return block
+}
+
+func randomRange(r *rand.Rand) (first, last int32) {
+	first = 1 + r.Int32N(6)
+	return first, first + r.Int32N(7-first)
+}
+
+func randomPorts(r *rand.Rand) []networkingv1.NetworkPolicyPort {
+	var out []networkingv1.NetworkPolicyPort
+	for range r.IntN(4) {
+		var p networkingv1.NetworkPolicyPort
+		if r.IntN(5) > 0 {
+			p.Protocol = &protocols[r.IntN(3)]
+		}
+		switch first, last := randomRange(r); r.IntN(5) {
+		case 0:
+		case 1:
+			p.Port = new(intstr.FromString("web"))
+		case 2:
+			p.Port = new(intstr.FromInt32(first))
+		default:
+			p.Port, p.EndPort = new(intstr.FromInt32(first)), &last
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func randomAllowance(r *rand.Rand) []Allowance {
+	var out []Allowance
+	for range r.IntN(4) {
+		a := Allowance{IPBlock: randomBlock(r)}
+		for range r.IntN(3) {
+			p := v1alpha1.EgressPort{Protocol: protocols[r.IntN(2)]}
+			var last int32
+			if p.Port, last = randomRange(r); r.IntN(2) == 0 {
+				p.EndPort = &last
+			}
+			a.Ports = append(a.Ports, p)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func inBlock(block networkingv1.IPBlock, addr netip.Addr) bool {
+	return netip.MustParsePrefix(block.CIDR).Contains(addr) && !slices.ContainsFunc(block.Except, func(e string) bool { return netip.MustParsePrefix(e).Contains(addr) })
+}
+
+// onPort takes the answer for a port with a name from the caller, because only a Pod knows its number.
+func onPort(ports []networkingv1.NetworkPolicyPort, protocol corev1.Protocol, port int32, name bool) bool {
+	return len(ports) == 0 || slices.ContainsFunc(ports, func(p networkingv1.NetworkPolicyPort) bool {
+		wanted := corev1.ProtocolTCP
+		if p.Protocol != nil {
+			wanted = *p.Protocol
+		}
+		switch {
+		case wanted != protocol:
+			return false
+		case p.Port == nil:
+			return true
+		case p.Port.Type == intstr.String:
+			return name
+		case p.EndPort != nil:
+			return p.Port.IntVal <= port && port <= *p.EndPort
+		}
+		return p.Port.IntVal == port
+	})
+}
+
+// opens looks only at address blocks. The other peers are Pods and servers of the cluster.
+func opens(rules []networkingv1.NetworkPolicyEgressRule, addr netip.Addr, protocol corev1.Protocol, port int32, name bool) bool {
+	return slices.ContainsFunc(rules, func(rule networkingv1.NetworkPolicyEgressRule) bool {
+		reached := len(rule.To) == 0 || slices.ContainsFunc(rule.To, func(p networkingv1.NetworkPolicyPeer) bool { return p.IPBlock != nil && inBlock(*p.IPBlock, addr) })
+		return reached && onPort(rule.Ports, protocol, port, name)
+	})
+}
+
+func isAllowed(allowed []Allowance, addr netip.Addr, protocol corev1.Protocol, port int32) bool {
+	return slices.ContainsFunc(allowed, func(a Allowance) bool {
+		return inBlock(a.IPBlock, addr) && (len(a.Ports) == 0 || slices.ContainsFunc(a.Ports, func(p v1alpha1.EgressPort) bool {
+			last := p.Port
+			if p.EndPort != nil {
+				last = *p.EndPort
+			}
+			return p.Protocol == protocol && p.Port <= port && port <= last
+		}))
+	})
+}
+
+// TestTranslatedPolicyIsTheIntersection translates random policies under random allowances. The host may open nothing
+// outside the allowance and nothing that the virtual policy keeps closed, and it must open all the rest.
+func TestTranslatedPolicyIsTheIntersection(t *testing.T) {
+	r := rand.New(rand.NewPCG(21, 3))
+	opened, closed := 0, 0
+	for range 3000 {
+		opts := policyOptions()
+		opts.Egress = randomAllowance(r)
+		virtual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}}
+		for range 1 + r.IntN(3) {
+			rule := networkingv1.NetworkPolicyEgressRule{Ports: randomPorts(r)}
+			for range r.IntN(4) {
+				rule.To = append(rule.To, networkingv1.NetworkPolicyPeer{IPBlock: new(randomBlock(r))})
+			}
+			virtual.Spec.Egress = append(virtual.Spec.Egress, rule)
+		}
+		host, _ := NetworkPolicy(virtual, virtualNamespaces, opts)
+		var direct []networkingv1.NetworkPolicyEgressRule
+		for _, a := range opts.Egress {
+			direct = append(direct, a.Rule())
+		}
+		for _, family := range tinyRanges {
+			for addr := family.Addr(); family.Contains(addr); addr = addr.Next() {
+				for _, protocol := range protocols {
+					for _, port := range tinyPorts {
+						allowed := isAllowed(opts.Egress, addr, protocol, port)
+						if opens(host.Spec.Egress, addr, protocol, port, true) && !allowed {
+							t.Fatalf("%s %s/%d is open\nallowance %+v\nvirtual %+v\nhost %+v", addr, protocol, port, opts.Egress, virtual.Spec.Egress, host.Spec.Egress)
+						}
+						want := allowed && opens(virtual.Spec.Egress, addr, protocol, port, false)
+						if got := opens(host.Spec.Egress, addr, protocol, port, false); got != want {
+							t.Fatalf("%s %s/%d: open %v, want %v\nallowance %+v\nvirtual %+v\nhost %+v", addr, protocol, port, got, want, opts.Egress, virtual.Spec.Egress, host.Spec.Egress)
+						}
+						if opens(direct, addr, protocol, port, true) != allowed {
+							t.Fatalf("%s %s/%d: the rules of the allowance %+v differ from it", addr, protocol, port, opts.Egress)
+						}
+						if want {
+							opened++
+						} else {
+							closed++
+						}
+					}
+				}
+			}
+		}
+	}
+	if opened < 10000 || closed < 10000 {
+		t.Errorf("%d open and %d closed cases prove little", opened, closed)
+	}
+}

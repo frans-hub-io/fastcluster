@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -581,8 +580,8 @@ func TestSettingsReachTheSyncer(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("%s: no --egress in %q", name, command)
 		}
-		var egress []networkingv1.IPBlock
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || !reflect.DeepEqual(egress, translate.DefaultEgress()) {
+		var egress []translate.Allowance
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || len(egress) != 2 || egress[0].CIDR != "0.0.0.0/0" {
 			t.Errorf("%s: egress %+v: %v", name, egress, err)
 		}
 	}

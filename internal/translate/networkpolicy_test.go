@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -27,7 +28,9 @@ func policyOptions() Options {
 	}
 	opts := options()
 	opts.OwnerLabels = map[string]string{names.LabelClusterUID: "uid-a"}
-	opts.Egress = DefaultEgress()
+	for _, block := range Internet() {
+		opts.Egress = append(opts.Egress, Allowance{IPBlock: block})
+	}
 	opts.APIServer, opts.DNS = server("apiserver", 6443), server("coredns", 5353)
 	return opts
 }
@@ -231,8 +234,18 @@ func TestIntersect(t *testing.T) {
 		"inside exception":  {block("10.1.0.0/16"), block("0.0.0.0/0", "10.0.0.0/8"), nil},
 		"apart":             {block("203.0.113.0/24"), block("198.51.100.0/24"), nil},
 		"other family":      {block("0.0.0.0/0"), block("::/0"), nil},
+		"same":              {block("203.0.113.0/24"), block("203.0.113.0/24"), new(block("203.0.113.0/24"))},
+		"exception is all":  {block("203.0.113.0/24", "203.0.113.0/24"), block("0.0.0.0/0"), nil},
+		"exception outside": {block("203.0.113.0/24"), block("0.0.0.0/0", "10.0.0.0/8"), new(block("203.0.113.0/24"))},
+		"host bits":         {block("10.1.2.3/8", "10.2.3.4/16"), block("10.0.0.0/8"), new(block("10.0.0.0/8", "10.2.0.0/16"))},
+		"mapped address":    {block("::ffff:a00:0/104"), block("::/0", "fc00::/7"), nil},
+		"mapped exception":  {block("::/0", "::ffff:a00:0/104"), block("::/0"), nil},
+		"broken exception":  {block("203.0.113.0/24", "x"), block("0.0.0.0/0"), nil},
+		"node in a range":   {block("10.1.0.7/32"), block("10.0.0.0/8", "10.1.0.0/16"), nil},
+		"around the nodes":  {block("0.0.0.0/0"), block("10.0.0.0/8", "10.1.0.0/16"), new(block("10.0.0.0/8", "10.1.0.0/16"))},
+		"part of the nodes": {block("10.1.0.0/12"), block("10.0.0.0/8", "10.1.0.0/16"), new(block("10.0.0.0/12", "10.1.0.0/16"))},
 	} {
-		for _, got := range []*networkingv1.IPBlock{intersect(c.a, c.b), intersect(c.b, c.a)} {
+		for _, got := range []*networkingv1.IPBlock{Intersect(c.a, c.b), Intersect(c.b, c.a)} {
 			if got != nil {
 				slices.Sort(got.Except)
 			}
@@ -249,7 +262,7 @@ func TestIntersect(t *testing.T) {
 // TestEgressIsOneParameter narrows the allowance and expects every translated rule to follow.
 func TestEgressIsOneParameter(t *testing.T) {
 	opts := policyOptions()
-	opts.Egress = []networkingv1.IPBlock{{CIDR: "203.0.113.0/24"}}
+	opts.Egress = []Allowance{{IPBlock: networkingv1.IPBlock{CIDR: "203.0.113.0/24"}}}
 	rule := func(to ...networkingv1.NetworkPolicyPeer) string {
 		p := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p"}, Spec: networkingv1.NetworkPolicySpec{
 			Egress: []networkingv1.NetworkPolicyEgressRule{{To: to, Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(80))}}}},
@@ -262,6 +275,48 @@ func TestEgressIsOneParameter(t *testing.T) {
 	}
 	if got := rule(); got != "to pods:all, to 203.0.113.0/24" {
 		t.Error(got)
+	}
+}
+
+func TestIntersectPorts(t *testing.T) {
+	entry := func(protocol corev1.Protocol, first, last int32) v1alpha1.EgressPort {
+		return v1alpha1.EgressPort{Protocol: protocol, Port: first, EndPort: &last}
+	}
+	number := func(protocol corev1.Protocol, first, last int32) networkingv1.NetworkPolicyPort {
+		p := networkingv1.NetworkPolicyPort{Protocol: &protocol, Port: new(intstr.FromInt32(first))}
+		if last > first {
+			p.EndPort = &last
+		}
+		return p
+	}
+	named := networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromString("https"))}
+	web, sql := entry("TCP", 8000, 8099), entry("TCP", 5432, 5432)
+	type ports = []networkingv1.NetworkPolicyPort
+	for name, c := range map[string]struct {
+		virtual ports
+		allowed []v1alpha1.EgressPort
+		want    ports
+		some    bool
+	}{
+		"every port of both":   {nil, nil, nil, true},
+		"every port, limited":  {nil, []v1alpha1.EgressPort{sql, web}, ports{number("TCP", 5432, 0), number("TCP", 8000, 8099)}, true},
+		"no limit":             {ports{number("SCTP", 1, 0)}, nil, ports{number("SCTP", 1, 0)}, true},
+		"name without a limit": {ports{named}, nil, ports{named}, true},
+		"name":                 {ports{named}, []v1alpha1.EgressPort{entry("TCP", 1, 65535)}, nil, false},
+		"inside":               {ports{number("TCP", 8010, 8020)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8010, 8020)}, true},
+		"around":               {ports{number("TCP", 1, 65535)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8000, 8099)}, true},
+		"over the start":       {ports{number("TCP", 7000, 8000)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8000, 0)}, true},
+		"over the end":         {ports{number("TCP", 8099, 9000)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8099, 0)}, true},
+		"next to it":           {ports{number("TCP", 8100, 9000), number("TCP", 7999, 0)}, []v1alpha1.EgressPort{web}, nil, false},
+		"other protocol":       {ports{number("UDP", 5432, 0)}, []v1alpha1.EgressPort{sql}, nil, false},
+		"all of a protocol":    {ports{{Protocol: new(corev1.ProtocolUDP)}}, []v1alpha1.EgressPort{sql, entry("UDP", 53, 53)}, ports{number("UDP", 53, 0)}, true},
+		"no protocol is TCP":   {ports{{Port: new(intstr.FromInt32(5432))}}, []v1alpha1.EgressPort{sql, entry("UDP", 5432, 5432)}, ports{number("TCP", 5432, 0)}, true},
+		"backwards":            {ports{{Port: new(intstr.FromInt32(8099)), EndPort: new(int32(8000))}}, []v1alpha1.EgressPort{web}, nil, false},
+	} {
+		got, some := intersectPorts(c.virtual, c.allowed)
+		if some != c.some || !equality.Semantic.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %+v %v, want %+v %v", name, got, some, c.want, c.some)
+		}
 	}
 }
 

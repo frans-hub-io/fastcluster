@@ -84,7 +84,7 @@ func ParseCIDRs(text string) ([]string, error) {
 	var out []string
 	for _, item := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' }) {
 		prefix, err := netip.ParsePrefix(item)
-		if err != nil || prefix != prefix.Masked() {
+		if err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
 			return nil, fmt.Errorf("%q is not a network address", item)
 		}
 		out = append(out, prefix.String())

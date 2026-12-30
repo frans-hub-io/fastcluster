@@ -48,7 +48,7 @@ func TestParseCIDRs(t *testing.T) {
 	if got, err := ParseCIDRs(""); err != nil || got != nil {
 		t.Errorf("%q %v", got, err)
 	}
-	for _, text := range []string{"198.51.100.1/24", "198.51.100.0", "x"} {
+	for _, text := range []string{"198.51.100.1/24", "198.51.100.0", "::ffff:198.51.100.0/120", "x"} {
 		if got, err := ParseCIDRs(text); err == nil {
 			t.Errorf("%s: %q", text, got)
 		}

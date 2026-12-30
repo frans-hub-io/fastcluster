@@ -55,7 +55,7 @@ func run() error {
 	flag.Func("node-selector", "labels of the host nodes that this cluster may use, as a JSON object", func(s string) error {
 		return json.Unmarshal([]byte(s), &c.NodeSelector)
 	})
-	flag.Func("egress", "address blocks that Pods may reach outside the cluster, as a JSON list", func(s string) error {
+	flag.Func("egress", "address blocks and ports that Pods may reach outside the cluster, as a JSON list", func(s string) error {
 		return json.Unmarshal([]byte(s), &c.Egress)
 	})
 	flag.Func("app-gateway", "Gateway for application addresses on the host, as <namespace>/<name>/<listener>; not used yet", func(s string) error {

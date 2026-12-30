@@ -26,6 +26,9 @@ const (
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
 	AnnotationPKIHash = Prefix + "pki-hash"
+	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
+	// admission policy for NetworkPolicies reads it.
+	AnnotationEgress = Prefix + "egress"
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 

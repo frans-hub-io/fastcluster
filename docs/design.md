@@ -67,7 +67,7 @@ Changes against the draft in the task:
 | `storageClasses` | New: list of allowed host classes, one of which can be the default. Empty means no PVC |
 | `dns.upstreams` | New: up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
 | `nodeSelector` | Which host nodes the cluster uses. Set only by the administrator |
-| `egress` | New [P3]: what the developer's Pods may reach outside the cluster (section 21) |
+| `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
 | `routing.gateway` | New [P7]: `None` (default) or `Shared`, which gives applications an address (section 20) |
 | `lifetime.idleTimeout`, `lifetime.maxAge` | Replace `ttl` [P4]. The cluster ends after a time without activity, and at the latest at a fixed age (section 22). Until then `ttl` is the age at which the cluster is deleted |
 | `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console sets `Delete` unless the profile says otherwise, because a self-service cluster that leaves its volumes behind also blocks its name |
@@ -80,7 +80,7 @@ that namespace automatically; the condition `NamespaceRetained` tells the admini
 The control plane PVC holds the virtual database and follows the same policy.
 
 Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
-`NamespaceRetained`, `Ready`, and for version 1 `EgressApplied` [P3], `ControlPlaneCurrent` [P5] and `RoutingReady`
+`NamespaceRetained`, `Ready`, `EgressApplied`, and for version 1 `ControlPlaneCurrent` [P5] and `RoutingReady`
 [P7]. Phase is derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
@@ -389,7 +389,7 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 
 | From | Allowed to |
 |---|---|
-| Developer Pods | Pods of the same cluster, CoreDNS, virtual API, internet without private and link-local ranges. From [P3]: what `spec.egress` allows instead of the fixed internet rule |
+| Developer Pods | Pods of the same cluster, CoreDNS, virtual API, and outside the cluster what `spec.egress` allows (section 21) |
 | API server | Developer Pods (webhooks, aggregated APIs), syncer, DNS |
 | Pods of the shared Gateway [P7] | Developer Pods, only when `routing.gateway` is `Shared` |
 | Pods of the Gateway for API addresses [P6] | API server, only its port |
@@ -407,8 +407,8 @@ of them allows at most what the open rules did:
 | Virtual peer | Host |
 |---|---|
 | `podSelector`, `namespaceSelector` | Translated labels, the label of this cluster and the matching virtual namespaces. Followed when namespace labels change |
-| No peers | All Pods of this cluster, its API server and DNS server, and for egress the internet without the closed ranges |
-| `ipBlock` in egress | The same block without the closed ranges. A block inside a closed range is refused |
+| No peers | All Pods of this cluster, its API server and DNS server, and for egress what `spec.egress` allows |
+| `ipBlock` in egress | What the block and its ports share with `spec.egress`. A block that shares nothing is refused |
 | `ipBlock` in ingress | Refused, because nothing outside the cluster reaches its Pods |
 | A block with the address of the virtual API server | The API server Pods |
 | `k8s-app: kube-dns` in `kube-system` | The DNS server Pods |
@@ -557,7 +557,7 @@ Found during design, and visible to developers:
 | Developer webhooks | A webhook that cannot be reached does not stop Pods | 2 |
 | Owner model | Each CRD rule with an accepted and a refused object; a robot token cannot act on a cluster it does not own; a lead gets no credential for a personal cluster | P1, C1 |
 | Warnings | The handler and the syncer name the same fields for the same fixtures; no value of an object appears in a warning | P2 |
-| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing | P3 |
+| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance | P3 |
 | Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness | P4 |
 | Update limit | Never more clusters than the limit in an update; a bad image stops at the limit | P5 |
 | Console credentials | Wrong audience, expired, too long, other key and other issuer are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
@@ -931,7 +931,7 @@ Left out: `Ingress`; `GRPCRoute`, `TLSRoute` and `TCPRoute` for applications; a 
 cluster; backends across namespaces; more than one shared Gateway; own domains and certificates; a Gateway that is
 part of the network plugin; limits on requests per cluster, which belong to the Gateway of the administrator.
 
-## 21. Egress [P3]
+## 21. Egress
 
 The administrator decides what the Pods of a cluster may reach outside it. A developer cannot widen it.
 
@@ -955,15 +955,21 @@ egress:
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
 the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
 that lies inside a host range is not applied and sets `EgressApplied=False` with the entry in the message; the other
-entries apply. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
+entries apply. Without the flag no entry of `allow` is applied, because nothing could keep it away from nodes and Pods.
+The operator reads the `ServiceCIDR` named `kubernetes`; an administrator who adds others lists them in the flag too. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
 design does not rely on it.
 
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
 NetworkPolicy closes. For the others, the syncer gets the same allowance as the flag `--egress` and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports
-that both allow. A peer that leaves nothing allows nothing and is reported as today. A virtual policy can so only
-narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
+that both allow. A port with a name matches nothing in an entry with ports. A peer that leaves nothing allows nothing and
+is reported. A virtual policy can so only narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
 name needs its resolver there and its address range here.
+
+The host admission policy for NetworkPolicies of syncers compares each address block with the same allowance. The operator
+writes it as the annotation `fastcluster.franshub.io/egress` on the workload namespace, which neither a syncer nor a
+developer can change. Without the annotation no address block is accepted. A virtual policy that becomes too large to check
+is refused and reported, and its Pods stay closed.
 
 A change of `spec.egress` applies to running Pods: the operator rewrites its policy, and the syncer restarts with the
 new flag and translates every virtual policy again.
@@ -980,9 +986,10 @@ new flag and translates every virtual policy again.
 
 Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port, and neither another port nor
 another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
-more; a node address inside an allowed range stays closed; an entry inside a host range is not applied and is
+more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
-and port ranges as a table test.
+and port ranges as a table test, which is also the proof for node addresses, because Cilium never matches them with a
+range; random virtual policies under random allowances, where the host opens exactly what both allow.
 
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.

@@ -59,7 +59,7 @@ func run() error {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
 	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
-	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; not used yet")
+	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
 	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
 	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; not used yet")
 	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time; not used yet")

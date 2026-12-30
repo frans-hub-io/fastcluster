@@ -177,7 +177,7 @@ spec:
                 default:
                   internet: true
                 description: Egress says what the developer's Pods may reach outside
-                  the cluster. The field has no effect yet.
+                  the cluster.
                 properties:
                   allow:
                     description: Allow opens single ranges, private ones included.
