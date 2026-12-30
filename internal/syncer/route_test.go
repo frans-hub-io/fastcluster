@@ -491,7 +491,9 @@ func TestHostPolicyAndTranslatorAgreeOnNames(t *testing.T) {
 		spec.Hostnames = []gatewayv1.Hostname{gatewayv1.Hostname(hostname)}
 		return c.Create(t.Context(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "r"}, Spec: spec}, client.DryRunAll)
 	}
-	w.eventually("the policy knows the new name", func() bool { return send("a."+routeDomain) == nil })
+	w.eventually("the policy is active and knows the new name", func() bool {
+		return send("a."+routeDomain) == nil && send("other."+routeDomain) != nil
+	})
 	first := []string{strings.Repeat("b", 60) + "--a", strings.Repeat("b", 61) + "--a", "xn--b--a", "xn--a", "x--a"}
 	last := []string{""}
 	for range 6 {
@@ -555,8 +557,12 @@ func TestRoutesSurviveAnUnknownDatabase(t *testing.T) {
 		w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: names.SystemNamespace(w.Name), Name: names.StateConfigMap}, state))
 		return state.Data[keyPaused] != ""
 	})
+	w.must(w.virtual.Create(t.Context(), route(w.namespace, "new", w.hostname("new"))))
 	time.Sleep(time.Second)
 	if w.hostRoute("web") == nil {
 		t.Error("the address is gone although the database is unknown")
+	}
+	if w.hostRoute("new") != nil {
+		t.Error("a new address appeared although the database is unknown")
 	}
 }
