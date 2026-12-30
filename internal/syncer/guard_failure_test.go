@@ -6,6 +6,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,11 +23,11 @@ import (
 var errAway = errors.New("connection refused")
 
 // outage makes every request to one side fail while it is on.
-type outage struct{ on bool }
+type outage struct{ on atomic.Bool }
 
 func (o *outage) wrap(c client.WithWatch) client.WithWatch {
 	fail := func() error {
-		if o.on {
+		if o.on.Load() {
 			return errAway
 		}
 		return nil
@@ -127,7 +128,7 @@ func (r *running) record(t *testing.T) map[string]string {
 func TestVirtualAPIAway(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startGuard(t)
-		r.virtual.on = true
+		r.virtual.on.Store(true)
 		r.pass(2 * watchPeriod)
 		if r.Writable() {
 			t.Error("the syncer writes to the host while it cannot see the virtual cluster")
@@ -140,7 +141,7 @@ func TestVirtualAPIAway(t *testing.T) {
 		if r.Paused() != "" || r.record(t)[keyPaused] != "" {
 			t.Error("an API server that is away is taken for an unknown database")
 		}
-		r.virtual.on = false
+		r.virtual.on.Store(false)
 		r.pass(watchPeriod)
 		r.wantEnd(t, ErrRestart)
 		if r.Writable() {
@@ -172,7 +173,7 @@ func TestHostAPIAway(t *testing.T) {
 		r := startGuard(t)
 		r.pass(3 * time.Minute)
 		before := r.record(t)
-		r.host.on = true
+		r.host.on.Store(true)
 		r.pass(10 * time.Minute)
 		r.wantRunning(t)
 		if err := r.Verify(t.Context()); err == nil {
@@ -181,7 +182,7 @@ func TestHostAPIAway(t *testing.T) {
 		if after := r.record(t); after[keyEpoch] != before[keyEpoch] || r.stores.epoch(t) != before[keyEpoch] {
 			t.Errorf("record %v, virtual epoch %s, before %v", after, r.stores.epoch(t), before)
 		}
-		r.host.on = false
+		r.host.on.Store(false)
 		r.pass(2 * watchPeriod)
 		r.wantRunning(t)
 		if err := r.Verify(t.Context()); err != nil || !r.Writable() {
@@ -199,7 +200,8 @@ func TestBothAway(t *testing.T) {
 		s := newStores("db")
 		advance(t, s.process(&breaker{n: -1}), 3)
 		apiServerStarts(t, s, "one")
-		both := &outage{on: true}
+		both := &outage{}
+		both.on.Store(true)
 		host, virtual := both.wrap(s.host), both.wrap(s.virtual)
 		g := &Guard{Cluster: Cluster{Name: "a", UID: "uid"}, Host: Side{Client: host, Live: host}, Virtual: Side{Client: virtual, Live: virtual}}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -210,7 +212,7 @@ func TestBothAway(t *testing.T) {
 		if g.Writable() || g.Paused() != "" {
 			t.Errorf("writable %v, paused %q before anything was checked", g.Writable(), g.Paused())
 		}
-		both.on = false
+		both.on.Store(false)
 		time.Sleep(2 * watchPeriod)
 		synctest.Wait()
 		if !g.Writable() {
