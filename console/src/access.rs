@@ -528,6 +528,33 @@ async fn resolve(
     Ok(caller)
 }
 
+/// The person who confirmed the sign-in of a program, as they are now. Refused when their access has ended since
+/// then.
+pub async fn of_login(
+    s: &AppState,
+    person: Uuid,
+    epoch: i64,
+    client: IpAddr,
+) -> Result<Caller, ApiError> {
+    let person = identity::of_token(s, Some(person)).await?;
+    if person.epoch != epoch {
+        return Err(ApiError::unauthorized());
+    }
+    let principal = identity::principal(s, &person.name, &person.groups)?;
+    Ok(Caller {
+        teams: team_permissions(&s.teams, &principal.perms),
+        principal,
+        person: Some(person.name),
+        person_id: Some(person.id),
+        epoch,
+        robot: None,
+        method: AuthMethod::Session,
+        token: None,
+        channel: Channel::Rest,
+        client,
+    })
+}
+
 impl FromRequestParts<AppState> for Caller {
     type Rejection = ApiError;
 

@@ -27,6 +27,7 @@ export type PersonList = S['PersonList'];
 export type Robot = S['Robot'];
 export type RobotList = S['RobotList'];
 export type CreateRobot = S['CreateRobot'];
+export type PendingLogin = S['PendingLogin'];
 export type Profile = S['Profile'];
 export type ProfileList = S['ProfileList'];
 export type Quota = S['Quota'];

@@ -176,6 +176,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/logins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address. */
+        post: operations["start_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/logins/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirms or refuses the sign-in that waits for a code. It works once. Only in a browser session. Needs tokens:write. */
+        post: operations["decide_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/logins/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Which sign-in waits for a code. POST, because a code does not belong into an address. Only in a browser session, 20 codes in ten minutes together with decisions. Needs tokens:write. */
+        post: operations["find_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/logins/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The token for a confirmed sign-in, once. It acts for the person who confirmed it, has their permissions for clusters, lasts 12 hours and is on their page Tokens. The secret is the authentication. */
+        post: operations["redeem_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -359,7 +427,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin. */
+        /** @description Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin. A token can always revoke itself. */
         delete: operations["revoke_token"];
         options?: never;
         head?: never;
@@ -513,6 +581,11 @@ export interface components {
             expiresAt: string;
             token: string;
         };
+        DecideLogin: {
+            code: string;
+            /** @description False refuses it. */
+            confirm: boolean;
+        };
         /** @description tokens counts those of the person; robotTokens are those that the person created for robots. */
         EndedAccess: {
             robotTokens: components["schemas"]["RevokedRobotToken"][];
@@ -527,7 +600,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "login_refused" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -573,6 +646,9 @@ export interface components {
          * @enum {string}
          */
         LimitedResource: "clusters" | "cpu" | "memory" | "storage";
+        LoginCode: {
+            code: string;
+        };
         Me: {
             authMethod: components["schemas"]["AuthKind"];
             kind: components["schemas"]["CallerKind"];
@@ -614,6 +690,20 @@ export interface components {
         OwnerRef: {
             kind: components["schemas"]["OwnerKind"];
             name?: string | null;
+        };
+        PendingLogin: {
+            address: string;
+            /** @description What the program says about itself. Nobody has checked it. */
+            client?: string | null;
+            /** Format: date-time */
+            expiresAt: string;
+            permissions: string[];
+            /** @description Whether the program and the browser have the same address. */
+            sameAddress: boolean;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: int32 */
+            tokenHours: number;
         };
         PermissionChoice: {
             default: boolean;
@@ -672,6 +762,9 @@ export interface components {
             shareOf?: components["schemas"]["LimitedResource"] | null;
             used: components["schemas"]["Resources"];
         };
+        RedeemLogin: {
+            secret: string;
+        };
         Resources: {
             cpu: string;
             memory: string;
@@ -711,6 +804,23 @@ export interface components {
         RobotRef: {
             name: string;
             team: string;
+        };
+        StartLogin: {
+            /** @description The name of the machine, for the person who confirms. */
+            client?: string | null;
+        };
+        StartedLogin: {
+            /** Format: int32 */
+            expiresInSeconds: number;
+            /**
+             * Format: int32
+             * @description How often the program should ask for the token.
+             */
+            intervalSeconds: number;
+            /** @description Only for the program: it gets the token for it. */
+            secret: string;
+            /** @description What the person enters on the page /login. */
+            userCode: string;
         };
         StorageClass: {
             default?: boolean;
@@ -1492,6 +1602,281 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartLogin"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartedLogin"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description sso_disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    decide_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideLogin"];
+            };
+        };
+        responses: {
+            /** @description Decided */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, sign_in_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: unknown, over or used */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    find_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginCode"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingLogin"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, sign_in_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: unknown, over or used */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    redeem_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedeemLogin"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            /** @description Nobody has decided yet */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, sign_in_again: the access of the person ended meanwhile */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description login_refused, forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: unknown, over or used */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description token_limit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

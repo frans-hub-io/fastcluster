@@ -16,6 +16,8 @@ pub enum ErrorCode {
     OwnerNotAllowed,
     OwnerNameNotSupported,
     SignInRequired,
+    /// The person refused the sign-in of a program.
+    LoginRefused,
     NotFound,
     MethodNotAllowed,
     Conflict,
@@ -57,7 +59,9 @@ impl ErrorCode {
             | UnknownProfile
             | TeamRequired => StatusCode::BAD_REQUEST,
             Unauthorized | SignInAgain => StatusCode::UNAUTHORIZED,
-            Forbidden | NoOwner | OwnerNotAllowed | SignInRequired => StatusCode::FORBIDDEN,
+            Forbidden | NoOwner | OwnerNotAllowed | SignInRequired | LoginRefused => {
+                StatusCode::FORBIDDEN
+            }
             NotFound | SsoDisabled => StatusCode::NOT_FOUND,
             MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Conflict | NameTaken | AlreadyYours | LimitExceeded | TokenLimit | RobotExists

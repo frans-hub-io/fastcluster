@@ -338,6 +338,61 @@ pub struct CreateToken {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartLogin {
+    /// The name of the machine, for the person who confirms.
+    pub client: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedLogin {
+    /// Only for the program: it gets the token for it.
+    #[schema(value_type = String)]
+    pub secret: Sensitive,
+    /// What the person enters on the page /login.
+    #[schema(value_type = String)]
+    pub user_code: Sensitive,
+    pub expires_in_seconds: u32,
+    /// How often the program should ask for the token.
+    pub interval_seconds: u32,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RedeemLogin {
+    pub secret: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginCode {
+    pub code: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideLogin {
+    pub code: String,
+    /// False refuses it.
+    pub confirm: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingLogin {
+    /// What the program says about itself. Nobody has checked it.
+    pub client: Option<String>,
+    pub address: String,
+    /// Whether the program and the browser have the same address.
+    pub same_address: bool,
+    pub started_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub permissions: Vec<String>,
+    pub token_hours: u32,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TokenState {

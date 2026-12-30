@@ -106,6 +106,24 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByRole('button', { name: 'Revoke agent' })).toHaveCount(0);
     });
 
+    test('sign in a program with its code', async ({ page }) => {
+      await visit(page, '/login');
+      await check(page, 'login');
+      await shot(page, 'login');
+      await page.getByRole('textbox', { name: /^Code/ }).fill('bcdf ghjk');
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByRole('table', { name: 'Sign-in' })).toContainText('203.0.113.24');
+      await check(page, 'login details');
+      await shot(page, 'login-details');
+      expect(await stored(page)).not.toContain('BCDF');
+      await page.getByRole('button', { name: 'Confirm sign-in' }).click();
+      await expect(page.getByText('The program is signed in')).toBeVisible();
+      await check(page, 'login confirmed');
+      await shot(page, 'login-confirmed');
+      await visit(page, '/tokens');
+      await expect(page.getByText('fastcluster on sams-laptop')).toBeVisible();
+    });
+
     test('audit and about as an administrator', async ({ page }) => {
       await visit(page, '/');
       await nav(page, 'Audit');
@@ -362,10 +380,15 @@ test('header controls take a 44 px touch on a phone', async ({ page }, info) => 
 
 test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/login', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
     await visit(page, url);
     await check(page, `360 ${url}`);
   }
+  await visit(page, '/login');
+  await page.getByRole('textbox', { name: /^Code/ }).fill('BCDFGHJK');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('button', { name: 'Confirm sign-in' })).toBeInViewport();
+  await check(page, '360 login details');
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
   await page.getByRole('button', { name: /light|dark|theme|scheme/i }).first().click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');

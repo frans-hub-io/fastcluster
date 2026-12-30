@@ -210,7 +210,15 @@ pub async fn create_token(
         let result = async {
             require_sign_in(&caller)?;
             let robot = found(&s, &caller, &name).await?;
-            tokens::issue(&s, &caller, Holder::Robot(&robot), request?, &mut recorded).await
+            tokens::issue(
+                &s,
+                &caller,
+                Holder::Robot(&robot),
+                request?,
+                None,
+                &mut recorded,
+            )
+            .await
         }
         .await;
         tokens::not_created(&s, &caller, Some(&name.to_string()), recorded, result).await

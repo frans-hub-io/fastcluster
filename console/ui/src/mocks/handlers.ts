@@ -1,5 +1,5 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
 import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
@@ -9,6 +9,7 @@ const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
 
 export const MOCK_TOKEN_VALUE = 'fc_mock-token-value-0123456789abcdef';
+export const MOCK_CODE = 'BCDF-GHJK';
 export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-demo\n  cluster:\n    server: https://demo.clusters.example.com\nusers:\n- name: fastcluster-demo\n  user:\n    exec:\n      command: fastcluster\n';
 
 interface State {
@@ -25,10 +26,12 @@ interface State {
   keep: boolean;
   requireTeam: boolean;
   staleSince: string | null;
+  loginPending: boolean;
+  loginSameAddress: boolean;
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
 }
 
 export let state: State = fresh();
@@ -296,6 +299,29 @@ export const handlers = [
     if (!c) return fail(404, 'not_found', 'cluster not found');
     if (c.phase !== 'Ready') return fail(409, 'kubeconfig_not_ready', 'the kubeconfig is not ready; try again later');
     return HttpResponse.json({ kubeconfig: MOCK_KUBECONFIG });
+  }),
+
+  http.post(`${API}/logins/find`, async ({ request }) => {
+    const { code } = (await request.json()) as { code: string };
+    if (!state.loginPending || code !== MOCK_CODE) return fail(404, 'not_found', 'no sign-in waits for this code: it has a typing error, is older than ten minutes or was used');
+    const now = Date.now();
+    return HttpResponse.json({
+      client: 'sams-laptop',
+      address: '203.0.113.24',
+      sameAddress: state.loginSameAddress,
+      startedAt: new Date(now - 30_000).toISOString(),
+      expiresAt: new Date(now + 570_000).toISOString(),
+      permissions: ROBOT_PERMISSIONS.map((p) => p.name),
+      tokenHours: 12,
+    } satisfies PendingLogin);
+  }),
+  http.post(`${API}/logins/decide`, async ({ request }) => {
+    const { code, confirm } = (await request.json()) as { code: string; confirm: boolean };
+    if (!state.loginPending || code !== MOCK_CODE) return fail(404, 'not_found', 'no sign-in waits for this code: it has a typing error, is older than ten minutes or was used');
+    state.loginPending = false;
+    if (confirm) state.tokens.push(newToken({ name: 'fastcluster on sams-laptop', permissions: ROBOT_PERMISSIONS.map((p) => p.name) }, me().name, state.tokens.length + 1));
+    record(confirm ? 'login.confirm' : 'login.refuse', null);
+    return new HttpResponse(null, { status: 204 });
   }),
 
   http.get(`${API}/tokens`, () => HttpResponse.json({ items: state.tokens.filter((t) => admin() || t.owner === me().name) })),

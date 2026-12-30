@@ -14,7 +14,12 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
     let app = env.app().await;
     let doc: Value = serde_json::from_str(&fastcluster_console::openapi::json()).unwrap();
     let mut seen = 0;
+    // A program without a token starts here. tests/cli.rs checks what these two refuse.
+    let open = ["/api/v1/logins", "/api/v1/logins/token"];
     for (path, item) in doc["paths"].as_object().unwrap() {
+        if open.contains(&path.as_str()) {
+            continue;
+        }
         let path = path
             .replace("{name}", "x")
             .replace("{id}", "x")
@@ -34,7 +39,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 27);
+    assert_eq!(seen, 29);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -210,6 +210,20 @@ export function useRevokeAllTokens() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner, kind: 'User' }), { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+  });
+}
+
+/** Neither is cached: a code works once. */
+export function useFindLogin() {
+  return useMutation({ gcTime: 0, mutationFn: (code: string) => request<PendingLogin>(`${API}/logins/find`, { method: 'POST', json: { code } }) });
+}
+
+export function useDecideLogin() {
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: { code: string; confirm: boolean }) => request<undefined>(`${API}/logins/decide`, { method: 'POST', json: body }),
     onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
   });
 }

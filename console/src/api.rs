@@ -1,6 +1,6 @@
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -11,8 +11,9 @@ use crate::access::{self, Caller, owner_name_supported};
 use crate::app::AppState;
 use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
+use crate::guard::ClientAddr;
 use crate::model::*;
-use crate::{people, robots, service, tokens, usage};
+use crate::{logins, people, robots, service, tokens, usage};
 
 /// The operator does not delete idle clusters yet, so keeping one changes nothing that a person would notice.
 const SHOW_KEEP: bool = false;
@@ -296,7 +297,7 @@ pub async fn create_token(
 }
 
 #[utoipa::path(delete, path = "/api/v1/tokens/{id}", tag = "tokens",
-    description = "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin.",
+    description = "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin. A token can always revoke itself.",
     params(("id" = String, Path)),
     responses((status = 204, description = "Revoked"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn revoke_token(
@@ -318,6 +319,70 @@ pub async fn revoke_tokens(
     q: Result<Query<OwnerQuery>, QueryRejection>,
 ) -> ApiResult<ApiJson<RevokedTokens>> {
     tokens::revoke_all(s, caller, query(q)).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/logins", tag = "logins", security(()),
+    description = "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address.",
+    request_body = StartLogin,
+    responses((status = 201, body = StartedLogin), (status = 400, body = ErrorBody), (status = 404, description = "sso_disabled", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn start_login(
+    State(s): State<AppState>,
+    Extension(ClientAddr(address)): Extension<ClientAddr>,
+    b: Body<StartLogin>,
+) -> ApiResult<Response> {
+    let started = logins::start(&s, address, body(b)).await?;
+    Ok(no_store(StatusCode::CREATED, started))
+}
+
+#[utoipa::path(post, path = "/api/v1/logins/token", tag = "logins", security(()),
+    description = "The token for a confirmed sign-in, once. It acts for the person who confirmed it, has their permissions for clusters, lasts 12 hours and is on their page Tokens. The secret is the authentication.",
+    request_body = RedeemLogin,
+    responses(
+        (status = 200, body = CreatedToken),
+        (status = 202, description = "Nobody has decided yet"),
+        (status = 400, body = ErrorBody),
+        (status = 401, description = "unauthorized, sign_in_again: the access of the person ended meanwhile", body = ErrorBody),
+        (status = 403, description = "login_refused, forbidden", body = ErrorBody),
+        (status = 404, description = "not_found: unknown, over or used", body = ErrorBody),
+        (status = 409, description = "token_limit", body = ErrorBody),
+        (status = 429, body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn redeem_login(
+    State(s): State<AppState>,
+    Extension(ClientAddr(address)): Extension<ClientAddr>,
+    b: Body<RedeemLogin>,
+) -> ApiResult<Response> {
+    Ok(match logins::redeem(s, address, body(b)).await? {
+        Some(token) => no_store(StatusCode::OK, token),
+        None => StatusCode::ACCEPTED.into_response(),
+    })
+}
+
+#[utoipa::path(post, path = "/api/v1/logins/find", tag = "logins",
+    description = "Which sign-in waits for a code. POST, because a code does not belong into an address. Only in a browser session, 20 codes in ten minutes together with decisions. Needs tokens:write.",
+    request_body = LoginCode,
+    responses((status = 200, body = PendingLogin), (status = 401, body = ErrorBody), (status = 403, description = "forbidden, sign_in_required", body = ErrorBody), (status = 404, description = "not_found: unknown, over or used", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn find_login(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<LoginCode>,
+) -> ApiResult<Response> {
+    let found = logins::find(&s, &caller, body(b)).await?;
+    Ok(no_store(StatusCode::OK, found))
+}
+
+#[utoipa::path(post, path = "/api/v1/logins/decide", tag = "logins",
+    description = "Confirms or refuses the sign-in that waits for a code. It works once. Only in a browser session. Needs tokens:write.",
+    request_body = DecideLogin,
+    responses((status = 204, description = "Decided"), (status = 401, body = ErrorBody), (status = 403, description = "forbidden, sign_in_required", body = ErrorBody), (status = 404, description = "not_found: unknown, over or used", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn decide_login(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<DecideLogin>,
+) -> ApiResult<StatusCode> {
+    logins::decide(s, caller, body(b)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/api/v1/robots", tag = "robots",
@@ -486,6 +551,10 @@ pub fn router() -> Router<AppState> {
             get(list_tokens).post(create_token).delete(revoke_tokens),
         )
         .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/logins", post(start_login))
+        .route("/api/v1/logins/token", post(redeem_login))
+        .route("/api/v1/logins/find", post(find_login))
+        .route("/api/v1/logins/decide", post(decide_login))
         .route("/api/v1/robots", get(list_robots).post(create_robot))
         .route("/api/v1/robots/{team}/{name}", delete(delete_robot))
         .route(

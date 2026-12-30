@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { calls, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
+import { calls, MOCK_CODE, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
 import { NAMES, SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
@@ -628,5 +628,63 @@ describe('overview', () => {
     renderApp('/overview');
     expect(await screen.findByText('Access denied')).toBeInTheDocument();
     expect(calls.some((c) => c.path.startsWith('/api/v1/usage'))).toBe(false);
+  });
+});
+
+describe('sign-in of a program', () => {
+  const enter = async (user: User, code: string) => {
+    await user.type(await screen.findByRole('textbox', { name: /^Code/ }), code);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+  };
+  const decisions = () => calls.filter((c) => c.path.endsWith('/logins/decide'));
+
+  it('shows what is confirmed and decides nothing before the button', async () => {
+    const { user } = renderApp('/login');
+    await enter(user, 'bcdfghjk');
+    const table = await screen.findByRole('table', { name: 'Sign-in' });
+    expect(table).toHaveTextContent('203.0.113.24');
+    expect(table).toHaveTextContent('sams-laptop (as the program says)');
+    expect(table).toHaveTextContent('clusters:connect');
+    expect(screen.queryByText(/another network address/)).not.toBeInTheDocument();
+    expect(decisions()).toHaveLength(0);
+    expect(storageDump() + window.location.href).not.toContain('BCDF');
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('The program is signed in')).toBeInTheDocument();
+    expect(decisions().map((c) => [c.body, c.csrf])).toEqual([[{ code: MOCK_CODE, confirm: true }, '1']]);
+  });
+
+  it('warns about another address and can refuse', async () => {
+    state.loginSameAddress = false;
+    const { user } = renderApp('/login');
+    await enter(user, MOCK_CODE);
+    expect(await screen.findByText(/another network address/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Refuse' }));
+    expect(await screen.findByText('The sign-in is refused')).toBeInTheDocument();
+    expect(decisions().map((c) => c.body)).toEqual([{ code: MOCK_CODE, confirm: false }]);
+  });
+
+  it('says that a code does not work and takes another one', async () => {
+    const { user } = renderApp('/login');
+    await enter(user, 'ZZZZZZZZ');
+    expect(await screen.findByText('This code does not work')).toBeInTheDocument();
+    await user.clear(screen.getByRole('textbox', { name: /^Code/ }));
+    await enter(user, MOCK_CODE);
+    await screen.findByRole('table', { name: 'Sign-in' });
+    state.loginPending = false;
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('This code does not work')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm sign-in' })).not.toBeInTheDocument();
+  });
+
+  it('takes no code from the address', async () => {
+    renderApp(`/login?code=${MOCK_CODE}`);
+    expect(await screen.findByRole('textbox', { name: /^Code/ })).toHaveValue('');
+    expect(calls.filter((c) => c.path.includes('/logins'))).toHaveLength(0);
+  });
+
+  it('is not for somebody who cannot create tokens', async () => {
+    state.role = 'auditor';
+    renderApp('/login');
+    expect(await screen.findByText('You cannot sign in a program')).toBeInTheDocument();
   });
 });

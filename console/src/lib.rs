@@ -13,6 +13,7 @@ pub mod guard;
 pub mod identity;
 pub mod lease;
 pub mod limits;
+pub mod logins;
 pub mod mcp;
 pub mod model;
 pub mod openapi;

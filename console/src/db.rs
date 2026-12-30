@@ -163,7 +163,11 @@ impl Db {
             .bind(SCHEMA_LOCK)
             .execute(&mut *tx)
             .await?;
-        for statement in SCHEMA.iter().chain(crate::identity::SCHEMA) {
+        for statement in SCHEMA
+            .iter()
+            .chain(crate::identity::SCHEMA)
+            .chain(crate::logins::SCHEMA)
+        {
             sqlx::query(*statement).execute(&mut *tx).await?;
         }
         tx.commit().await?;
