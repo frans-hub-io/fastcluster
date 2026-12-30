@@ -296,7 +296,7 @@ curl -sS --fail-with-body --max-time 60 --cacert "$E2E_WORK/ca.crt" --connect-to
   jq -c '{apiVersion: "client.authentication.k8s.io/v1", kind: "ExecCredential", status: {token: .token, expirationTimestamp: .expiresAt}}'
 STUB
 chmod +x "$WORK/bin/fastcluster"
-check "ann gets a credential" long_wait answers 200 ann POST "/api/v1/clusters/$A/credential"
+check "ann gets a credential" answers 200 ann POST "/api/v1/clusters/$A/credential"
 check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
 CREDENTIAL=$(jq -r '.token // empty' "$WORK/body")
 rm -f "$WORK/body"

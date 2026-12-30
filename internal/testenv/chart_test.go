@@ -58,6 +58,9 @@ func TestConsoleHasTheKeyAndTheLeaseButNoRightOnSecrets(t *testing.T) {
 			t.Errorf("the chart has no %q", want)
 		}
 	}
+	if strings.Contains(out, "optional: true") {
+		t.Error("a replica may start without the key and refuse credentials until the kubelet brings it")
+	}
 	if strings.Contains(out, `"secrets"`) {
 		t.Error("a role of the console names Secrets")
 	}
