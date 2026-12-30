@@ -53,6 +53,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 http-body-util = "0.1.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rcgen = { version = "0.14", features = ["pem"] }
+regex = "1"
 time = "0.3"
 tower = { version = "0.5.3", features = ["util"] }
 url = "2"

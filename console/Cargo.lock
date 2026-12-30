@@ -859,6 +859,7 @@ dependencies = [
  "kube",
  "metrics",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "ring",
  "rmcp",
