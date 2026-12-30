@@ -58,9 +58,10 @@ func numbered(prefix string, count int) []string {
 	return out
 }
 
-// restarted is the same operator without its memory.
+// restarted is the same operator without its memory. The virtual clusters stay as they are.
 func (h *harness) restarted() *harness {
 	next := newHarness(h.t)
+	next.virtual, next.dynamic = h.virtual, h.dynamic
 	next.now, next.Images, next.Settings, next.MaxConcurrentUpdates = h.now, h.Images, h.Settings, h.MaxConcurrentUpdates
 	return next
 }
