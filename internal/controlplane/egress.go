@@ -4,7 +4,6 @@
 package controlplane
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,15 +17,20 @@ import (
 )
 
 // Egress returns what the developer's Pods may reach outside the cluster, without any address of the host. The host
-// isolation, the namespace and the syncer all get this one value. The second result lists the entries of spec.egress that
-// are not applied.
+// isolation and the namespace get this one value, and the syncer reads it from the host isolation. The second result lists
+// the entries of spec.egress that are not applied.
 func Egress(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string) ([]translate.Allowance, []string) {
 	host := slices.Concat(serviceCIDRs, s.HostCIDRs)
 	var out []translate.Allowance
 	var problems []string
 	add := func(name string, block networkingv1.IPBlock, ports []v1alpha1.EgressPort) {
-		// The same block again, with the ranges of the host as exceptions.
-		if open := translate.Intersect(block, networkingv1.IPBlock{CIDR: block.CIDR, Except: host}); open != nil {
+		// The same block again, with more exceptions each time.
+		open := translate.Intersect(block, networkingv1.IPBlock{CIDR: block.CIDR, Except: translate.NeverOpened})
+		if open == nil {
+			problems = append(problems, name+" is inside a range that is never opened")
+			return
+		}
+		if open = translate.Intersect(*open, networkingv1.IPBlock{CIDR: block.CIDR, Except: host}); open != nil {
 			out = append(out, translate.Allowance{IPBlock: *open, Ports: ports})
 		} else {
 			problems = append(problems, name+" is inside a range of the host")
@@ -59,7 +63,7 @@ func egressPolicies(vc *v1alpha1.VirtualCluster, egress []translate.Allowance) [
 		rules = append(rules, allowed.Rule())
 	}
 	return []*networkingv1.NetworkPolicy{{
-		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), "workload-egress", ""),
+		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), names.EgressPolicy, ""),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: open(translate.LabelIsolatedEgress),
 			Egress:      rules,
@@ -81,15 +85,4 @@ func egressAnnotations(egress []translate.Allowance) map[string]string {
 		entries = append(entries, allowed.CIDR+";"+strings.Join(allowed.Except, ",")+";"+strings.Join(ports, ","))
 	}
 	return map[string]string{names.AnnotationEgress: strings.Join(entries, " ")}
-}
-
-// egressArgs pass the ranges to the syncer.
-func egressArgs(egress []translate.Allowance) []string {
-	// No range at all is a list too. The syncer refuses to start without one.
-	if egress == nil {
-		egress = []translate.Allowance{}
-	}
-	// Strings and numbers only, so this cannot fail.
-	data, _ := json.Marshal(egress)
-	return []string{"--egress=" + string(data)}
 }

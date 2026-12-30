@@ -166,7 +166,7 @@ type NetworkPolicyReconciler struct {
 	Events        events.EventRecorder
 	Now           func() time.Time
 
-	notices notices
+	notices, refused notices
 }
 
 // Reconcile implements reconcile.Reconciler.
@@ -181,6 +181,7 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	if !exists || !virtual.DeletionTimestamp.IsZero() || !validIdentity(virtual) {
 		r.notices.forget(req.NamespacedName)
+		r.refused.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
 			return ctrl.Result{}, nil
 		}
@@ -193,7 +194,11 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Virtual.List(ctx, namespaces); err != nil {
 		return ctrl.Result{}, err
 	}
-	desired, problems := translate.NetworkPolicy(virtual, namespaces.Items, r.Cluster.options())
+	cluster, err := r.Cluster.withEgress(ctx, r.Host)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	desired, problems := translate.NetworkPolicy(virtual, namespaces.Items, cluster.options())
 	result := ctrl.Result{}
 	if len(problems) > 0 {
 		markUnsynced(ctx)
@@ -206,17 +211,30 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if found {
 		updated := host.DeepCopy()
 		updated.Spec = desired.Spec
-		if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
-			return result, nil
+		if !equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
+			err = r.Host.Patch(ctx, updated, client.MergeFrom(host))
 		}
-		err = r.Host.Patch(ctx, updated, client.MergeFrom(host))
 	} else {
 		err = r.Host.Create(ctx, desired)
 	}
-	if err != nil {
-		return refusedObject(ctx, r.Events, virtual, err)
+	if err == nil {
+		r.refused.forget(req.NamespacedName)
+		return result, nil
 	}
-	return result, nil
+	if refusedByHost(err) && found && len(host.Spec.Ingress)+len(host.Spec.Egress) > 0 {
+		// The admission policy can learn a new allowance a moment after the syncer.
+		if r.refused.first(virtual, "", r.Now()) {
+			markUnsynced(ctx)
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		// The old rules must not outlive the policy that they came from.
+		closed := host.DeepCopy()
+		closed.Spec.Ingress, closed.Spec.Egress = nil, nil
+		if err := r.Host.Patch(ctx, closed, client.MergeFrom(host)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return refusedObject(ctx, r.Events, virtual, err)
 }
 
 // pair reads a virtual object and its host object live.
@@ -236,9 +254,19 @@ func again(host client.Object, c Cluster, remove func() error) (ctrl.Result, err
 	return ctrl.Result{RequeueAfter: time.Second}, remove()
 }
 
+// refusedByHost reports whether the host will not take an object as it is.
+func refusedByHost(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || tooLarge(err)
+}
+
+// tooLarge knows the limit of the API server and the two of its database, which have no status code of their own.
+func tooLarge(err error) bool {
+	return apierrors.IsRequestEntityTooLargeError(err) || strings.Contains(err.Error(), "request is too large") || strings.Contains(err.Error(), "message larger than max")
+}
+
 // refusedObject reports a refusal of the host and returns every other error.
 func refusedObject(ctx context.Context, recorder events.EventRecorder, virtual client.Object, err error) (ctrl.Result, error) {
-	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+	if !refusedByHost(err) {
 		return ctrl.Result{}, err
 	}
 	markUnsynced(ctx)

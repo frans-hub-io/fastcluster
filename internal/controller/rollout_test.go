@@ -459,7 +459,7 @@ func TestOwnChange(t *testing.T) {
 
 // TestTemplateFields makes everybody who adds a field to the spec decide whether it reaches the workloads.
 func TestTemplateFields(t *testing.T) {
-	ignored := []string{"Owner", "Team", "Budget", "Isolation", "Lifetime", "DeletionPolicy"}
+	ignored := []string{"Owner", "Team", "Budget", "Isolation", "Egress", "Lifetime", "DeletionPolicy"}
 	full := v1alpha1.VirtualClusterSpec{
 		KubernetesVersion: "x", StorageClasses: []v1alpha1.StorageClass{{}}, NodeSelector: map[string]v1alpha1.LabelValue{"a": "b"},
 		ControlPlane: v1alpha1.ControlPlane{Storage: &v1alpha1.ControlPlaneStorage{}}, Access: v1alpha1.Access{Hostname: "x"},

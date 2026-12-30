@@ -205,7 +205,7 @@ type EgressRange struct {
 	// CIDR is a network address in canonical form.
 	// +kubebuilder:validation:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && string(cidr(self).masked()) == self",message="must be a network address in canonical form, for example 198.51.100.0/24"
-	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || ['0.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', '::/128', '::1/128', 'fe80::/10', 'ff00::/8'].all(r, !cidr(r).containsCIDR(self) && !cidr(self).containsCIDR(r))",message="unspecified, loopback, link-local and multicast addresses are never opened"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || ['0.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', '240.0.0.0/4', '::/128', '::1/128', 'fe80::/10', 'ff00::/8'].all(r, !cidr(r).containsCIDR(self) && !cidr(self).containsCIDR(r))",message="unspecified, loopback, link-local, multicast and reserved addresses are never opened"
 	CIDR string `json:"cidr"`
 	// Ports limits the range to these ports. Empty means every port.
 	// +kubebuilder:validation:MaxItems=8
@@ -322,7 +322,7 @@ const (
 	ConditionDeletionPaused = "DeletionPaused"
 	// ConditionHostObjectsHeld is true while the host has objects that the virtual cluster does not know.
 	ConditionHostObjectsHeld = "HostObjectsHeld"
-	// ConditionEgressApplied is false while an entry of spec.egress is not applied.
+	// ConditionEgressApplied is true when spec.egress is in force for every Pod of the cluster.
 	ConditionEgressApplied = "EgressApplied"
 	// ConditionControlPlaneCurrent is false while the control plane waits for an update or is in one.
 	ConditionControlPlaneCurrent = "ControlPlaneCurrent"

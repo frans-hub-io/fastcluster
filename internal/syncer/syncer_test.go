@@ -210,6 +210,11 @@ func newWorld(t *testing.T) *world {
 	for _, b := range controlplane.SyncerBindings(vc) {
 		objects = append(objects, b)
 	}
+	for _, p := range controlplane.NetworkPolicies(vc, controlplane.Settings{}, w.Egress) {
+		if p.Name == names.EgressPolicy {
+			objects = append(objects, p)
+		}
+	}
 	clusterBinding := controlplane.SyncerClusterBinding(vc)
 	clusterBinding.OwnerReferences = nil
 	objects = append(objects, clusterBinding)

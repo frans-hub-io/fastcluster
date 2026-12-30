@@ -219,7 +219,10 @@ as_policy() {
   as_syncer "$A" create --dry-run=server -f - <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: wrong, annotations: {fastcluster.franshub.io/virtual-uid: u}}
+metadata:
+  name: wrong
+  labels: {fastcluster.franshub.io/cluster: $A, fastcluster.franshub.io/cluster-uid: $(kubectl get vc "$A" -o jsonpath='{.metadata.uid}')}
+  annotations: {fastcluster.franshub.io/virtual-uid: u}
 spec: {podSelector: {}, policyTypes: [Egress], egress: [$1]}
 YAML
 }

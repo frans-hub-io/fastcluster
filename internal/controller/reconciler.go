@@ -85,6 +85,7 @@ type Reconciler struct {
 
 	updates     updates
 	badActivity sync.Map // UID to the last annotation that was reported
+	narrowed    sync.Map // UID to narrowedPolicies
 }
 
 // CacheOptions limits the cache to objects that belong to virtual clusters.
@@ -176,7 +177,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		setCondition(vc, v1alpha1.ConditionReady, false, "ReconcileFailed", syncErr.Error())
 	}
 	r.announce(before, vc)
-	vc.Status.ObservedGeneration = vc.Generation
+	if syncErr == nil {
+		vc.Status.ObservedGeneration = vc.Generation
+	}
 	if untilEnd > 0 {
 		result.RequeueAfter = min(result.RequeueAfter, untilEnd)
 	}
@@ -188,33 +191,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // sync creates and corrects everything on the host. It returns when to look again.
 func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (time.Duration, error) {
-	cidrs, err := r.serviceCIDRs(ctx)
+	// Isolation comes before anything that can run.
+	cidrs, err := r.isolate(ctx, vc)
 	if err != nil {
 		return 0, err
 	}
-	egress, problems := controlplane.Egress(vc, r.Settings, cidrs)
-	if len(problems) == 0 {
-		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
-	} else {
-		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
-	}
-	for _, ns := range controlplane.Namespaces(vc, r.Settings, egress) {
-		if err := r.applyNamespace(ctx, vc, ns); err != nil {
-			return 0, err
-		}
-	}
 	meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionNamespaceRetained)
 
-	if err := r.bindOperator(ctx, vc, names.WorkloadNamespace(vc.Name), names.SystemNamespace(vc.Name)); err != nil {
-		return 0, err
-	}
-
-	// Isolation comes before anything that can run.
-	for _, policy := range controlplane.NetworkPolicies(vc, r.Settings, egress) {
-		if err := r.apply(ctx, policy); err != nil {
-			return 0, err
-		}
-	}
 	if r.ConsoleServiceAccount != "" {
 		subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Settings.OperatorNamespace, Name: r.ConsoleServiceAccount}
 		if err := r.apply(ctx, controlplane.ConsoleBinding(vc, subject)); err != nil {
@@ -253,7 +236,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
-		controlplane.Syncer(vc, r.Images, r.Settings, egress, addresses, certs.syncerHash),
+		controlplane.Syncer(vc, r.Images, r.Settings, addresses, certs.syncerHash),
 	})
 	if err != nil {
 		return 0, err

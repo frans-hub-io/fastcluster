@@ -57,6 +57,9 @@ const (
 	APIService = "kube-apiserver"
 	// WorkloadServiceAccount is the powerless ServiceAccount of developer Pods.
 	WorkloadServiceAccount = "workload"
+	// EgressPolicy is the NetworkPolicy of the operator with the addresses outside the cluster that Pods may reach. The
+	// syncer reads them there.
+	EgressPolicy = "workload-egress"
 	// StatePVC is the database volume.
 	StatePVC = "state"
 	// PKISecret holds the CA keys. No Pod mounts it.

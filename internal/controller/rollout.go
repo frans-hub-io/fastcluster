@@ -322,11 +322,12 @@ func ownInputs(vc *v1alpha1.VirtualCluster, addresses controlplane.Addresses) (s
 	return fmt.Sprintf("%d/%s/%s", vc.Generation, spec, address), err
 }
 
-// templateFields keeps the fields that reach the workloads. A change of the owner, for example, must not start an update.
+// templateFields keeps the fields that reach the workloads. A change of the owner or of the allowance for egress, for
+// example, must not start an update.
 func templateFields(s v1alpha1.VirtualClusterSpec) v1alpha1.VirtualClusterSpec {
 	return v1alpha1.VirtualClusterSpec{
 		KubernetesVersion: s.KubernetesVersion, StorageClasses: s.StorageClasses, NodeSelector: s.NodeSelector, ControlPlane: s.ControlPlane,
-		Access: s.Access, DNS: s.DNS, Egress: s.Egress, Routing: s.Routing,
+		Access: s.Access, DNS: s.DNS, Routing: s.Routing,
 	}
 }
 

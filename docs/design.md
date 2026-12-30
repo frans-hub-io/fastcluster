@@ -450,7 +450,7 @@ namespace the only Gateway API object is an `HTTPRoute` with host names of its o
 only parent and Services of its own namespace as backends (section 20).
 
 The policy for PVCs also keeps a syncer from choosing the volume later. The policy for syncers lets them write only
-translated NetworkPolicies, with the peers from the table in section 10.
+translated NetworkPolicies that carry the labels of their cluster, with the peers from the table above.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -966,20 +966,25 @@ egress:
 
 | Field | Validation |
 |---|---|
-| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, link-local, unique local). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
+| `internet` | Default `true`, which is the behaviour before this field existed: every address outside the closed ranges (private, carrier-grade NAT, unique local, and the ranges that are never opened). `false` leaves only `allow`. A profile of the console must state it; there the administrator gets no default |
 | `allow` | At most 32 entries |
-| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: loopback, link-local, multicast and unspecified (`0.0.0.0/8`, `::/128`), in both address families |
+| `allow[].cidr` | A network address in canonical form. It must neither contain nor lie inside a range that is never opened: unspecified (`0.0.0.0/8`, `::/128`), loopback, link-local, multicast and reserved (`240.0.0.0/4`), in both address families |
 | `allow[].ports` | At most 8; `protocol` is `TCP` or `UDP` and has no default; `port` 1 to 65535; `endPort` not below `port`. Empty means every port |
 
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
-the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
+the flag `--host-cidrs`. They and the ranges that are never opened are cut out of every rule, the internet rule included,
+as `except` entries. An entry
 that lies inside a host range is not applied and sets `EgressApplied=False` with the entry in the message; the other
 entries apply. Without the flag no entry of `allow` is applied, because nothing could keep it away from nodes and Pods.
 The operator reads the `ServiceCIDR` named `kubernetes`; an administrator who adds others lists them in the flag too. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
 design does not rely on it.
 
+`--host-cidrs` is also the place for every other address that belongs to the platform and not to the internet. Some clouds
+serve DNS, health checks or metadata from an address in public space. The operator cannot know them, so the administrator
+adds them to the flag, like the public addresses of the nodes and of the host API.
+
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
-NetworkPolicy closes. For the others, the syncer gets the same allowance as the flag `--egress` and cuts every
+NetworkPolicy closes. For the others, the syncer reads the allowance from that same policy and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports
 that both allow. A port with a name matches nothing in an entry with ports. A peer that leaves nothing allows nothing and
 is reported. A virtual policy can so only narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
@@ -987,11 +992,23 @@ name needs its resolver there and its address range here.
 
 The host admission policy for NetworkPolicies of syncers compares each address block with the same allowance. The operator
 writes it as the annotation `fastcluster.franshub.io/egress` on the workload namespace, which neither a syncer nor a
-developer can change. Without the annotation no address block is accepted. A virtual policy that becomes too large to check
-is refused and reported, and its Pods stay closed.
+developer can change. Without the annotation no address block is accepted. A virtual policy whose translation the host
+does not take, because it is too large to check, to send or to store, is reported. If an earlier version of it is on the
+host, the syncer removes its rules, so its Pods stay closed.
 
-A change of `spec.egress` applies to running Pods: the operator rewrites its policy, and the syncer restarts with the
-new flag and translates every virtual policy again.
+A change of `spec.egress` or of a host range applies to running Pods and restarts nothing. The operator goes in this order:
+
+1. The annotation on the workload namespace. From then on the host refuses a wider policy of the syncer, also one that is
+   there already and is written again without a change.
+2. The policy `workload-egress`. The syncer watches it and translates every virtual policy again.
+3. The policies that the syncer has written before. The operator cuts each address block that is outside the allowance down
+   to it. When the result is too large, it removes all egress rules and leaves the policy, which still closes its Pods. This
+   needs neither the syncer nor the virtual API, so an allowance that is taken away ends also for a cluster whose syncer is
+   paused, broken or old. The operator looks at these policies whenever it looks at the cluster.
+
+`EgressApplied` is `True` only after all three, when every entry is in force and no policy exceeds the allowance. It is
+`False` with the reason `EntryNotApplied` for an entry inside a host range, and `ApplyFailed` when a write failed.
+`status.observedGeneration` stays behind too until the operator has applied the whole `spec` without an error.
 
 | What an administrator of a virtual cluster can try | What stops it |
 |---|---|
@@ -1007,8 +1024,9 @@ Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port,
 another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
 more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
-and port ranges as a table test, which is also the proof for node addresses, because Cilium never matches them with a
-range; random virtual policies under random allowances, where the host opens exactly what both allow.
+and port ranges as a table test; nodes stay closed inside an allowed range, with Cilium set to match nodes with address
+blocks; after a change of the allowance nodes, the host API and Pods of others are still closed; an allowance that is taken
+away also closes in a translated policy while no syncer runs; random virtual policies under random allowances, where the host opens exactly what both allow.
 
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.

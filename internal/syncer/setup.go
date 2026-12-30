@@ -114,9 +114,11 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	}
 	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}}
 	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
+	warnings := NewWarnings(c)
+	warnings.Host = hostSide
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
-		Handler: admissionHandler(&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}, NewWarnings(c)),
+		Handler: admissionHandler(&ServiceWebhook{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Now: time.Now}, warnings),
 	}
 
 	streams, err := NewStreaming(c, hostSide, virtualSide, host.GetConfig())
@@ -204,7 +206,10 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	if err := ctrl.NewControllerManagedBy(mgr).Named("networkpolicy").
 		For(&networkingv1.NetworkPolicy{}).
 		WatchesRawSource(source.Kind(host.GetCache(), &networkingv1.NetworkPolicy{}, handler.TypedEnqueueRequestsFromMapFunc(
-			func(_ context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+			func(ctx context.Context, policy *networkingv1.NetworkPolicy) []reconcile.Request {
+				if policy.Name == names.EgressPolicy {
+					return requests(ctx, mgr.GetClient(), &networkingv1.NetworkPolicyList{})
+				}
 				return virtualKey(policy)
 			}))).
 		// Peers select namespaces by label.
