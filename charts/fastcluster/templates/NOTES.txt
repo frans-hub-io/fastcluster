@@ -1,0 +1,11 @@
+FastCluster {{ .Chart.AppVersion }} runs in the namespace {{ .Release.Namespace }}.
+{{- if .Values.console.enabled }}
+
+Console: {{ .Values.console.publicUrl }}
+{{- if not .Values.console.trustedProxies }}
+
+Behind a Gateway or another proxy, set console.trustedProxies to the addresses from which it connects, for example
+["203.0.113.0/24"]. The console then sees the addresses of the clients. The audit log shows them, and
+the limit of failed sign-ins counts for each of them.
+{{- end }}
+{{- end }}
