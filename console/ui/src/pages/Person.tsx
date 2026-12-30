@@ -1,0 +1,140 @@
+import { EmptyState, useMe } from '@franshub/ui-shell';
+import { Alert, Anchor, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
+import { useState, type ReactNode } from 'react';
+import { Link, useParams } from 'react-router';
+import { errorMessage } from '../api/client';
+import { useClusters, useEndAccess, usePeople } from '../api/hooks';
+import type { Cluster } from '../api/types';
+import { Dialog } from '../components/Dialog';
+import { OwnerDialog } from '../components/OwnerDialog';
+import { PageHeader } from '../components/PageHeader';
+import { QueryState } from '../components/QueryState';
+import { managesPeople } from '../lib/access';
+
+const count = (n: number, one: string) => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+
+function EndAccessDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const end = useEndAccess();
+  return (
+    <Dialog title="End the access" onClose={onClose}>
+      <Stack gap="sm">
+        <Text size="sm" className="fc-break">
+          <b>{name}</b> is signed out of every browser, and all their tokens are revoked. Their clusters stay.
+        </Text>
+        <Alert color="yellow">A person who is not disabled at the identity provider can sign in again at once.</Alert>
+        {end.isError && (
+          <Alert color="red" title="The access has not ended completely" role="alert">
+            {errorMessage(end.error)}
+          </Alert>
+        )}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button color="red" loading={end.isPending} onClick={() => end.mutate(name, { onSuccess: onClose })}>
+            End access
+          </Button>
+        </Group>
+      </Stack>
+    </Dialog>
+  );
+}
+
+function Step({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <Card withBorder padding="md" component="section">
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Stack gap={6} className="fc-header-text">
+          <Title order={2} fz={18}>
+            {title}
+          </Title>
+          {children}
+        </Stack>
+        {action}
+      </Group>
+    </Card>
+  );
+}
+
+function Steps({ name }: { name: string }) {
+  const people = usePeople();
+  const clusters = useClusters();
+  const [ending, setEnding] = useState(false);
+  const [giving, setGiving] = useState<Cluster[] | null>(null);
+  const person = people.data?.items.find((p) => p.name === name);
+  const sessions = person?.sessions ?? 0;
+  const tokens = person?.tokens ?? 0;
+  const owned = clusters.data?.items.filter((c) => c.ownerKind === 'User' && c.owner === name && !c.deleting) ?? [];
+  return (
+    <Stack gap="md">
+      <Text size="sm">When a person leaves, do these steps in this order.</Text>
+      <Step title="1. Identity provider">
+        <Text size="sm">Disable the person there first. Otherwise they can sign in to the console again.</Text>
+      </Step>
+      <QueryState query={people}>
+        {() => (
+          <Step
+            title="2. Sessions and tokens"
+            action={
+              sessions + tokens > 0 && (
+                <Button color="red" variant="light" onClick={() => setEnding(true)}>
+                  End access
+                </Button>
+              )
+            }
+          >
+            <Text size="sm" data-testid="access-left">
+              {sessions + tokens > 0 ? `${count(sessions, 'browser session')} and ${count(tokens, 'active token')}.` : 'No browser session and no active token.'}
+            </Text>
+          </Step>
+        )}
+      </QueryState>
+      <QueryState query={clusters}>
+        {() => (
+          <Step
+            title="3. Clusters"
+            action={
+              owned.length > 1 && (
+                <Button variant="default" onClick={() => setGiving(owned)}>
+                  Hand over all
+                </Button>
+              )
+            }
+          >
+            <Text size="sm">{owned.length ? 'Hand them to the team or to another person. Until then nobody else can connect to them.' : 'This person owns no cluster.'}</Text>
+            {owned.map((c) => (
+              <Group key={c.name} justify="space-between" gap="xs" data-testid="owned-cluster">
+                <div className="fc-break">
+                  <Anchor component={Link} to={`/clusters/${encodeURIComponent(c.name)}`} fw={700} size="sm" className="fc-touch-link">
+                    {c.name}
+                  </Anchor>
+                  <Text size="xs" c="dimmed">
+                    {c.team ? `Team ${c.team}` : 'No team'}
+                  </Text>
+                </div>
+                {c.actions.owner.length > 0 && (
+                  <Button variant="default" onClick={() => setGiving([c])} aria-label={`Change owner of ${c.name}`}>
+                    Change owner
+                  </Button>
+                )}
+              </Group>
+            ))}
+          </Step>
+        )}
+      </QueryState>
+      {ending && <EndAccessDialog name={name} onClose={() => setEnding(false)} />}
+      {giving && <OwnerDialog clusters={giving} onClose={() => setGiving(null)} />}
+    </Stack>
+  );
+}
+
+export default function PersonPage() {
+  const { name = '' } = useParams();
+  const allowed = managesPeople(useMe().me);
+  return (
+    <>
+      <PageHeader back={{ label: 'People', to: '/people' }} title={name} />
+      {allowed ? <Steps key={name} name={name} /> : <EmptyState title="Not available" description="Only an administrator can open this page." />}
+    </>
+  );
+}

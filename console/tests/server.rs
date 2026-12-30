@@ -15,7 +15,10 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
     let doc: Value = serde_json::from_str(&fastcluster_console::openapi::json()).unwrap();
     let mut seen = 0;
     for (path, item) in doc["paths"].as_object().unwrap() {
-        let path = path.replace("{name}", "x").replace("{id}", "x");
+        let path = path
+            .replace("{name}", "x")
+            .replace("{id}", "x")
+            .replace("{team}", "x");
         for method in item.as_object().unwrap().keys() {
             let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
             for headers in [vec![], vec![("authorization", "Bearer wrong-value")]] {
@@ -31,7 +34,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 18);
+    assert_eq!(seen, 25);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -128,7 +131,7 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
         .post(
             "/api/v1/clusters",
             &admin,
-            json!({"name": name, "profile": "small", "owner": owner}),
+            json!({"name": name, "profile": "small", "owner": {"kind": "User", "name": owner}}),
         )
         .await;
     assert_eq!(r.status, 201, "{}", r.text);
@@ -184,7 +187,7 @@ async fn the_owner_is_set_by_the_server() {
     let app = env.app().await;
     let dave = unique("dave");
     let token = app.idp.jwt(&dave, &["dev"]);
-    let other = json!({"name": unique("x"), "profile": "small", "owner": "someone-else"});
+    let other = json!({"name": unique("x"), "profile": "small", "owner": {"kind": "User", "name": "someone-else"}});
     let r = app.post("/api/v1/clusters", &token, other.clone()).await;
     assert_eq!(
         (r.status, code(&r)),
@@ -237,7 +240,7 @@ async fn the_owner_is_set_by_the_server() {
         .post(
             "/api/v1/clusters",
             &token,
-            json!({"name": unique("y"), "profile": "small", "owner": dave}),
+            json!({"name": unique("y"), "profile": "small", "owner": {"kind": "User", "name": dave}}),
         )
         .await;
     assert_eq!(r.status, 201, "{}", r.text);
@@ -563,7 +566,7 @@ async fn mcp_refuses_foreign_origins_hosts_and_cookies() {
         .request(Method::POST, "/mcp", &base, Some(call.clone()))
         .await;
     assert_eq!(ok.status, 200, "{}", ok.text);
-    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 10);
     let mut foreign = base.to_vec();
     foreign.push(("origin", "https://evil.example.com"));
     let r = app

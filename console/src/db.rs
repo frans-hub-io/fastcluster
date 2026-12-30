@@ -15,8 +15,55 @@ const SCHEMA: &[&str] = &[
     "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
     "create index if not exists console_token_grants_owner on console_token_grants (owner)",
     "create table if not exists console_cluster_activity (uid text primary key, pods_seen timestamptz not null)",
+    "create table if not exists console_robots (id uuid primary key, team text not null, name text not null, description text, created_by text not null, created_at timestamptz not null default now(), unique (team, name))",
+    "alter table console_token_grants add column if not exists robot_id uuid references console_robots (id) on delete cascade",
+    "create index if not exists console_token_grants_robot on console_token_grants (robot_id)",
 ];
 
+macro_rules! grants {
+    ($rest:literal) => {
+        concat!("select g.token_id, g.name, g.owner, g.groups, g.permissions, r.team as robot_team, r.name as robot_name, g.robot_id from console_token_grants g left join console_robots r on r.id = g.robot_id where ", $rest)
+    };
+}
+
+/// A robot is unique by its name in its team.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RobotName {
+    pub team: String,
+    pub name: String,
+}
+
+/// The colon and the slash keep it apart from the names that can own a cluster as a person.
+impl std::fmt::Display for RobotName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "robot:{}/{}", self.team, self.name)
+    }
+}
+
+/// The id keeps the tokens of a deleted robot apart from a new one with the same name.
+#[derive(Clone, Debug)]
+pub struct Robot {
+    pub id: Uuid,
+    pub name: RobotName,
+    pub description: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+fn robot(r: &sqlx::postgres::PgRow) -> sqlx::Result<Robot> {
+    Ok(Robot {
+        id: r.try_get("id")?,
+        name: RobotName {
+            team: r.try_get("team")?,
+            name: r.try_get("name")?,
+        },
+        description: r.try_get("description")?,
+        created_by: r.try_get("created_by")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+/// The owner is a person, or the display name of the robot when there is one.
 #[derive(Clone, Debug)]
 pub struct Grant {
     pub token_id: Uuid,
@@ -24,15 +71,21 @@ pub struct Grant {
     pub owner: String,
     pub groups: Vec<String>,
     pub permissions: Vec<String>,
+    pub robot_id: Option<Uuid>,
+    pub robot: Option<RobotName>,
 }
 
 fn grant(r: &sqlx::postgres::PgRow) -> sqlx::Result<Grant> {
+    let team: Option<String> = r.try_get("robot_team")?;
+    let name: Option<String> = r.try_get("robot_name")?;
     Ok(Grant {
         token_id: r.try_get("token_id")?,
         name: r.try_get("name")?,
         owner: r.try_get("owner")?,
         groups: r.try_get("groups")?,
         permissions: r.try_get("permissions")?,
+        robot_id: r.try_get("robot_id")?,
+        robot: team.zip(name).map(|(team, name)| RobotName { team, name }),
     })
 }
 
@@ -92,19 +145,20 @@ impl Db {
     }
 
     pub async fn insert_grant(&self, g: &Grant) -> sqlx::Result<()> {
-        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions) values ($1, $2, $3, $4, $5)")
+        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id) values ($1, $2, $3, $4, $5, $6)")
             .bind(g.token_id)
             .bind(&g.name)
             .bind(&g.owner)
             .bind(&g.groups)
             .bind(&g.permissions)
+            .bind(g.robot_id)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     pub async fn grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
-        sqlx::query("select token_id, name, owner, groups, permissions from console_token_grants where token_id = $1")
+        sqlx::query(grants!("g.token_id = $1"))
             .bind(token_id)
             .fetch_optional(&self.pool)
             .await?
@@ -113,8 +167,9 @@ impl Db {
             .transpose()
     }
 
+    /// The tokens of one person or of everybody, without those of robots.
     pub async fn grants(&self, owner: Option<&str>) -> sqlx::Result<Vec<Grant>> {
-        sqlx::query("select token_id, name, owner, groups, permissions from console_token_grants where $1::text is null or owner = $1 order by token_id desc limit 10000")
+        sqlx::query(grants!("g.robot_id is null and ($1::text is null or g.owner = $1) order by g.token_id desc limit 10000"))
             .bind(owner)
             .fetch_all(&self.pool)
             .await?
@@ -123,10 +178,80 @@ impl Db {
             .collect()
     }
 
+    pub async fn robot_grants(&self, robots: &[Uuid]) -> sqlx::Result<Vec<Grant>> {
+        sqlx::query(grants!("g.robot_id = any($1) order by g.token_id desc"))
+            .bind(robots)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(grant)
+            .collect()
+    }
+
+    pub async fn robots(&self) -> sqlx::Result<Vec<Robot>> {
+        sqlx::query("select id, team, name, description, created_by, created_at from console_robots order by team, name")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(robot)
+            .collect()
+    }
+
+    pub async fn robot(&self, name: &RobotName) -> sqlx::Result<Option<Robot>> {
+        sqlx::query("select id, team, name, description, created_by, created_at from console_robots where team = $1 and name = $2")
+            .bind(&name.team)
+            .bind(&name.name)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(robot)
+            .transpose()
+    }
+
+    /// False when the team has a robot of that name.
+    pub async fn insert_robot(&self, r: &Robot) -> sqlx::Result<bool> {
+        let done = sqlx::query("insert into console_robots (id, team, name, description, created_by, created_at) values ($1, $2, $3, $4, $5, $6) on conflict (team, name) do nothing")
+            .bind(r.id)
+            .bind(&r.name.team)
+            .bind(&r.name.name)
+            .bind(&r.description)
+            .bind(&r.created_by)
+            .bind(r.created_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Its grants go with it, and no token works without a grant.
+    pub async fn delete_robot(&self, id: Uuid) -> sqlx::Result<bool> {
+        let done = sqlx::query("delete from console_robots where id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// The live browser sessions of each person.
+    pub async fn sessions(&self) -> sqlx::Result<Vec<(String, i64)>> {
+        sqlx::query_as(
+            "select name, count(*) from platform_sessions where expires_at > now() group by name",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn end_sessions(&self, person: &str) -> sqlx::Result<u64> {
+        Ok(sqlx::query("delete from platform_sessions where name = $1")
+            .bind(person)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// Runs at every request of a signed-in person, because any replica may have stored a token since the last one.
     pub async fn narrow_owner_groups(&self, owner: &str, groups: &[String]) -> sqlx::Result<()> {
         sqlx::query(
-            "update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where owner = $1 and not groups <@ $2::text[]",
+            "update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where owner = $1 and robot_id is null and not groups <@ $2::text[]",
         )
         .bind(owner)
         .bind(groups)

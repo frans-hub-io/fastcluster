@@ -7,8 +7,8 @@ stops no virtual cluster.
 
 `fastcluster-console` is one binary in `console/`: a Rust service (axum) with an embedded React interface, as in the other
 FransHub products. It uses the shared `franshub-platform` crates for sign-in, tokens, roles, audit and telemetry, and
-`@franshub/ui-shell` for the interface. PostgreSQL stores sessions, token hashes, audit events and
-when each cluster last had a Pod. Virtual clusters are
+`@franshub/ui-shell` for the interface. PostgreSQL stores sessions, robots, token hashes, audit events
+and when each cluster last had a Pod. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
 It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`). When the
@@ -37,25 +37,58 @@ virtual cluster it gives no rights: the kubeconfig belongs to the group `fastclu
 
 | Permission | viewer | developer | team-lead | admin |
 |---|---|---|---|---|
-| `clusters:read` | own | own | own, team | all |
-| `clusters:create` | | own | | all |
-| `clusters:update`, `clusters:delete` | | own | own, team | all |
-| `clusters:connect` | | own | | own |
+| `clusters:read` | own, shared | own, shared | own, team | all |
+| `clusters:create` | | own, shared | | all |
+| `clusters:update`, `clusters:delete` | | own, shared | own, team | all |
+| `clusters:connect` | | own, shared | | own |
 | `tokens:read`, `tokens:write` | own | own | | all |
 | `usage:read` (names behind the totals) | | | team | all |
-| `teams:lead` (`clusters:*` reach other members) | | | team | |
+| `teams:lead` (`clusters:*` reach other members; change of owner; robots) | | | team | |
 | `audit:read` | | | | all |
 
 - "Own" means that `spec.owner` has the kind `User` and the signed-in name. A team or a robot of the same name is somebody
-  else. The server sets `spec.owner`, for now always with the kind `User`; a request cannot choose it, except
-  one from an administrator, which is audited with both names.
-- An administrator can delete any cluster but cannot fetch somebody else's kubeconfig.
+  else. "Shared" means a cluster that a team or a robot owns, for somebody who has the permission in that team. "Team" means
+  every cluster of the team.
+- The server sets `spec.owner` to the caller. A request can name the team instead, where the caller may create clusters. Any
+  other owner needs a signed-in administrator and is audited with both names.
+- A lead and an administrator manage personal clusters but cannot fetch their kubeconfig. They can fetch the one of a shared
+  cluster only with `clusters:connect` in that team.
 - A cluster of somebody else answers `404`, the same as one that does not exist.
 - The built-in role `auditor` has `clusters:read` and `usage:read`. Bound globally, it shows the usage of everybody and opens
   no cluster of somebody else, so the interface shows those names without a link. It does not read the audit log.
 - `teams:lead` needs a team. The console does not start when a role with it, but without `clusters:admin`, is bound globally.
-- Deleting or keeping a cluster of somebody else is recorded before it happens and fails when that is not possible, like the
-  download of a kubeconfig. The owner's own changes go on.
+- Deleting or keeping a cluster of somebody else, a shared one included, is recorded before it happens and fails when that is
+  not possible, like a change of owner and the download of a kubeconfig. The owner's own changes go on.
+
+### Change of owner
+
+| From | Who | To |
+|---|---|---|
+| A person | That person, with `clusters:create` in the team of the cluster | The team of the cluster |
+| Anybody | A lead of the team | The team, or a robot of the team |
+| Anybody | A signed-in administrator | The team, a robot of the team, or any person |
+
+The team of a cluster never changes, so a cluster without a team can go only to another person. A person who receives a
+cluster needs room in their own limit; the check runs under the lock of a creation. A kubeconfig that was downloaded before
+works until it expires. `actions.owner` of a cluster lists the kinds of owner that the caller may choose.
+
+### Robots
+
+A robot is a principal of one team for a pipeline or an agent. A lead of the team or an administrator creates it while signed
+in, and creates its tokens. A robot never signs in. Its name is a DNS label, unique in the team.
+
+- Its token works only on clusters that the robot owns, over REST and MCP, and answers `404` for every other cluster of the
+  team. It can carry `clusters:read`, `create`, `update`, `delete` and `connect` and nothing else.
+- What it creates belongs to it, is in its team and counts against the team. The members of the team can use it as well.
+- Deleting the robot ends its tokens at the next request on every replica. Its clusters stay. A new robot of the same name
+  owns them; the old tokens stay dead.
+- When no binding names the team any more, the tokens of its robots do not work.
+
+### When a person leaves
+
+The page **People** of an administrator shows who has a session, an active token or a cluster. After the person is disabled at
+the identity provider, the page of that person ends their sessions, revokes their tokens and hands their clusters to the
+teams or to another person.
 
 ### Self-service stays inside a budget
 
@@ -92,13 +125,14 @@ says when it expires. It is never shown in a log, an audit event or an error.
 ## 5. Tokens
 
 Created on the **Tokens** page for MCP and the REST API. The value has the prefix `fc_`, is shown once and stored as a SHA-256
-hash. Every token has an expiry date, a name and a subset of its owner's permissions. `clusters:connect` is not selected by
-default. Revoking works at once on the replica that serves the request and on others within the cache time. The page also shows
+hash. The tokens of robots are on the page **Robots**. Every token has an expiry date, a name and a subset of its owner's
+permissions. `clusters:connect` is not selected by default. Revoking works at once on the replica that serves the request and on others within the cache time. The page also shows
 a ready MCP client configuration.
 
-- **Only the owner's own reach.** A token never carries `clusters:admin`, `tokens:admin`, `audit:read`, `usage:read` or
-  `teams:lead`. It is checked when a token is created and again whenever one is used. The usage of the owner stays readable with
-  every token. The automation of administrators uses static tokens from the configuration.
+- **No reach to other people.** A token of a person works on their own clusters and on those that their teams own. A
+  token never carries `clusters:admin`, `tokens:admin`, `audit:read`, `usage:read` or `teams:lead`. It is checked when a
+  token is created and again whenever one is used. The usage of the owner stays readable with every token. The
+  automation of administrators uses static tokens from the configuration.
 - **Groups.** A token keeps the groups its owner had when creating it and gains none. Every request that the owner makes while
   signed in removes the groups they no longer have, on every replica.
 - **Revoking for somebody else.** `tokens:admin` revokes one token or all active tokens of a person.
@@ -118,6 +152,7 @@ valid credential from the same address keeps working.
 | `list_teams` | no | a sign-in or token; shows the teams of the caller |
 | `create_cluster` (name, profile, team) | yes | `clusters:create` |
 | `keep_cluster` (name) | yes | `clusters:update` |
+| `hand_over_cluster` (name, and the name again as confirmation), to the team of the cluster | yes | `clusters:update`, `clusters:create` in the team |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (temporary kind) | no | `clusters:connect` |
 
@@ -126,7 +161,8 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in and refusal, cluster create, update and delete, kubeconfig download, token create and revoke, each
+- **Console events**: sign-in and refusal, cluster create, update, change of owner and delete, kubeconfig download, token
+  create and revoke, robot create and delete, end of access, each
   with time, principal, how it authenticated (browser, token, MCP), client address and target. They go to standard output as JSON,
   to OTLP when configured, and to PostgreSQL, where the **Audit** page searches them. `audit.retentionDays` limits their age.
 - **Virtual API events**: the API server of each virtual cluster writes Kubernetes audit events at level `Metadata` to standard output,
@@ -134,9 +170,10 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (state, budget use, conditions, events, kubeconfig, delete), New cluster, Tokens, Usage, Overview,
-Audit, About. Long lists have pages of 25. On phones a cluster takes two lines of the list.
-Dark by default with a remembered light theme, usable from 360 px width, checked with Playwright and axe.
+Pages: Clusters, Cluster (who can connect, state, budget use, conditions, events, kubeconfig, change of owner, delete),
+New cluster, Tokens, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
+takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
+Playwright and axe.
 
 ## 9. REST API
 
@@ -147,11 +184,15 @@ Dark by default with a remembered light theme, usable from 360 px width, checked
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
 | `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use |
+| `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `POST /api/v1/clusters/{name}/kubeconfig` | `{"kind": "signin"}` or `{"kind": "temporary"}`. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
 | `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person |
+| `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
+| `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
+| `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |
 
@@ -201,8 +242,9 @@ interface and stored in PostgreSQL), requests for more and their approval, histo
 - A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. It exists as soon as a binding names
   it; `scopes: ["*"]` means every such team. A global binding gives no rights in teams, except to an administrator.
 - Role `team-lead`: `clusters:read`, `clusters:update`, `clusters:delete`, `usage:read` and `teams:lead` in the team.
-  `teams:lead` is what widens the cluster permissions to other members; a `developer` of a team has only their own clusters.
-  The kubeconfig of others is never included.
+  `teams:lead` is what widens the cluster permissions to the personal clusters of other members; a `developer` of a team has
+  their own clusters and the shared ones.
+  The kubeconfig of personal clusters is never included.
 - A cluster owned by a person counts against that person and, when `spec.team` is set, against the team. One owned by a team
   or a robot counts against the team only. All checks run under the lock of section 3.
 - A member without `usage:read` sees the totals of the team, because they explain a refusal, but not the names behind them.

@@ -1,5 +1,5 @@
 import { ErrorState, useCan } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Radio, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Card, Group, Radio, SegmentedControl, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { errorMessage } from '../api/client';
@@ -78,7 +78,9 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
   const [chosenTeam, setChosenTeam] = useState<string | null>(null);
   const team = teams.find((t) => t.name === chosenTeam);
   const undecided = teams.length > 0 && !team && chosenTeam !== NO_TEAM;
-  const why = (p: Profile) => [...blockers(p, list.remaining), ...(team ? blockers(p, team.quota.remaining, team.name) : [])];
+  const [shared, setShared] = useState(false);
+  const forTeam = !!team && shared;
+  const why = (p: Profile) => [...(forTeam ? [] : blockers(p, list.remaining)), ...(team ? blockers(p, team.quota.remaining, team.name) : [])];
   const firstFit = list.items.find((p) => why(p).length === 0);
   const [chosen, setChosen] = useState<string | null>(null);
   const profile = list.items.find((p) => p.name === chosen) ?? firstFit;
@@ -93,7 +95,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
     e.preventDefault();
     if (!ready || create.isPending) return;
     create.mutate(
-      { name, profile: profile.name, ...(team ? { team: team.name } : {}), ...(versionValue ? { kubernetesVersion: versionValue } : {}) },
+      { name, profile: profile.name, ...(team ? { team: team.name } : {}), ...(forTeam ? { owner: { kind: 'Team' as const } } : {}), ...(versionValue ? { kubernetesVersion: versionValue } : {}) },
       { onSuccess: (c) => void navigate(`/clusters/${encodeURIComponent(c.name)}`) },
     );
   };
@@ -103,7 +105,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
       {teams.length > 0 && (
         <Select
           label="Team"
-          description={personal ? 'A cluster of a team counts against your limit and the limit of the team. It cannot change later.' : 'You create clusters in a team only. It cannot change later.'}
+          description={personal ? 'The cluster counts against the limit of its team. The team cannot change later, and a cluster without one cannot be shared.' : 'You create clusters in a team only. It cannot change later.'}
           placeholder="Choose"
           data={[...(personal ? [{ value: NO_TEAM, label: 'No team' }] : []), ...teams.map((t) => t.name)]}
           value={undecided ? null : (team?.name ?? NO_TEAM)}
@@ -112,15 +114,37 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
           allowDeselect={false}
         />
       )}
-      <SimpleGrid cols={{ base: 1, sm: team ? 2 : 1 }} spacing="md">
-        <Remaining title="Your remaining budget" quota={{ limit: list.limits, granted: list.used, remaining: list.remaining }} profile={profile} />
+      {team && (
+        <Stack gap={4}>
+          <Text size="sm" fw={500} id="owner-label">
+            Who uses it
+          </Text>
+          <SegmentedControl
+            aria-labelledby="owner-label"
+            value={shared ? 'team' : 'me'}
+            onChange={(v) => (setShared(v === 'team'), create.reset())}
+            data={[
+              { value: 'me', label: 'Only me' },
+              { value: 'team', label: 'The team' },
+            ]}
+            w={{ base: '100%', sm: 320 }}
+          />
+          <Text size="xs" c="dimmed" className="fc-break">
+            {shared
+              ? `The team ${team.name} owns it. Everybody who may connect there has full access and can delete it. It does not count against you.`
+              : `You own it and only you can connect. You can hand it over to the team ${team.name} later.`}
+          </Text>
+        </Stack>
+      )}
+      <SimpleGrid cols={{ base: 1, sm: team && !forTeam ? 2 : 1 }} spacing="md">
+        {!forTeam && <Remaining title="Your remaining budget" quota={{ limit: list.limits, granted: list.used, remaining: list.remaining }} profile={profile} />}
         {team && <Remaining title={`Remaining budget of ${team.name}`} quota={team.quota} profile={profile} />}
       </SimpleGrid>
       <Text size="xs" c="dimmed">
         A cluster that is being deleted counts until it is gone.
       </Text>
       {!firstFit && (
-        <Alert color="yellow" title={team ? 'No profile fits both budgets' : 'No profile fits your remaining budget'}>
+        <Alert color="yellow" title={forTeam ? 'No profile fits the budget of the team' : team ? 'No profile fits both budgets' : 'No profile fits your remaining budget'}>
           {team ? 'Delete a cluster, choose another team, or ask an administrator.' : 'Delete a cluster to free budget, or ask an administrator.'}
         </Alert>
       )}

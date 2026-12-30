@@ -606,7 +606,9 @@ Differences of sections 18 to 25 from the direction they implement:
 
 A robot is a named principal of a team that is not a person. A team lead or an administrator creates it in the console,
 and it holds tokens as a person does. It lives as long as the team, not as long as the account of whoever made it, so
-a pipeline does not stop when a person leaves.
+a pipeline does not stop when a person leaves. It never signs in and has no session. Its name is unique in the team.
+Deleting it ends its tokens at the next request; its clusters stay with the team, and a new robot of the same name owns
+them again, but the old tokens stay dead.
 
 **Validation**, as CEL rules of the CRD:
 
@@ -626,7 +628,7 @@ no text from `spec.owner` ever becomes a user name. The certificate in the Secre
 `fastcluster:kubeconfig` and that group, so a change of owner does not replace it. The operator uses the owner only for
 display and for the annotation on a retained namespace.
 
-**Who sets what.** The console never takes these values from a request body:
+**Who sets what.** The console never takes these values from a request body without a check:
 
 | Field | Source |
 |---|---|
@@ -642,12 +644,20 @@ display and for the annotation on a retained namespace.
 |---|---|---|---|
 | Read, keep, delete | The owner; a lead of the team; an administrator | Members; an administrator | The robot; members; an administrator |
 | Connect (`clusters:connect`) | The owner only | Members | The robot; members |
-| Change the owner | The owner, to a team they belong to; a lead, inside the team; an administrator | A lead, inside the team; an administrator | A lead, inside the team; an administrator |
+| Change the owner | The owner, to the team of the cluster when they may create clusters there; a lead, to the team or one of its robots; an administrator | A lead, to a robot of the team; an administrator | A lead, to the team or another of its robots; an administrator |
 
 - A token of a robot acts only on clusters that the robot owns, whatever permissions the token has in the team. A
   pipeline or an agent with such a token cannot delete the shared cluster of its team.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
   a cluster of somebody else through the console.
+- Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while
+  they use it, so it cannot tell a lead who belongs to the team; and a lead who could choose a person could choose
+  themselves and connect. A lead who needs access to a personal cluster hands it over to the team, where everybody sees it.
+- `team` does not change with the owner, and the console may not set it later. A cluster without a team can therefore
+  go only to another person.
+- A change of owner is checked against the limits that the receiver did not have before, under the lock of a creation.
+  It is recorded with both owners before it happens, whoever asks for it, and fails when that is not possible. So is every
+  change to a cluster of somebody else, which for a person includes the clusters of teams and robots.
 - A cluster of another owner answers `404`, the same as one that does not exist. A name that was used by another
   owner or team in the last seven days answers as taken [C5], because the name is part of the host names of
   applications (section 20).
@@ -658,6 +668,7 @@ display and for the annotation on a retained namespace.
 | Change the owner from inside the virtual cluster | The object lives on the host; nothing in the virtual cluster can write it |
 | Use a robot token against other clusters of the team | The rule above, checked on the server for REST and MCP alike |
 | Put `system:masters` or another reserved name into `owner.name` | The patterns allow no colon, and the name is never used as a user or a group |
+| Give a cluster to somebody who does not want it, or to a robot that does not exist | Only an administrator chooses a person; the robot must exist in the team of the cluster |
 | Move a cluster into another team to use its quota | `team` cannot change once set |
 | A lead reads what runs in a personal cluster | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 

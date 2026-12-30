@@ -5,12 +5,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::access::{
-    CLUSTERS_CONNECT, Caller, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE, token_may_carry,
+    CLUSTERS_CONNECT, Caller, ROBOT_PERMISSIONS, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE,
+    token_may_carry,
 };
 use crate::app::AppState;
-use crate::db::Grant;
+use crate::db::{Grant, Robot};
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::model::{self, Sensitive};
+use crate::robots;
 use crate::service::{detached, refused};
 
 pub const PREFIX: &str = "fc_";
@@ -22,12 +24,19 @@ pub fn default_days(s: &AppState) -> u32 {
 }
 
 pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
+    offered(s, |p| token_may_carry(p) && caller.anywhere(p))
+}
+
+pub fn robot_choices(s: &AppState) -> Vec<model::PermissionChoice> {
+    offered(s, |p| ROBOT_PERMISSIONS.contains(&p))
+}
+
+fn offered(s: &AppState, carried: impl Fn(&str) -> bool) -> Vec<model::PermissionChoice> {
     s.platform
         .policy()
         .catalog()
         .permissions()
-        .filter(|p| token_may_carry(p.permission.as_str()))
-        .filter(|p| caller.anywhere(p.permission.as_str()))
+        .filter(|p| carried(p.permission.as_str()))
         .map(|p| model::PermissionChoice {
             name: p.permission.as_str().to_string(),
             description: p.description.clone(),
@@ -43,12 +52,12 @@ fn service(s: &AppState) -> Result<&TokenService, ApiError> {
         .ok_or_else(ApiError::internal)
 }
 
-fn store_error(e: impl std::fmt::Display) -> ApiError {
+pub fn store_error(e: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %e, "the token store failed");
     unavailable("the token store")
 }
 
-fn info(grant: &Grant, t: &ApiToken) -> model::Token {
+pub fn info(grant: &Grant, t: &ApiToken) -> model::Token {
     let status = t.status(Utc::now());
     model::Token {
         id: t.id,
@@ -73,8 +82,17 @@ fn info(grant: &Grant, t: &ApiToken) -> model::Token {
     }
 }
 
-async fn owned(s: &AppState, owner: Option<&str>) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
+pub async fn owned(s: &AppState, owner: Option<&str>) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
     let grants = s.db.grants(owner).await.map_err(store_error)?;
+    with_tokens(s, grants).await
+}
+
+pub async fn of_robots(s: &AppState, ids: &[Uuid]) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
+    let grants = s.db.robot_grants(ids).await.map_err(store_error)?;
+    with_tokens(s, grants).await
+}
+
+async fn with_tokens(s: &AppState, grants: Vec<Grant>) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
     let mut tokens: std::collections::HashMap<Uuid, ApiToken> = service(s)?
         .store()
         .list()
@@ -134,6 +152,37 @@ async fn create_inner(
         )
     })?;
     let req = request?;
+    let holder = Holder::Person(&owner);
+    issue(s, caller, holder, req).await
+}
+
+/// Whom a new token acts for.
+pub enum Holder<'a> {
+    Person(&'a str),
+    Robot(&'a Robot),
+}
+
+pub fn description(text: Option<String>) -> Result<Option<String>, ApiError> {
+    let text = text.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    if text
+        .as_ref()
+        .is_some_and(|d| d.len() > 512 || d.chars().any(char::is_control))
+    {
+        return Err(error(
+            ErrorCode::BadRequest,
+            "description is at most 512 bytes without control characters",
+        ));
+    }
+    Ok(text)
+}
+
+/// The caller has been checked: a signed-in person for themselves, or somebody who manages the robot.
+pub async fn issue(
+    s: &AppState,
+    caller: &Caller,
+    holder: Holder<'_>,
+    req: model::CreateToken,
+) -> Result<model::CreatedToken, ApiError> {
     let bad = |m: &str| error(ErrorCode::BadRequest, m);
     let name = req.name.trim().to_string();
     if name.is_empty()
@@ -146,18 +195,7 @@ async fn create_inner(
             "name must be 1 to 64 letters, digits, spaces or - _ . @",
         ));
     }
-    let description = req
-        .description
-        .map(|d| d.trim().to_string())
-        .filter(|d| !d.is_empty());
-    if description
-        .as_ref()
-        .is_some_and(|d| d.len() > 512 || d.chars().any(char::is_control))
-    {
-        return Err(bad(
-            "description is at most 512 bytes without control characters",
-        ));
-    }
+    let description = description(req.description)?;
     let mut permissions = req.permissions;
     permissions.sort();
     permissions.dedup();
@@ -172,16 +210,31 @@ async fn create_inner(
             "permissions must be a non-empty list of known permissions",
         ));
     }
-    if let Some(p) = permissions.iter().find(|p| !token_may_carry(p)) {
-        return Err(error(
-            ErrorCode::Forbidden,
-            format!(
-                "a token cannot carry {p}; for automation an administrator configures a static token"
-            ),
-        ));
-    }
-    if let Some(missing) = permissions.iter().find(|p| !caller.anywhere(p)) {
-        return Err(crate::error::forbidden_permission(missing));
+    match holder {
+        Holder::Person(_) => {
+            if let Some(p) = permissions.iter().find(|p| !token_may_carry(p)) {
+                return Err(error(
+                    ErrorCode::Forbidden,
+                    format!(
+                        "a token cannot carry {p}; for automation an administrator configures a static token"
+                    ),
+                ));
+            }
+            if let Some(missing) = permissions.iter().find(|p| !caller.anywhere(p)) {
+                return Err(crate::error::forbidden_permission(missing));
+            }
+        }
+        Holder::Robot(_) => {
+            if let Some(p) = permissions
+                .iter()
+                .find(|p| !ROBOT_PERMISSIONS.contains(&p.as_str()))
+            {
+                return Err(error(
+                    ErrorCode::Forbidden,
+                    format!("a token of a robot cannot carry {p}"),
+                ));
+            }
+        }
     }
     let max = s.cfg.tokens.max_days;
     let days = req.expires_in_days.unwrap_or_else(|| default_days(s));
@@ -189,8 +242,11 @@ async fn create_inner(
         return Err(bad(&format!("expiresInDays must be 1 to {max}")));
     }
     let now = stored_precision(Utc::now());
-    let active = owned(s, Some(&owner))
-        .await?
+    let held = match holder {
+        Holder::Person(owner) => owned(s, Some(owner)).await?,
+        Holder::Robot(robot) => of_robots(s, &[robot.id]).await?,
+    };
+    let active = held
         .iter()
         .filter(|(_, t)| t.status(now) == TokenStatus::Active)
         .count();
@@ -203,14 +259,35 @@ async fn create_inner(
     let svc = service(s)?;
     let value = svc.format().generate();
     let id = Uuid::now_v7();
-    let grant = Grant {
-        token_id: id,
-        name,
-        owner: owner.clone(),
-        groups: caller.principal.groups.clone(),
-        permissions,
+    let grant = match holder {
+        Holder::Person(owner) => Grant {
+            token_id: id,
+            name,
+            owner: owner.to_string(),
+            groups: caller.principal.groups.clone(),
+            permissions,
+            robot_id: None,
+            robot: None,
+        },
+        Holder::Robot(robot) => Grant {
+            token_id: id,
+            name,
+            owner: robot.name.to_string(),
+            groups: Vec::new(),
+            permissions,
+            robot_id: Some(robot.id),
+            robot: Some(robot.name.clone()),
+        },
     };
-    s.db.insert_grant(&grant).await.map_err(store_error)?;
+    s.db.insert_grant(&grant).await.map_err(|e| {
+        let gone = e
+            .as_database_error()
+            .is_some_and(|d| d.is_foreign_key_violation());
+        match gone {
+            true => not_found("robot"),
+            false => store_error(e),
+        }
+    })?;
     let token = ApiToken {
         id,
         name: id.to_string(),
@@ -219,7 +296,7 @@ async fn create_inner(
         scopes: Vec::new(),
         global: true,
         description,
-        created_by: owner,
+        created_by: caller.principal.name.clone(),
         created_at: now,
         expires_at: now + Duration::days(i64::from(days)),
         last_used_at: None,
@@ -241,6 +318,7 @@ async fn create_inner(
             json!({
                 "id": id,
                 "name": grant.name,
+                "owner": grant.owner,
                 "permissions": grant.permissions,
                 "expiresAt": token.expires_at,
             }),
@@ -261,14 +339,21 @@ pub async fn revoke(s: AppState, caller: Caller, id: String) -> Result<(), ApiEr
 }
 
 async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), ApiError> {
-    caller.require_anywhere(TOKENS_WRITE)?;
+    // A lead without tokens of their own still revokes those of the robots.
+    if !robots::manages_any(caller) {
+        caller.require_anywhere(TOKENS_WRITE)?;
+    }
     let id = Uuid::parse_str(id).map_err(|_| not_found("token"))?;
-    let grant =
-        s.db.grant(id)
-            .await
-            .map_err(store_error)?
-            .filter(|g| caller.owns(&g.owner) || caller.has(TOKENS_ADMIN))
-            .ok_or_else(|| not_found("token"))?;
+    let grant = s.db.grant(id).await.map_err(store_error)?;
+    let grant = grant
+        .filter(|g| {
+            let mine = match &g.robot {
+                Some(robot) => robots::manages(caller, &robot.team),
+                None => caller.owns(&g.owner) && caller.anywhere(TOKENS_WRITE),
+            };
+            mine || caller.has(TOKENS_ADMIN)
+        })
+        .ok_or_else(|| not_found("token"))?;
     let svc = service(s)?;
     let token = svc
         .store()
@@ -320,25 +405,36 @@ async fn revoke_all_inner(
     if !caller.owns(&owner) {
         caller.require(TOKENS_ADMIN)?;
     }
-    let svc = service(s)?;
-    let now = stored_precision(Utc::now());
-    let mut ids = Vec::new();
-    let mut result = Ok(());
-    for (grant, token) in owned(s, Some(&owner)).await? {
-        if token.status(now) != TokenStatus::Active {
-            continue;
-        }
-        result = svc.store().revoke(grant.token_id, now).await.map(|_| ());
-        if result.is_err() {
-            break;
-        }
-        svc.forget(&token.sha256);
-        ids.push(grant.token_id);
-    }
+    let tokens = owned(s, Some(&owner)).await?;
+    let (ids, result) = revoke_active(s, &tokens).await;
     if !ids.is_empty() {
         let detail = json!({"owner": owner, "all": true, "ids": ids});
         let _ = s.audit.record(caller, "token.revoke", None, detail).await;
     }
-    result.map_err(store_error)?;
+    result?;
     Ok(model::RevokedTokens { revoked: ids.len() })
+}
+
+/// Revokes the active ones among these tokens. The ids are of those that were revoked, also when it then fails.
+pub async fn revoke_active(
+    s: &AppState,
+    tokens: &[(Grant, ApiToken)],
+) -> (Vec<Uuid>, Result<(), ApiError>) {
+    let mut ids = Vec::new();
+    let svc = match service(s) {
+        Ok(svc) => svc,
+        Err(e) => return (ids, Err(e)),
+    };
+    let now = stored_precision(Utc::now());
+    for (grant, token) in tokens {
+        if token.status(now) != TokenStatus::Active {
+            continue;
+        }
+        if let Err(e) = svc.store().revoke(grant.token_id, now).await {
+            return (ids, Err(store_error(e)));
+        }
+        svc.forget(&token.sha256);
+        ids.push(grant.token_id);
+    }
+    (ids, Ok(()))
 }

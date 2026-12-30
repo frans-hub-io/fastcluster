@@ -3,15 +3,16 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use franshub_auth::AuthMethod;
 use franshub_http::{ApiError, ApiJson, ApiResult};
 
 use crate::access::{self, Caller, owner_name_supported};
 use crate::app::AppState;
+use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
 use crate::model::*;
-use crate::{service, tokens, usage};
+use crate::{people, robots, service, tokens, usage};
 
 /// The operator does not delete idle clusters yet, so keeping one changes nothing that a person would notice.
 const SHOW_KEEP: bool = false;
@@ -64,7 +65,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "meta",
-    description = "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
+    description = "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing, and for a robot, which robot names instead. ownerSupported is false when the cluster resource rejects the name.",
     responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
 pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
     ApiJson(Me {
@@ -80,8 +81,13 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
             AuthMethod::StaticToken => AuthKind::StaticToken,
             AuthMethod::ManagedToken => AuthKind::ManagedToken,
         },
-        owner_supported: caller.person.as_deref().is_some_and(owner_name_supported),
+        owner_supported: caller.robot.is_some()
+            || caller.person.as_deref().is_some_and(owner_name_supported),
         owner: caller.person.clone(),
+        robot: caller.robot.clone().map(|r| RobotRef {
+            team: r.team,
+            name: r.name,
+        }),
         roles: caller.principal.roles.clone(),
         permissions: MePermissions {
             global: access::global_permissions(s.platform.policy(), &caller.principal)
@@ -102,7 +108,7 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
 }
 
 #[utoipa::path(get, path = "/api/v1/profiles", tag = "clusters",
-    description = "Profiles, the limits per owner, and what the caller uses and has left. Needs clusters:read.",
+    description = "Profiles, the limits per owner, and what the caller uses and has left; for a robot the limits of its team. Needs clusters:read.",
     responses((status = 200, body = ProfileList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn profiles(
     State(s): State<AppState>,
@@ -124,14 +130,14 @@ pub async fn list_clusters(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters", tag = "clusters",
-    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create.",
+    description = "Creates a cluster from a profile. The caller becomes the owner. owner can name the team instead ({\"kind\": \"Team\"}), whose members can then all use the cluster; any other owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the team and, when a person owns it, against that person; the configuration can require a team. A cluster of a robot is always in its team. Needs clusters:create.",
     request_body = CreateCluster,
     responses(
         (status = 201, body = Cluster),
         (status = 400, description = "bad_request, unknown_profile, team_required, owner_name_not_supported", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, description = "forbidden, owner_not_allowed, no_owner", body = ErrorBody),
-        (status = 404, description = "not_found: the team", body = ErrorBody),
+        (status = 404, description = "not_found: the team or the robot", body = ErrorBody),
         (status = 409, description = "name_taken, already_yours (you have a cluster with this name, for example from a request that timed out), limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)", body = ErrorBody),
         (status = 413, body = ErrorBody),
         (status = 415, body = ErrorBody),
@@ -190,6 +196,30 @@ pub async fn delete_cluster(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[utoipa::path(put, path = "/api/v1/clusters/{name}/owner", tag = "clusters",
+    description = "Gives the cluster to another owner. Its team never changes. The owner can hand it over to its team, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person, whose limits it must fit. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update.",
+    params(("name" = String, Path)),
+    request_body = OwnerRef,
+    responses(
+        (status = 200, body = Cluster),
+        (status = 400, description = "bad_request, team_required (the cluster has no team), owner_name_not_supported", body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "forbidden, owner_not_allowed", body = ErrorBody),
+        (status = 404, description = "not_found: the cluster or the robot", body = ErrorBody),
+        (status = 409, description = "limit_exceeded, conflict", body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn change_owner(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    b: Body<OwnerRef>,
+) -> ApiResult<ApiJson<Cluster>> {
+    service::change_owner(s, caller, name, body(b))
+        .await
+        .map(ApiJson)
+}
+
 #[utoipa::path(get, path = "/api/v1/clusters/{name}/events", tag = "clusters",
     description = "Up to 100 events of the cluster, newest first. Messages are untrusted text. Needs clusters:read.",
     params(("name" = String, Path)),
@@ -203,7 +233,7 @@ pub async fn cluster_events(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
-    description = "The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable.",
+    description = "The kubeconfig of your own cluster, or of one that your team or one of its robots owns. Needs clusters:connect. The answer is not cacheable.",
     params(("name" = String, Path)),
     request_body = KubeconfigRequest,
     responses(
@@ -227,7 +257,7 @@ pub async fn kubeconfig(
 }
 
 #[utoipa::path(get, path = "/api/v1/tokens", tag = "tokens",
-    description = "Your tokens; all tokens with tokens:admin. Needs tokens:read.",
+    description = "Your tokens; those of everybody with tokens:admin. Tokens of robots are listed with the robots. Needs tokens:read.",
     responses((status = 200, body = TokenList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
 pub async fn list_tokens(
     State(s): State<AppState>,
@@ -256,7 +286,7 @@ pub async fn create_token(
 }
 
 #[utoipa::path(delete, path = "/api/v1/tokens/{id}", tag = "tokens",
-    description = "Revokes a token: your own, or any with tokens:admin. Needs tokens:write.",
+    description = "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin.",
     params(("id" = String, Path)),
     responses((status = 204, description = "Revoked"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn revoke_token(
@@ -281,8 +311,95 @@ pub async fn revoke_tokens(
     tokens::revoke_all(s, caller, owner).await.map(ApiJson)
 }
 
+#[utoipa::path(get, path = "/api/v1/robots", tag = "robots",
+    description = "The robots of the teams that the caller leads, or of every team for an administrator, with their tokens and clusters. Empty for everybody else.",
+    responses((status = 200, body = RobotList), (status = 401, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn list_robots(
+    State(s): State<AppState>,
+    caller: Caller,
+) -> ApiResult<ApiJson<RobotList>> {
+    robots::list(&s, &caller).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/robots", tag = "robots",
+    description = "Creates a robot: a principal of a team that is not a person. Its name is unique in the team. Only for a signed-in lead of the team or administrator.",
+    request_body = CreateRobot,
+    responses(
+        (status = 201, body = Robot),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "forbidden, sign_in_required", body = ErrorBody),
+        (status = 404, description = "not_found: the team", body = ErrorBody),
+        (status = 409, description = "robot_exists, robot_limit", body = ErrorBody),
+    ))]
+pub async fn create_robot(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<CreateRobot>,
+) -> ApiResult<Response> {
+    let r = robots::create(s, caller, body(b)).await?;
+    Ok((StatusCode::CREATED, ApiJson(r)).into_response())
+}
+
+#[utoipa::path(delete, path = "/api/v1/robots/{team}/{name}", tag = "robots",
+    description = "Deletes a robot. Its tokens end at the next request. Its clusters stay: the members of the team can use them, a lead can give them to another owner, and a new robot of the same name owns them again. For a lead of the team or an administrator.",
+    params(("team" = String, Path), ("name" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn delete_robot(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((team, name)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    robots::delete(s, caller, RobotName { team, name }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/robots/{team}/{name}/tokens", tag = "robots",
+    description = "Creates a token that acts for the robot. It works only in the team of the robot and only on clusters that the robot owns. It can carry clusters:read, clusters:create, clusters:update, clusters:delete and clusters:connect. The value is returned once. Only for a signed-in lead of the team or administrator.",
+    params(("team" = String, Path), ("name" = String, Path)),
+    request_body = CreateToken,
+    responses(
+        (status = 201, body = CreatedToken),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "forbidden, sign_in_required", body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, description = "token_limit", body = ErrorBody),
+    ))]
+pub async fn create_robot_token(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((team, name)): Path<(String, String)>,
+    b: Body<CreateToken>,
+) -> ApiResult<Response> {
+    let t = robots::create_token(s, caller, RobotName { team, name }, body(b)).await?;
+    Ok(no_store(StatusCode::CREATED, t))
+}
+
+#[utoipa::path(get, path = "/api/v1/people", tag = "people",
+    description = "Everybody who has a live browser session, an active token or a cluster. Needs tokens:admin and clusters:admin.",
+    responses((status = 200, body = PersonList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn list_people(
+    State(s): State<AppState>,
+    caller: Caller,
+) -> ApiResult<ApiJson<PersonList>> {
+    people::list(&s, &caller).await.map(ApiJson)
+}
+
+#[utoipa::path(delete, path = "/api/v1/people/{name}/access", tag = "people",
+    description = "Ends the browser sessions of a person and revokes their active tokens. Whether they can sign in again is up to the identity provider. Their clusters stay. Needs tokens:admin.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = EndedAccess), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn end_access(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<ApiJson<EndedAccess>> {
+    people::end_access(s, caller, name).await.map(ApiJson)
+}
+
 #[utoipa::path(get, path = "/api/v1/usage", tag = "usage",
-    description = "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+    description = "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default; for a robot its team), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
     params(UsageQuery),
     responses((status = 200, body = UsageReport), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn usage_report(
@@ -338,6 +455,7 @@ pub fn router() -> Router<AppState> {
             get(get_cluster).delete(delete_cluster),
         )
         .route("/api/v1/clusters/{name}/keep", post(keep_cluster))
+        .route("/api/v1/clusters/{name}/owner", put(change_owner))
         .route("/api/v1/clusters/{name}/events", get(cluster_events))
         .route("/api/v1/clusters/{name}/kubeconfig", post(kubeconfig))
         .route(
@@ -345,6 +463,14 @@ pub fn router() -> Router<AppState> {
             get(list_tokens).post(create_token).delete(revoke_tokens),
         )
         .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/robots", get(list_robots).post(create_robot))
+        .route("/api/v1/robots/{team}/{name}", delete(delete_robot))
+        .route(
+            "/api/v1/robots/{team}/{name}/tokens",
+            post(create_robot_token),
+        )
+        .route("/api/v1/people", get(list_people))
+        .route("/api/v1/people/{name}/access", delete(end_access))
         .route("/api/v1/usage", get(usage_report))
         .route("/api/v1/teams", get(list_teams))
         .route("/api/v1/audit", get(audit_log))

@@ -10,3 +10,12 @@ export function anywhere(me: Me | null | undefined, perm: string): boolean {
 export function useAnywhere(perm: string): boolean {
   return anywhere(useMe().me, perm);
 }
+
+/** A lead manages the robots of their teams, an administrator those of every team. */
+export function managesRobots(me: Me | null | undefined): boolean {
+  return anywhere(me, 'teams:lead') || (me?.permissions.global.includes('clusters:admin') ?? false);
+}
+
+export function managesPeople(me: Me | null | undefined): boolean {
+  return ['tokens:admin', 'clusters:admin'].every((p) => me?.permissions.global.includes(p));
+}

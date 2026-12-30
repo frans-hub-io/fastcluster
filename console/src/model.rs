@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
-use crate::crd::OwnerKind;
+use crate::crd::{Owner, OwnerKind};
 use chrono::{DateTime, Utc};
+use franshub_http::ApiError;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, error};
 
 #[derive(Serialize, ToSchema)]
 pub struct ErrorBody {
@@ -76,11 +77,45 @@ pub struct Condition {
     pub last_transition_time: Option<String>,
 }
 
+/// owner lists the kinds of owner that the caller may give the cluster to.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Actions {
     pub keep: bool,
     pub delete: bool,
     pub kubeconfig: bool,
+    pub owner: Vec<OwnerKind>,
+}
+
+/// The owner of a cluster. A team is always the team of the cluster, so its name can be left out; a robot is one of the
+/// robots of that team.
+#[derive(Clone, Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerRef {
+    pub kind: OwnerKind,
+    pub name: Option<String>,
+}
+
+impl OwnerRef {
+    pub fn resolve(self, team: Option<&str>) -> Result<Owner, ApiError> {
+        if self.kind != OwnerKind::User && team.is_none() {
+            return Err(error(
+                ErrorCode::TeamRequired,
+                "a cluster without a team cannot belong to a team or a robot",
+            ));
+        }
+        match (self.kind, self.name) {
+            (OwnerKind::Team, Some(name)) if team != Some(name.as_str()) => Err(error(
+                ErrorCode::BadRequest,
+                "a cluster can belong only to its own team, and that never changes",
+            )),
+            (OwnerKind::Team, _) => Ok(Owner::team(team.unwrap_or_default())),
+            (kind, Some(name)) => Ok(Owner { kind, name }),
+            (_, None) => Err(error(
+                ErrorCode::BadRequest,
+                "the name of the owner is missing",
+            )),
+        }
+    }
 }
 
 /// expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.
@@ -130,7 +165,7 @@ pub struct CreateCluster {
     pub name: String,
     pub profile: String,
     pub kubernetes_version: Option<String>,
-    pub owner: Option<String>,
+    pub owner: Option<OwnerRef>,
     pub team: Option<String>,
 }
 
@@ -302,6 +337,7 @@ pub struct Me {
     pub name: String,
     pub auth_method: AuthKind,
     pub owner: Option<String>,
+    pub robot: Option<RobotRef>,
     pub owner_supported: bool,
     pub roles: Vec<String>,
     pub permissions: MePermissions,
@@ -344,6 +380,63 @@ pub struct CreatedToken {
     #[schema(value_type = String)]
     pub token: Sensitive,
     pub info: Token,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct RobotRef {
+    pub team: String,
+    pub name: String,
+}
+
+/// clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
+/// its tokens do not work then.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Robot {
+    pub team: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub known: bool,
+    pub clusters: Vec<String>,
+    pub tokens: Vec<Token>,
+}
+
+/// teams are those in which the caller manages robots; permissions is what a token of a robot can carry.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RobotList {
+    pub items: Vec<Robot>,
+    pub teams: Vec<String>,
+    pub permissions: Vec<PermissionChoice>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRobot {
+    pub team: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// What the console knows about a person: live browser sessions, active tokens and the clusters they own.
+#[derive(Debug, Default, Serialize, ToSchema)]
+pub struct Person {
+    pub name: String,
+    pub sessions: u64,
+    pub tokens: u64,
+    pub clusters: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PersonList {
+    pub items: Vec<Person>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EndedAccess {
+    pub sessions: u64,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

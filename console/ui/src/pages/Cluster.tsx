@@ -1,6 +1,6 @@
 import { EmptyState } from '@franshub/ui-shell';
 import { Alert, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
-import { IconClockCheck, IconDownload, IconKey, IconTrash } from '@tabler/icons-react';
+import { IconClockCheck, IconDownload, IconKey, IconTrash, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage, request, API } from '../api/client';
@@ -8,6 +8,7 @@ import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useInfo } from
 import type { Cluster, Condition, EventList, Kubeconfig, KubeconfigKind } from '../api/types';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
+import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { Loading, QueryState } from '../components/QueryState';
@@ -117,9 +118,9 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
             This deletes <b>{cluster.name}</b> and everything in it. It cannot be undone.
           </Text>
           {!cluster.own && (
-            <Alert color="orange" title="This is not your cluster">
-              It belongs to {ownerText(cluster)}
-              {cluster.team && ` in the team ${cluster.team}`}.
+            <Alert color="orange" title={cluster.ownerKind === 'User' ? 'This is not your cluster' : 'Other people use this cluster'}>
+              It belongs to {cluster.ownerKind === 'Team' ? `the team ${cluster.owner}` : ownerText(cluster)}
+              {cluster.ownerKind !== 'Team' && cluster.team && ` in the team ${cluster.team}`}.
             </Alert>
           )}
           {cluster.volumes === 'Delete' ? (
@@ -236,9 +237,45 @@ function KubeconfigDialog({ cluster, signin, temporary, onClose }: { cluster: Cl
   );
 }
 
+/** Who can connect, and how that changes: the first thing to know before showing a cluster to somebody. */
+function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void }) {
+  const { own, ownerKind, team } = cluster;
+  const toTeam = cluster.actions.owner.includes('Team');
+  const members = `everybody who may connect in the team ${team ?? ''}`;
+  let who: string;
+  if (ownerKind === 'Team') who = `${members.replace('e', 'E')} can connect.`;
+  else if (ownerKind === 'Robot') who = `The robot ${cluster.owner} and ${members} can connect.`;
+  else who = own ? 'Only you can connect.' : `Only ${cluster.owner} can connect.`;
+  let how = '';
+  if (own && toTeam) how = `To show the cluster to your colleagues, hand it over to the team ${team ?? ''}.`;
+  else if (own && ownerKind === 'User' && !team) how = 'The cluster has no team, and that cannot change, so you cannot share it. Choose a team when you create a cluster for others.';
+  else if (ownerKind !== 'User' && !cluster.actions.kubeconfig) how = 'You may not connect.';
+  return (
+    <Card withBorder padding="md" component="section" aria-label="Access" data-testid="access">
+      <Group justify="space-between" gap="sm">
+        <Stack gap={2} className="fc-header-text">
+          <Text size="sm" fw={700} className="fc-break">
+            {who}
+          </Text>
+          {how && (
+            <Text size="sm" c="dimmed" className="fc-break">
+              {how}
+            </Text>
+          )}
+        </Stack>
+        {cluster.actions.owner.length > 0 && (
+          <Button variant="default" leftSection={<IconUsersGroup size={16} />} onClick={onChange}>
+            {cluster.actions.owner.length === 1 && toTeam ? 'Hand over to the team' : 'Change owner'}
+          </Button>
+        )}
+      </Group>
+    </Card>
+  );
+}
+
 function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Cluster; deleteRequested: boolean; onDeleteRequested: () => void }) {
   const info = useInfo();
-  const [dialog, setDialog] = useState<'delete' | 'kubeconfig' | null>(null);
+  const [dialog, setDialog] = useState<'delete' | 'kubeconfig' | 'owner' | null>(null);
   const close = useCallback(() => setDialog(null), []);
   const features = info.data?.features.kubeconfig;
   const keepShown = info.data?.features.keep ?? false;
@@ -306,11 +343,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
             {expiring.message}
           </Alert>
         )}
-        {!cluster.own && !actions.kubeconfig && !cluster.deleting && (
-          <Text size="sm" c="dimmed">
-            This cluster belongs to {ownerText(cluster)}. Only the owner can download its kubeconfig.
-          </Text>
-        )}
+        {!cluster.deleting && <Access cluster={cluster} onChange={() => setDialog('owner')} />}
         <Card withBorder padding="md" data-testid="facts">
           <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="md">
             {facts.map(([label, value]) => (
@@ -343,6 +376,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         </Section>
       </Stack>
       {dialog === 'delete' && actions.delete && <DeleteDialog cluster={cluster} onClose={close} onDeleted={onDeleteRequested} />}
+      {dialog === 'owner' && cluster.actions.owner.length > 0 && <OwnerDialog clusters={[cluster]} onClose={close} />}
       {dialog === 'kubeconfig' && actions.kubeconfig && features && <KubeconfigDialog cluster={cluster} signin={features.signin} temporary={features.temporary} onClose={close} />}
     </>
   );

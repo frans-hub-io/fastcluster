@@ -1,4 +1,4 @@
-import type { AuditRecord, Cluster, Info, Me, Profile, Token, Totals } from '../api/types';
+import type { AuditRecord, Cluster, Info, Me, Profile, Robot, Token, Totals } from '../api/types';
 
 export type MockRole = 'admin' | 'developer' | 'viewer' | 'lead' | 'auditor';
 
@@ -13,15 +13,15 @@ const PERMISSIONS: Record<MockRole, string[]> = {
   viewer: ['clusters:read', 'tokens:read', 'tokens:write'],
 };
 const DESCRIPTIONS: Record<string, string> = {
-  'clusters:read': 'Read your own virtual clusters',
+  'clusters:read': 'Read your own virtual clusters and those of your team',
   'clusters:create': 'Create virtual clusters',
-  'clusters:update': 'Keep virtual clusters: say that they are still in use',
+  'clusters:update': 'Keep virtual clusters, and hand your own over to its team',
   'clusters:delete': 'Delete virtual clusters',
-  'clusters:connect': 'Download the kubeconfig of your own cluster',
-  'clusters:admin': 'Read, change and delete the clusters of every owner',
+  'clusters:connect': 'Download the kubeconfig of your own clusters and of those of your team',
+  'clusters:admin': 'Read, change and delete the clusters of every owner, change owners and manage robots',
   'tokens:read': 'Read tokens',
   'tokens:write': 'Create and revoke tokens',
-  'tokens:admin': 'Read and revoke the tokens of every owner',
+  'tokens:admin': 'Read and revoke the tokens of every owner and end their sessions',
   'audit:read': 'Read the audit log',
   'usage:read': 'Read the usage of every person and team',
 };
@@ -35,7 +35,7 @@ export const SCOPES: Record<MockRole, Record<string, string[]>> = {
 };
 
 export function meFor(role: MockRole): Me {
-  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
+  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], robot: null, ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
 }
 
 export function infoFor(role: MockRole): Info {
@@ -56,6 +56,8 @@ export function infoFor(role: MockRole): Info {
     },
   };
 }
+
+export const ROBOT_PERMISSIONS = ['clusters:connect', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update'].map((name) => ({ name, description: DESCRIPTIONS[name] ?? name, default: name !== 'clusters:connect' }));
 
 export const PROFILES: Profile[] = [
   { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
@@ -126,6 +128,16 @@ export function initialTokens(): Token[] {
   return [
     { id: '00000000-0000-4000-8000-000000000001', name: 'ci pipeline', owner: NAMES.admin, permissions: ['clusters:create', 'clusters:read'], description: 'Preview environments', createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-2 * HOUR), revokedAt: null, status: 'active' },
     { id: '00000000-0000-4000-8000-000000000002', name: 'old laptop', owner: 'sam@example.com', permissions: ['clusters:read'], description: null, createdAt: iso(-900 * HOUR), expiresAt: iso(-100 * HOUR), lastUsedAt: null, revokedAt: null, status: 'expired' },
+  ];
+}
+
+export type StoredRobot = Omit<Robot, 'clusters' | 'known'>;
+
+export function initialRobots(): StoredRobot[] {
+  const token: Token = { id: '00000000-0000-4000-8000-000000000101', name: 'main pipeline', owner: 'robot:payments/ci', permissions: ['clusters:create', 'clusters:delete', 'clusters:read'], description: null, createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-HOUR), revokedAt: null, status: 'active' };
+  return [
+    { team: 'payments', name: 'ci', description: 'Preview environments of merge requests', createdBy: NAMES.lead, createdAt: iso(-300 * HOUR), tokens: [token] },
+    { team: 'search', name: 'nightly', description: null, createdBy: NAMES.admin, createdAt: iso(-90 * HOUR), tokens: [] },
   ];
 }
 

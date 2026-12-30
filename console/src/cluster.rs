@@ -16,7 +16,9 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::dns_label;
-use crate::crd::{ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, VirtualCluster, system_namespace};
+use crate::crd::{
+    ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, Owner, VirtualCluster, system_namespace,
+};
 use crate::error::{ErrorCode, error, unavailable};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -327,20 +329,24 @@ impl Clusters {
         call(self.api().create(&PostParams::default(), vc)).await
     }
 
-    pub async fn set_last_activity(
+    /// Records that the cluster is in use and, when given, its new owner. Only for the object that `vc` was read from.
+    pub async fn update(
         &self,
-        name: &str,
-        uid: &str,
-        version: &str,
+        vc: &VirtualCluster,
         at: &str,
+        owner: Option<&Owner>,
     ) -> Result<VirtualCluster, KubeError> {
-        let patch = json!({
+        let name = vc.metadata.name.as_deref().unwrap_or_default();
+        let mut patch = json!({
             "metadata": {
-                "uid": uid,
-                "resourceVersion": version,
+                "uid": vc.metadata.uid,
+                "resourceVersion": vc.metadata.resource_version,
                 "annotations": {ANNOTATION_LAST_ACTIVITY: at},
             },
         });
+        if let Some(owner) = owner {
+            patch["spec"] = json!({"owner": owner});
+        }
         call(
             self.api()
                 .patch(name, &PatchParams::default(), &Patch::Merge(patch)),

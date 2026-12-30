@@ -341,7 +341,7 @@ check "it cannot take the kubeconfig" refused 403 forbidden token POST "/api/v1/
 check "it cannot create tokens" refused 403 forbidden token POST /api/v1/tokens '{"name":"more","permissions":["clusters:read"]}'
 initialize() { rpc token initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' > /dev/null; value_is fastcluster jq -r .result.serverInfo.name "$WORK/body"; }
 check "it opens MCP" initialize
-tools() { rpc token tools/list '{}' > /dev/null; value_is 9 jq -r '.result.tools | length' "$WORK/body"; }
+tools() { rpc token tools/list '{}' > /dev/null; value_is 10 jq -r '.result.tools | length' "$WORK/body"; }
 check "MCP lists the tools" tools
 check "MCP reads the cluster" tool_is Ready .result.structuredContent.cluster.phase get_cluster "{\"name\":\"$A\"}"
 check "MCP gives no kubeconfig" tool_is forbidden .error.data.code get_kubeconfig "{\"name\":\"$A\"}"

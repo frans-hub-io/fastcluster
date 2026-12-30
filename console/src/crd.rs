@@ -65,6 +65,20 @@ impl Owner {
         }
     }
 
+    pub fn team(name: &str) -> Self {
+        Self {
+            kind: OwnerKind::Team,
+            name: name.to_string(),
+        }
+    }
+
+    pub fn robot(name: &str) -> Self {
+        Self {
+            kind: OwnerKind::Robot,
+            name: name.to_string(),
+        }
+    }
+
     /// The name of the person who owns the cluster; a team or a robot with the same name is somebody else.
     pub fn person(&self) -> Option<&str> {
         (self.kind == OwnerKind::User).then_some(self.name.as_str())

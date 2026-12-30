@@ -52,6 +52,9 @@ bindings:
   - subject: group:pay
     role: developer
     scopes: [PAY]
+  - subject: group:pay-view
+    role: viewer
+    scopes: [PAY]
   - subject: group:pay-lead
     role: team-lead
     scopes: [PAY]
@@ -523,6 +526,32 @@ impl App {
             r.body["token"].as_str().unwrap().into(),
             r.body["info"]["id"].as_str().unwrap().into(),
         )
+    }
+
+    pub async fn give(&self, token: &str, name: &str, owner: Value) -> Resp {
+        let path = format!("/api/v1/clusters/{name}/owner");
+        self.call(Method::PUT, &path, token, Some(owner)).await
+    }
+
+    pub async fn robot(&self, lead: &str, team: &str, name: &str) {
+        let body = json!({"team": team, "name": name});
+        let r = self.post("/api/v1/robots", lead, body).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+    }
+
+    pub async fn robot_token(&self, lead: &str, team: &str, name: &str, can: &[&str]) -> String {
+        let path = format!("/api/v1/robots/{team}/{name}/tokens");
+        let body = json!({"name": "pipeline", "permissions": can});
+        let r = self.post(&path, lead, body).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        r.body["token"].as_str().unwrap().into()
+    }
+
+    /// The owner in the Kubernetes API, as kind and name.
+    pub async fn owner(&self, name: &str) -> (String, String) {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let owner = api.get(name).await.unwrap().spec.owner;
+        (format!("{:?}", owner.kind), owner.name)
     }
 
     pub async fn mcp(&self, token: &str, tool: &str, args: Value) -> Resp {

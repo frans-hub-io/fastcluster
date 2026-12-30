@@ -7,6 +7,10 @@ export function clusterNameError(name: string): string | null {
   return name.endsWith('-system') ? 'The name cannot end with -system.' : null;
 }
 
+export function robotNameError(name: string): string | null {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name) ? null : '1 to 63 lowercase letters, digits or dashes. Start and end with a letter or digit.';
+}
+
 export function tokenNameError(name: string): string | null {
   return /^[A-Za-z0-9 _.@-]{1,64}$/.test(name.trim()) ? null : '1 to 64 letters, digits, spaces or - _ . @';
 }

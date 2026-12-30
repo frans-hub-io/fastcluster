@@ -47,7 +47,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The user name claim must be the
 one the virtual API servers use. A token acts with the groups its owner had when creating it, narrowed whenever the owner
-uses the console; create a new token after gaining rights. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
+uses the console; create a new token after gaining rights. A token of a robot acts in the team of the robot, whoever created it. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
 `usage:read` or `teams:lead`; use a static token for the automation of administrators.
 
 ## Kubernetes rights

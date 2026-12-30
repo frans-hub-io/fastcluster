@@ -187,7 +187,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     assert_eq!(view.status, 200, "{}", view.text);
     assert_eq!(
         view.body["actions"],
-        json!({"keep": true, "delete": true, "kubeconfig": false})
+        json!({"keep": true, "delete": true, "kubeconfig": false, "owner": ["Team", "Robot"]})
     );
     for name in [&own, &c] {
         for method in [Method::GET, Method::DELETE] {
@@ -372,13 +372,14 @@ async fn a_cluster_of_a_team_or_a_robot_counts_against_the_team_only() {
     let own = app.get("/api/v1/usage", &ann).await;
     assert_eq!(own.body["quota"]["granted"]["clusters"], 1, "{}", own.text);
     assert_eq!(names(&own.body["clusters"]), [mine.as_str()]);
+    let namesake = app.idp.jwt(&app.pay, &["dev"]);
     for name in [&shared, &robot] {
         for path in ["", "/kubeconfig"] {
             let url = format!("/api/v1/clusters/{name}{path}");
             let r = if path.is_empty() {
-                app.get(&url, &ann).await
+                app.get(&url, &namesake).await
             } else {
-                app.post(&url, &ann, json!({"kind": "temporary"})).await
+                app.post(&url, &namesake, json!({"kind": "temporary"})).await
             };
             assert_eq!(r.status, 404, "a person named like the owner: {}", r.text);
         }

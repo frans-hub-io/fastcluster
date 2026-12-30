@@ -15,6 +15,9 @@ const ClusterPage = lazy(() => import('./pages/Cluster'));
 const UsagePage = lazy(() => import('./pages/Usage'));
 const OverviewPage = lazy(() => import('./pages/Overview'));
 const TokensPage = lazy(() => import('./pages/Tokens'));
+const RobotsPage = lazy(() => import('./pages/Robots'));
+const PeoplePage = lazy(() => import('./pages/People'));
+const PersonPage = lazy(() => import('./pages/Person'));
 const AuditPage = lazy(() => import('./pages/Audit'));
 const AboutPage = lazy(() => import('./pages/About'));
 const NotFoundPage = lazy(() => import('./pages/NotFound'));
@@ -33,6 +36,9 @@ export function AppRoutes() {
         <Route path="usage" element={<UsagePage />} />
         <Route path="overview" element={<OverviewPage />} />
         <Route path="tokens" element={<TokensPage />} />
+        <Route path="robots" element={<RobotsPage />} />
+        <Route path="people" element={<PeoplePage />} />
+        <Route path="people/:name" element={<PersonPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="about" element={<AboutPage />} />
         <Route path="*" element={<NotFoundPage />} />

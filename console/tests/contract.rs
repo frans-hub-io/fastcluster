@@ -24,6 +24,7 @@ fn every_mcp_tool_of_the_specification_exists() {
             "list_teams",
             "create_cluster",
             "keep_cluster",
+            "hand_over_cluster",
             "delete_cluster",
             "get_kubeconfig"
         ]

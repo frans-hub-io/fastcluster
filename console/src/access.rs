@@ -14,7 +14,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::crd::VirtualClusterSpec;
+use crate::crd::{Owner, OwnerKind, VirtualClusterSpec};
+use crate::db::RobotName;
 use crate::error::{ErrorCode, error, forbidden_permission, not_found, unavailable};
 use crate::guard::ClientAddr;
 
@@ -40,22 +41,31 @@ const NOT_FOR_TOKENS: &[&str] = &[
     TEAMS_LEAD,
 ];
 
+/// What a token of a robot can carry, always in the team of the robot and only for the clusters that the robot owns.
+pub const ROBOT_PERMISSIONS: &[&str] = &[
+    CLUSTERS_READ,
+    CLUSTERS_CREATE,
+    CLUSTERS_UPDATE,
+    CLUSTERS_DELETE,
+    CLUSTERS_CONNECT,
+];
+
 pub fn token_may_carry(permission: &str) -> bool {
     !NOT_FOR_TOKENS.contains(&permission)
 }
 
 pub fn catalog() -> anyhow::Result<Catalog> {
     Ok(Catalog::builder()
-        .permission(CLUSTERS_READ, "Read your own virtual clusters")
+        .permission(CLUSTERS_READ, "Read your own virtual clusters and those of your team")
         .permission(CLUSTERS_CREATE, "Create virtual clusters")
         .permission(
             CLUSTERS_UPDATE,
-            "Keep virtual clusters: say that they are still in use",
+            "Keep virtual clusters, and hand your own over to its team",
         )
         .permission(CLUSTERS_DELETE, "Delete virtual clusters")
         .permission(
             CLUSTERS_CONNECT,
-            "Download the kubeconfig of your own cluster",
+            "Download the kubeconfig of your own clusters and of those of your team",
         )
         .permission(
             USAGE_READ,
@@ -63,13 +73,16 @@ pub fn catalog() -> anyhow::Result<Catalog> {
         )
         .permission(
             TEAMS_LEAD,
-            "Lead a team: act on the clusters of its members with the permissions held in the team",
+            "Lead a team: act on the clusters of its members with the permissions held in the team, change owners inside the team and manage its robots",
         )
         .global_permission(
             CLUSTERS_ADMIN,
-            "Read, change and delete the clusters of every owner",
+            "Read, change and delete the clusters of every owner, change owners and manage robots",
         )
-        .global_permission(TOKENS_ADMIN, "Read and revoke the tokens of every owner")
+        .global_permission(
+            TOKENS_ADMIN,
+            "Read and revoke the tokens of every owner and end their sessions",
+        )
         .global_permission(AUDIT_READ, "Read the audit log")
         .role("viewer", &[CLUSTERS_READ, TOKENS_READ, TOKENS_WRITE])
         .role(
@@ -189,6 +202,7 @@ pub struct Caller {
     pub principal: Principal,
     pub teams: BTreeMap<String, PermSet>,
     pub person: Option<String>,
+    pub robot: Option<RobotName>,
     pub method: AuthMethod,
     pub token: Option<(Uuid, String)>,
     pub channel: Channel,
@@ -201,13 +215,14 @@ pub enum Action {
     Keep,
     Delete,
     Connect,
+    ChangeOwner,
 }
 
 impl Action {
     pub fn permission(self) -> &'static str {
         match self {
             Action::Read => CLUSTERS_READ,
-            Action::Keep => CLUSTERS_UPDATE,
+            Action::Keep | Action::ChangeOwner => CLUSTERS_UPDATE,
             Action::Delete => CLUSTERS_DELETE,
             Action::Connect => CLUSTERS_CONNECT,
         }
@@ -254,6 +269,23 @@ impl Caller {
         self.person.as_deref() == Some(owner)
     }
 
+    /// Who owns a cluster that the caller creates for themselves.
+    pub fn as_owner(&self) -> Option<Owner> {
+        match &self.robot {
+            Some(robot) => Some(Owner::robot(&robot.name)),
+            None => self.person.as_deref().map(Owner::user),
+        }
+    }
+
+    /// A robot is known by its name and its team; a person or a team of the same name is somebody else.
+    pub fn is_owner(&self, spec: &VirtualClusterSpec) -> bool {
+        let same_team = match &self.robot {
+            Some(robot) => spec.team.as_ref() == Some(&robot.team),
+            None => true,
+        };
+        same_team && self.as_owner().as_ref() == Some(&spec.owner)
+    }
+
     pub fn signed_in(&self) -> bool {
         matches!(self.method, AuthMethod::Session | AuthMethod::Bearer)
     }
@@ -267,6 +299,8 @@ impl Caller {
         }
     }
 
+    /// The rules for a cluster, for every caller and channel. A cluster that the caller may not see answers like one that
+    /// does not exist.
     pub fn decide(
         &self,
         action: Action,
@@ -276,25 +310,58 @@ impl Caller {
         self.require_anywhere(permission)?;
         let spec = cluster.ok_or_else(|| not_found("cluster"))?;
         let in_team = |p: &str| spec.team.as_deref().is_some_and(|t| self.in_team(p, t));
-        let own = spec.owner.person().is_some_and(|p| self.owns(p));
-        let admin = self.has(CLUSTERS_ADMIN);
-        let lead = in_team(TEAMS_LEAD) && in_team(CLUSTERS_READ);
-        if !own && !admin && !lead {
+        let own = self.is_owner(spec);
+        if self.robot.is_some() && !own {
             return Err(not_found("cluster"));
         }
-        if !own && action == Action::Connect {
-            return Err(error(
-                ErrorCode::Forbidden,
-                "only the owner of a cluster can download its kubeconfig",
-            ));
+        let personal = spec.owner.kind == OwnerKind::User;
+        let member = !personal && in_team(CLUSTERS_READ);
+        let lead = in_team(TEAMS_LEAD) && in_team(CLUSTERS_READ);
+        let admin = self.has(CLUSTERS_ADMIN);
+        if !(own || member || lead || admin) {
+            return Err(not_found("cluster"));
         }
-        let globally = (own || admin) && self.has(permission);
-        let through_team = (own || lead) && in_team(permission);
-        if globally || through_team {
+        let using = (own && self.has(permission)) || ((own || member) && in_team(permission));
+        let managing = (admin && self.has(permission)) || (lead && in_team(permission));
+        if using || (managing && action != Action::Connect) {
             Ok(())
+        } else if action == Action::Connect && !own && !member {
+            Err(error(
+                ErrorCode::Forbidden,
+                match personal {
+                    true => "only the owner of a cluster can download its kubeconfig",
+                    false => "only members of the team can download the kubeconfig of this cluster",
+                },
+            ))
         } else {
             Err(forbidden_permission(permission))
         }
+    }
+
+    /// Whether the caller may give the cluster to an owner of this kind. A team is always the team of the cluster, and a
+    /// robot one of its robots. Only an administrator chooses another person, because the console cannot tell who else
+    /// belongs to a team.
+    pub fn decide_owner(
+        &self,
+        cluster: Option<&VirtualClusterSpec>,
+        to: OwnerKind,
+    ) -> Result<(), ApiError> {
+        self.decide(Action::ChangeOwner, cluster)?;
+        let spec = cluster.ok_or_else(|| not_found("cluster"))?;
+        let in_team = |p: &str| spec.team.as_deref().is_some_and(|t| self.in_team(p, t));
+        let admin = self.signed_in() && self.has(CLUSTERS_ADMIN);
+        let lead = in_team(TEAMS_LEAD) && to != OwnerKind::User;
+        let owner = self.robot.is_none()
+            && self.is_owner(spec)
+            && to == OwnerKind::Team
+            && in_team(CLUSTERS_CREATE);
+        if admin || lead || owner {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::OwnerNotAllowed,
+            "you may not give the cluster to this owner: its owner can hand it over to their team, a lead to the team or one of its robots, and a signed-in administrator to anybody",
+        ))
     }
 }
 
@@ -362,6 +429,7 @@ async fn resolve(
         teams: team_permissions(&s.teams, &auth.principal.perms),
         principal: auth.principal,
         person: None,
+        robot: None,
         method: auth.method,
         token: None,
         channel,
@@ -390,6 +458,29 @@ async fn resolve(
                 unavailable("authentication")
             })?;
             let grant = grant.ok_or_else(ApiError::unauthorized)?;
+            if let Some(robot) = grant.robot {
+                // A robot lives as long as its team.
+                if !s.teams.contains(&robot.team) {
+                    return Err(ApiError::unauthorized());
+                }
+                let perms: PermSet = ROBOT_PERMISSIONS
+                    .iter()
+                    .filter(|p| grant.permissions.iter().any(|g| g == *p))
+                    .map(|p| s.platform.permission(p))
+                    .collect();
+                caller.teams = BTreeMap::from([(robot.team.clone(), perms)]);
+                caller.principal = Principal {
+                    kind: PrincipalKind::ApiToken,
+                    name: robot.to_string(),
+                    perms: Grants::global_only(PermSet::new()),
+                    roles: vec!["robot".into()],
+                    groups: Vec::new(),
+                    token_id: Some(id),
+                };
+                caller.token = Some((id, grant.name));
+                caller.robot = Some(robot);
+                return Ok(caller);
+            }
             let owner = policy
                 .user_principal(&grant.owner, &grant.groups)
                 .ok_or_else(ApiError::unauthorized)?;

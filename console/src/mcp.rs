@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::access::{Caller, Channel, authenticate};
 use crate::app::AppState;
+use crate::crd::OwnerKind;
 use crate::error::{ErrorCode, error};
 use crate::guard::ClientAddr;
 use crate::model::{self, bounded};
@@ -64,7 +65,7 @@ struct CreateArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DeleteArgs {
+struct ConfirmArgs {
     name: String,
     confirm: String,
 }
@@ -132,15 +133,22 @@ const TOOLS: &[ToolSpec] = &[
         destructive: false,
     },
     ToolSpec {
+        name: "hand_over_cluster",
+        description: "Hands your own cluster over to its team. Everybody who may connect in the team can then use and delete it, and it counts against the team only. You cannot take it back: only a lead or an administrator changes the owner again, and the cluster never leaves the team. confirm must repeat the name. A cluster without a team cannot be handed over.",
+        schema: schema::<ConfirmArgs>,
+        read_only: false,
+        destructive: true,
+    },
+    ToolSpec {
         name: "delete_cluster",
         description: "Deletes a virtual cluster with everything in it. Its volumes and database are deleted for good when volumes of the cluster is Delete; with Retain they are kept on the host and the name stays taken until an administrator releases them. confirm must repeat the name.",
-        schema: schema::<DeleteArgs>,
+        schema: schema::<ConfirmArgs>,
         read_only: false,
         destructive: true,
     },
     ToolSpec {
         name: "get_kubeconfig",
-        description: "A temporary kubeconfig of your own cluster, for kubectl. It is a secret: do not print or store it elsewhere.",
+        description: "A temporary kubeconfig of your own cluster or one of your team, for kubectl. It is a secret: do not print or store it elsewhere.",
         schema: schema::<NameArgs>,
         read_only: true,
         destructive: false,
@@ -276,8 +284,19 @@ impl McpServer {
                 let x: NameArgs = self.mutation_args(&caller, "cluster.keep", a).await?;
                 value(without_messages(service::keep(s, caller, x.name).await?).0)
             }
+            "hand_over_cluster" => {
+                let x: ConfirmArgs = self.mutation_args(&caller, "cluster.owner", a).await?;
+                let request = match x.confirm == x.name {
+                    true => Ok(model::OwnerRef {
+                        kind: OwnerKind::Team,
+                        name: None,
+                    }),
+                    false => Err(service::not_confirmed()),
+                };
+                value(without_messages(service::change_owner(s, caller, x.name, request).await?).0)
+            }
             "delete_cluster" => {
-                let x: DeleteArgs = self.mutation_args(&caller, "cluster.delete", a).await?;
+                let x: ConfirmArgs = self.mutation_args(&caller, "cluster.delete", a).await?;
                 let volumes = service::delete(s, caller, x.name, Some(x.confirm)).await?;
                 Ok(json!({"deleting": true, "volumes": volumes}))
             }
