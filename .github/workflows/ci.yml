@@ -44,6 +44,7 @@ jobs:
       - run: test/e2e/updates.sh
       - run: test/e2e/warnings.sh
       - run: test/e2e/credentials.sh
+      - run: test/e2e/routes.sh
       - name: Diagnostics
         if: failure()
         run: |

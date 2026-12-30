@@ -3,7 +3,7 @@
 License: Apache-2.0, fully open source. Stages 1 to 4 of 9 are implemented: control plane, Pods, nodes,
 tokens, Services, DNS, volumes, logs, exec and NetworkPolicy. A stage number in brackets, such as [3], marks planned work.
 Sections 18 to 25 describe the rest of version 1. Their work is cut into packages in [v1-plan.md](v1-plan.md), and a
-package in brackets, such as [P7], marks what it delivers.
+package in brackets, such as [P8], marks what it delivers.
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -68,7 +68,7 @@ Changes against the draft in the task:
 | `dns.upstreams` | New: up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
 | `nodeSelector` | Which host nodes the cluster uses. Set only by the administrator |
 | `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
-| `routing.gateway` | New [P7]: `None` (default) or `Shared`, which gives applications an address (section 20) |
+| `routing.gateway` | `None` (default) or `Shared`, which gives applications an address (section 20) |
 | `lifetime.idleTimeout`, `lifetime.maxAge` | The cluster ends after a time without activity, and at the latest at a fixed age (section 22) |
 | `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console always sets `Delete`, because a self-service cluster that leaves its volumes behind also blocks its name |
 | `status.used` | Copied from the host `ResourceQuota` status |
@@ -80,13 +80,13 @@ that namespace automatically; the condition `NamespaceRetained` tells the admini
 The control plane PVC holds the virtual database and follows the same policy.
 
 Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
-`NamespaceRetained`, `Ready`, `EgressApplied`, `ControlPlaneCurrent`, and for version 1 `RoutingReady` [P7]. Phase is
+`NamespaceRetained`, `Ready`, `EgressApplied`, `ControlPlaneCurrent`, and for version 1 `RoutingReady`. Phase is
 derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
 and when it changed, section 22), `certificateAuthority` (the public certificate that
-a kubeconfig needs), `routing` [P7], `refused` (section 24).
+a kubeconfig needs), `routing`, `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
@@ -392,7 +392,7 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 |---|---|
 | Developer Pods | Pods of the same cluster, CoreDNS, virtual API, and outside the cluster what `spec.egress` allows (section 21) |
 | API server | Developer Pods (webhooks, aggregated APIs), syncer (webhook, streaming, key), DNS |
-| Pods of the shared Gateway [P7] | Developer Pods, only when `routing.gateway` is `Shared` |
+| Pods of the shared Gateway | Developer Pods, only when `routing.gateway` is `Shared` |
 | Pods of the Gateway for API addresses | API server, only its port |
 | controller-manager | Virtual API |
 | CoreDNS | Virtual API, port 53 of the resolvers |
@@ -428,7 +428,7 @@ apply only in the two namespaces of the cluster.
 | `vc-<name>` | Pods, Secrets, ConfigMaps, Services, PVCs, EndpointSlices, NetworkPolicies: get, list, watch, create, patch, delete | Synchronization |
 | `vc-<name>` | `pods/log` get; `pods/exec`, `pods/attach`, `pods/portforward` create and get; `pods/ephemeralcontainers` patch | Streaming and `kubectl debug` |
 | `vc-<name>` | Events, ResourceQuotas: read | Scheduling and quota messages |
-| `vc-<name>` | HTTPRoutes: get, list, watch, create, patch, delete [P7] | Application addresses. No right on Gateways, ReferenceGrants or any other route kind |
+| `vc-<name>` | HTTPRoutes: get, list, watch, create, patch, delete | Application addresses. No right on Gateways, ReferenceGrants or any other route kind |
 | `vc-<name>-system` | Lease `syncer` and ConfigMap `syncer-state`, by name: get, update | Leader election, state record. Certificates are mounted, not read |
 | Cluster | Nodes, StorageClasses: get, list, watch | Virtual nodes and copies of allowed classes. No namespaced alternative |
 
@@ -445,7 +445,7 @@ the chart installs a console.
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
 volume type outside the list; Secrets cannot have the type `kubernetes.io/service-account-token`; Services have the type
 `ClusterIP` and no external addresses; PVCs ask for a new and empty volume. They repeat the most
-important rules of the translator independently of it. A third policy [P7] does the same for routes: in a workload
+important rules of the translator independently of it. A third policy does the same for routes: in a workload
 namespace the only Gateway API object is an `HTTPRoute` with host names of its own cluster, the shared Gateway as its
 only parent and Services of its own namespace as backends (section 20).
 
@@ -530,8 +530,7 @@ Requested exclusions: several hosts, HA control plane, private nodes, sleep mode
 
 Found during design, and visible to developers:
 
-- `Ingress` objects are not synced. Until [P7] there is no public address for applications; after it, `HTTPRoute` gives
-  one (section 20).
+- `Ingress` objects are not synced. An `HTTPRoute` gives an application a public address (section 20).
 - Each of the sections 18 to 24 ends with what it leaves out.
 - `kubectl top`, HPA by resource metrics, PodDisruptionBudget against host drains, in-place resize, volume snapshots.
 - Annotations that a host CNI or sidecar injector would read have no effect.
@@ -811,7 +810,7 @@ Left out: roles other than administrator; automatic rotation of the key; ending 
 their time (the configuration can carry a not-before rule; checked: the API server applies a changed file within
 seconds and without a restart); cutting open streams.
 
-## 20. Application addresses [P7]
+## 20. Application addresses
 
 An `HTTPRoute` in the virtual cluster gives an application a host name on a Gateway of the host that all clusters
 share. The syncer creates the host route. The developer never gets a certificate or a Gateway.
@@ -835,7 +834,8 @@ Requirements on the host:
 ### Host names
 
 A host name is `<name of the cluster>.<domain>` or `<label>--<name of the cluster>.<domain>`, where `<label>` is one
-DNS label that does not start with `xn--`. With cluster `demo` and domain `apps.example.com`: `demo.apps.example.com`,
+DNS label. The whole first label never starts with `xn--`: a browser would show it as other characters, and the label `xn`
+with the cluster `abc` gives `xn--abc`. With cluster `demo` and domain `apps.example.com`: `demo.apps.example.com`,
 `web--demo.apps.example.com`. Everything stays one level below the domain, so one wildcard certificate covers it.
 
 The separator is two hyphens and a cluster name cannot contain two hyphens in a row (section 3). With one hyphen the
@@ -847,8 +847,10 @@ one, whatever the order of creation.
 ### The virtual object
 
 The operator installs the `HTTPRoute` CRD of Gateway API 1.7.0 into the virtual cluster when it is missing, and never
-updates one that is there. A static policy `route-crd.static.k8s.io` refuses to delete that CRD or to stop serving
-`v1`, because the syncer watches it; a developer can still replace it with a newer one. The virtual cluster has no
+updates one that is there. If that fails, or if the one that is there does not serve `v1`, `RoutingReady` is false and the
+rest of the cluster works: the syncer watches routes from the moment that their kind is served. A static policy
+`route-crd.static.k8s.io`, only in clusters with `routing.gateway: Shared`, refuses to delete that CRD or to stop serving
+`v1`; a developer can still replace it with a newer one. The virtual cluster has no
 Gateway object. A route is ours when a parent is `{name: shared, namespace: fastcluster}`; routes for other parents
 are left to whatever controller the developer runs.
 
@@ -870,7 +872,9 @@ the endpoints from Pods of this namespace only. A headless or `ExternalName` Ser
 a backend. A Service without selector is refused as a backend, although its EndpointSlices are filtered (section 7): a
 slice that goes stale while the syncer is down could name the address of a Pod that belongs to another cluster by
 then, and the Gateway is allowed to reach every cluster. The syncer does not pass the removal of a selector to the
-host while a host route names that Service; it reports `ServiceInUseByRoute`.
+host while a host route names that Service; it reports `ServiceInUseByRoute`. For the same reason it copies no
+EndpointSlice for a Service that a host route names, also when the Service was deleted and created again without a
+selector. One lock covers each of these checks together with its write.
 
 The host route is written once every backend exists; until then the virtual route shows `ResolvedRefs=False` with the
 reason `BackendNotFound`. If a backend goes away later, the host route keeps naming it and the Gateway answers with an
@@ -883,8 +887,8 @@ the host that reads annotations.
 
 | Object | Made by | Note |
 |---|---|---|
-| `HTTPRoute` in `vc-<name>` | Syncer | Name from section 4, with cluster UID and virtual UID. Rights: the row in section 11. The operator may list them, for the status, and delete them all when the feature is turned off |
-| NetworkPolicy `workload-gateway` in `vc-<name>` | Operator | From the Pods of the Gateway to all Pods of the cluster |
+| `HTTPRoute` in `vc-<name>` | Syncer | Name from section 4, with cluster UID and virtual UID. Rights: the row in section 11. The operator may list them, for the status, and delete them all when the feature is turned off or the namespace is retained |
+| NetworkPolicy `workload-gateway` in `vc-<name>` | Operator | From the Pods of the Gateway to all Pods of the cluster. The operator may delete the policy of this name, and no other one |
 | Annotations `route-domain` and `route-parent` on the namespace `vc-<name>` | Operator | The values that the host policy compares with |
 | Quota `count/httproutes.gateway.networking.k8s.io: 50` | Operator | |
 
@@ -895,7 +899,8 @@ finalizer on virtual routes.
 The host policy `fastcluster-workload-routes` holds for every user in workload namespaces, the syncer included: the
 only Gateway API kind is `HTTPRoute`; every host name follows the rule above for the cluster and domain written on
 the namespace; the only parent is the one written on the namespace; a backend is a Service and never one of another
-namespace; filter types are from the list. It was tried against kube-apiserver 1.37.0 with 24 cases. A syncer that is wrong
+namespace; filter types are from the list. Without the annotations every route is refused. An update that leaves the spec as
+it is passes, so that an old route can lose its finalizers. It was tried against kube-apiserver 1.37.0 with 24 cases. A syncer that is wrong
 or taken over can therefore not claim a foreign name, attach to another Gateway or listener, or create a
 `ReferenceGrant`.
 
@@ -909,7 +914,12 @@ The syncer writes one entry in `status.parents` of the virtual route, with the c
 Only the reasons defined by Gateway API are copied, each with a fixed text; any other reason becomes "refused by the
 host Gateway" with the detail in the syncer log. A refusal of our own is `Accepted=False`, reason `UnsupportedValue`,
 with every field path, and an Event. The operator publishes the host names of accepted routes in `status.routing`
-(at most 20, and the count), so the console shows them without reading the virtual cluster.
+(at most 20, and the count), so the console shows them without reading the virtual cluster. It reads them with every
+reconcile, so a new name can take two minutes to appear there.
+
+`RoutingReady` is true while applications can get addresses. The reasons for false are `NoGateway` (the operator has no
+Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `v1`), `KindNotInstalled` and
+`KindNotServed` (the CRD in the virtual cluster). With `routing.gateway: None` there is no such condition.
 
 ### What an administrator of a virtual cluster can try
 
@@ -1174,7 +1184,7 @@ A developer learns of a refusal at `kubectl apply`, not from a Deployment that s
 A validating webhook, loaded from a file like the Service webhook (section 7) and therefore neither visible nor
 removable for a `cluster-admin`, sends these kinds to the syncer on create and update: Pods and everything with a Pod
 template (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs, ReplicationControllers, PodTemplates),
-PersistentVolumeClaims, Services, NetworkPolicies, Ingresses and HTTPRoutes [P7]. `failurePolicy: Ignore`, a timeout of
+PersistentVolumeClaims, Services, NetworkPolicies, Ingresses and HTTPRoutes. `failurePolicy: Ignore`, a timeout of
 three seconds, no side effects. Requests of the syncer and of ServiceAccounts in `kube-system`, where the controllers are,
 are left out: nobody reads their warnings, and a slow syncer must not slow the controllers down.
 
