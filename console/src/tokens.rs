@@ -5,8 +5,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::access::{
-    CLUSTERS_CONNECT, Caller, ROBOT_PERMISSIONS, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE,
-    token_may_carry,
+    CLUSTERS_ADMIN, CLUSTERS_CONNECT, Caller, ROBOT_PERMISSIONS, TOKENS_ADMIN, TOKENS_READ,
+    TOKENS_WRITE, token_may_carry,
 };
 use crate::app::AppState;
 use crate::db::{Grant, Robot};
@@ -29,6 +29,20 @@ pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
 
 pub fn robot_choices(s: &AppState) -> Vec<model::PermissionChoice> {
     offered(s, |p| ROBOT_PERMISSIONS.contains(&p))
+}
+
+/// A robot gets no right through a token that its creator does not have in the team.
+fn may_grant(caller: &Caller, team: &str, permission: &str) -> bool {
+    caller.in_team(permission, team) || caller.has(CLUSTERS_ADMIN)
+}
+
+/// What the caller can put into a token of a robot of this team.
+pub fn grantable(caller: &Caller, team: &str) -> Vec<String> {
+    ROBOT_PERMISSIONS
+        .iter()
+        .filter(|p| may_grant(caller, team, p))
+        .map(|p| p.to_string())
+        .collect()
 }
 
 fn offered(s: &AppState, carried: impl Fn(&str) -> bool) -> Vec<model::PermissionChoice> {
@@ -224,7 +238,7 @@ pub async fn issue(
                 return Err(crate::error::forbidden_permission(missing));
             }
         }
-        Holder::Robot(_) => {
+        Holder::Robot(robot) => {
             if let Some(p) = permissions
                 .iter()
                 .find(|p| !ROBOT_PERMISSIONS.contains(&p.as_str()))
@@ -232,6 +246,15 @@ pub async fn issue(
                 return Err(error(
                     ErrorCode::Forbidden,
                     format!("a token of a robot cannot carry {p}"),
+                ));
+            }
+            let team = &robot.name.team;
+            if let Some(p) = permissions.iter().find(|p| !may_grant(caller, team, p)) {
+                return Err(error(
+                    ErrorCode::Forbidden,
+                    format!(
+                        "you can give a robot only permissions that you have in its team, and you do not have {p} there"
+                    ),
                 ));
             }
         }

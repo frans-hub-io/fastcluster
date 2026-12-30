@@ -49,7 +49,7 @@ groups are read again at that time. Section 19 of [design.md](design.md) says ho
 | `clusters:connect` | | own, shared | | own |
 | `tokens:read`, `tokens:write` | own | own | | all |
 | `usage:read` (names behind the totals) | | | team | all |
-| `teams:lead` (`clusters:*` reach other members; change of owner; robots) | | | team | |
+| `teams:lead` (`clusters:*` reach other members; change of owner; robots, with the permissions that the lead has) | | | team | |
 | `audit:read` | | | | all |
 
 - "Own" means that `spec.owner` has the kind `User` and the signed-in name. A team or a robot of the same name is somebody
@@ -86,6 +86,9 @@ in, and creates its tokens. A robot never signs in. Its name is a DNS label, uni
 
 - Its token works only on clusters that the robot owns, over REST and MCP, and answers `404` for every other cluster of the
   team. It can carry `clusters:read`, `create`, `update`, `delete` and `connect` and nothing else.
+- Whoever creates the token gives only permissions that they have in the team themselves, or everything as an
+  administrator. The role `team-lead` has no `create` and no `connect`, so a lead who gives them is a `developer` of the team
+  too. The interface offers only what the caller can give and names the rest. A token cannot be changed or renewed later.
 - What it creates belongs to it, is in its team and counts against the team. The members of the team can use it as well.
 - Deleting the robot ends its tokens at the next request on every replica. Its clusters stay. A new robot of the same name
   owns them; the old tokens stay dead.

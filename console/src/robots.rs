@@ -74,6 +74,7 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::RobotList, Api
                 names.sort();
                 model::Robot {
                     known: s.teams.contains(&r.name.team),
+                    grantable: tokens::grantable(caller, &r.name.team),
                     clusters: names,
                     tokens: tokens
                         .iter()
@@ -160,6 +161,7 @@ async fn create_inner(
     let _ = s.audit.record(caller, "robot.create", None, detail).await;
     let clusters = clusters.iter().filter(|vc| owns(&robot.name, vc));
     Ok(model::Robot {
+        grantable: tokens::grantable(caller, &robot.name.team),
         clusters: clusters.map(|vc| name_of(vc).to_string()).collect(),
         team: robot.name.team,
         name: robot.name.name,

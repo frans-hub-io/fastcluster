@@ -54,7 +54,7 @@ identity provider within the last hour. For that the console needs a refresh tok
 Dex 2.46 never answers a refresh with `storage.type: memory`; use another storage.
 
 A token acts with the groups its owner had when creating it, without those the owner has lost; create a new token after
-gaining rights. A token of a robot acts in the team of the robot, whoever created it. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
+gaining rights. A token of a robot acts in the team of the robot, whoever created it, with permissions that its creator had in that team. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
 `usage:read` or `teams:lead`; use a static token for the automation of administrators.
 
 ## Kubernetes rights

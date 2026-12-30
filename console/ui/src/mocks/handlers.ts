@@ -68,6 +68,8 @@ const member = (c: StoredCluster) => c.ownerKind !== 'User' && inTeamOf(c, 'clus
 const visible = () => state.clusters.filter((c) => admin() || owns(c) || member(c) || leads(c));
 const manages = (team: string) => admin() || (me().permissions.scopes[team]?.includes('teams:lead') ?? false);
 
+const grantable = (team: string) => ROBOT_PERMISSIONS.map((p) => p.name).filter((p) => admin() || (me().permissions.scopes[team]?.includes(p) ?? false));
+
 function newOwners(c: StoredCluster): OwnerKind[] {
   const kinds: OwnerKind[] = [];
   if (c.deleting) return kinds;
@@ -322,7 +324,7 @@ export const handlers = [
 
   http.get(`${API}/robots`, () =>
     HttpResponse.json({
-      items: state.robots.filter((r) => manages(r.team)).map((r): Robot => ({ ...r, known: true, clusters: inTeam(r.team).filter((c) => c.ownerKind === 'Robot' && c.owner === r.name).map((c) => c.name) })),
+      items: state.robots.filter((r) => manages(r.team)).map((r): Robot => ({ ...r, known: true, grantable: grantable(r.team), clusters: inTeam(r.team).filter((c) => c.ownerKind === 'Robot' && c.owner === r.name).map((c) => c.name) })),
       teams: Object.keys(TEAMS).filter(manages),
       permissions: ROBOT_PERMISSIONS,
     }),
@@ -333,7 +335,7 @@ export const handlers = [
     const robot: StoredRobot = { team: body.team, name: body.name, description: body.description ?? null, createdBy: me().name, createdAt: new Date().toISOString(), tokens: [] };
     state.robots.push(robot);
     record('robot.create', null);
-    return HttpResponse.json({ ...robot, known: true, clusters: [] }, { status: 201 });
+    return HttpResponse.json({ ...robot, known: true, grantable: grantable(robot.team), clusters: [] }, { status: 201 });
   }),
   http.delete(`${API}/robots/:team/:name`, ({ params }) => {
     state.robots = state.robots.filter((r) => r.team !== params.team || r.name !== params.name);
@@ -343,7 +345,10 @@ export const handlers = [
   http.post(`${API}/robots/:team/:name/tokens`, async ({ params, request }) => {
     const robot = state.robots.find((r) => r.team === params.team && r.name === params.name);
     if (!robot) return fail(404, 'not_found', 'robot not found');
-    const info = newToken((await request.json()) as CreateToken, `robot:${robot.team}/${robot.name}`, 200 + robot.tokens.length);
+    const body = (await request.json()) as CreateToken;
+    const missing = body.permissions.find((p) => !grantable(robot.team).includes(p));
+    if (missing) return fail(403, 'forbidden', `you can give a robot only permissions that you have in its team, and you do not have ${missing} there`);
+    const info = newToken(body, `robot:${robot.team}/${robot.name}`, 200 + robot.tokens.length);
     robot.tokens.push(info);
     record('token.create', null);
     return HttpResponse.json({ token: MOCK_TOKEN_VALUE, info }, { status: 201 });

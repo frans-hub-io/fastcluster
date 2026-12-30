@@ -374,7 +374,7 @@ pub struct RobotRef {
 }
 
 /// clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
-/// its tokens do not work then.
+/// its tokens do not work then. grantable is what the caller can put into a new token of the robot.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Robot {
@@ -384,6 +384,7 @@ pub struct Robot {
     pub created_by: String,
     pub created_at: DateTime<Utc>,
     pub known: bool,
+    pub grantable: Vec<String>,
     pub clusters: Vec<String>,
     pub tokens: Vec<Token>,
 }

@@ -81,7 +81,7 @@ async fn a_credential_is_for_one_principal_and_one_cluster_and_ten_minutes() {
             "sub": format!("user:{ann}"), "groups": ["admins"]})
     );
 
-    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let lead = app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]);
     app.robot(&lead, &app.pay, "ci").await;
     let robot = app
         .robot_token(
@@ -269,7 +269,7 @@ async fn the_key_is_read_again_and_a_missing_one_issues_nothing() {
 async fn a_real_api_server_with_the_configuration_of_the_engine_accepts_it() {
     let env = env_or_skip!();
     let app = env.app().await;
-    let (ann, lead) = (unique("ann"), app.idp.jwt(&unique("lea"), &["pay-lead"]));
+    let (ann, lead) = (unique("ann"), app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]));
     let ann_t = app.idp.jwt(&ann, &["pay"]);
     app.robot(&lead, &app.pay, "ci").await;
     let robot = app.robot_token(&lead, &app.pay, "ci", CONNECT).await;
@@ -366,7 +366,7 @@ async fn a_person_is_confirmed_again_within_the_hour_with_the_groups_of_now() {
 async fn who_left_the_company_loses_sessions_and_tokens_without_an_administrator() {
     let env = env_or_skip!();
     let app = env.app().await;
-    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let lead = app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]);
     app.robot(&lead, &app.pay, "ci").await;
     let robot = app.robot_token(&lead, &app.pay, "ci", CONNECT).await;
     for mix_up in [false, true] {
@@ -539,8 +539,8 @@ async fn ending_access_ends_every_kind_of_credential_on_every_replica() {
     let a = env.app().await;
     let b = env.replica(&a.database, &a.idp).await;
     let pam = unique("pam");
-    let cookie = a.idp.sign_in(&a, &pam, &["dev", "pay-lead"]).await;
-    let bearer = a.idp.jwt(&pam, &["dev", "pay-lead"]);
+    let cookie = a.idp.sign_in(&a, &pam, &["dev", "pay", "pay-lead"]).await;
+    let bearer = a.idp.jwt(&pam, &["dev", "pay", "pay-lead"]);
     let (token, id) = a.api_token(&bearer, CONNECT).await;
     let (second, _) = a.api_token(&bearer, CONNECT).await;
     a.robot(&bearer, &a.pay, "ci").await;

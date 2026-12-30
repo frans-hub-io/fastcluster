@@ -31,7 +31,7 @@ export function McpClientConfig({ token }: { token?: string }) {
 }
 
 /** The token value lives only in this dialog's state. It is not put into the query or mutation cache. */
-export function CreateTokenDialog({ title = 'Create a token', path, settings, choices, note, onCreated, onClose }: { title?: string; path: string; settings: Pick<Info['tokens'], 'defaultDays' | 'maxDays'>; choices: Info['tokens']['permissions']; note: string; onCreated: () => void; onClose: () => void }) {
+export function CreateTokenDialog({ title = 'Create a token', path, settings, choices, withheld = [], note, onCreated, onClose }: { title?: string; path: string; settings: Pick<Info['tokens'], 'defaultDays' | 'maxDays'>; choices: Info['tokens']['permissions']; withheld?: string[]; note: string; onCreated: () => void; onClose: () => void }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [days, setDays] = useState<number | string>(settings.defaultDays);
@@ -109,6 +109,11 @@ export function CreateTokenDialog({ title = 'Create a token', path, settings, ch
               ))}
             </Stack>
           </Checkbox.Group>
+          {withheld.length > 0 && (
+            <Text size="sm" className="fc-break" data-testid="withheld">
+              You can give only permissions that you have in the team yourself. Not available: {withheld.join(', ')}.
+            </Text>
+          )}
           <Text size="sm" c="dimmed">
             {note}
           </Text>

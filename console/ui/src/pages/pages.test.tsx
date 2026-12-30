@@ -2,6 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { calls, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
+import { SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
 
@@ -389,6 +390,22 @@ describe('robots', () => {
     await user.click(screen.getByRole('button', { name: 'Delete robot' }));
     await waitFor(() => expect(rows('robot')).toHaveLength(1));
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/robots/payments/ci')).toBe(true);
+  });
+
+  it('offers a lead only the permissions that they have in the team', async () => {
+    state.role = 'lead';
+    const all = SCOPES.lead.payments;
+    SCOPES.lead.payments = ['clusters:read', 'clusters:update', 'clusters:delete', 'teams:lead'];
+    try {
+      const { user } = renderApp('/robots');
+      await user.click(await screen.findByRole('button', { name: 'Create token for ci' }));
+      const dialog = screen.getByRole('dialog', { name: 'Create a token for ci' });
+      expect(within(dialog).getAllByRole('checkbox')).toHaveLength(3);
+      expect(within(dialog).queryByRole('checkbox', { name: /connect|create/ })).not.toBeInTheDocument();
+      expect(within(dialog).getByTestId('withheld')).toHaveTextContent('Not available: clusters:connect, clusters:create.');
+    } finally {
+      SCOPES.lead.payments = all;
+    }
   });
 
   it('is not offered to a developer', async () => {

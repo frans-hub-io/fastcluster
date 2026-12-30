@@ -189,6 +189,7 @@ export default function RobotsPage() {
   const [revoking, setRevoking] = useState<Token | null>(null);
   const [tokenFor, setTokenFor] = useState<Robot | null>(null);
   const closeToken = useCallback(() => setTokenFor(null), []);
+  const permissions = robots.data?.permissions ?? [];
   const teams = robots.data?.teams ?? [];
   const items = robots.data?.items ?? [];
   const create = teams.length > 0 && (
@@ -224,7 +225,8 @@ export default function RobotsPage() {
           title={`Create a token for ${tokenFor.name}`}
           path={robotTokensPath(tokenFor)}
           settings={info.data.tokens}
-          choices={robots.data?.permissions ?? []}
+          choices={permissions.filter((p) => tokenFor.grantable.includes(p.name))}
+          withheld={permissions.map((p) => p.name).filter((name) => !tokenFor.grantable.includes(name))}
           note={`The token acts for the robot in the team ${tokenFor.team}, and only on clusters that the robot owns. What it creates counts against the team.`}
           onCreated={() => void queryClient.invalidateQueries({ queryKey: qk.robots })}
           onClose={closeToken}

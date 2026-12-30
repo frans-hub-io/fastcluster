@@ -407,7 +407,9 @@ check "the administrator creates a cluster without a team" answers 201 ada POST 
 check "and gives it to a team" owner_is "Team payments payments" ada PUT "/api/v1/clusters/$C/owner" '{"kind":"Team","name":"payments"}'
 check "a developer creates no robot" refused 403 forbidden ann POST /api/v1/robots '{"team":"payments","name":"ci"}'
 check "the lead creates a robot" answers 201 lea POST /api/v1/robots '{"team":"payments","name":"ci"}'
-check "and its token" answers 201 lea POST /api/v1/robots/payments/ci/tokens \
+check "but gives it no right that the lead does not have" refused 403 forbidden lea POST /api/v1/robots/payments/ci/tokens \
+  '{"name":"job","permissions":["clusters:read","clusters:connect"],"expiresInDays":1}'
+check "the administrator creates its token" answers 201 ada POST /api/v1/robots/payments/ci/tokens \
   '{"name":"job","permissions":["clusters:read","clusters:create","clusters:delete","clusters:connect"],"expiresInDays":1}'
 TOKEN=$(jq -r .token "$WORK/body")
 rm -f "$WORK/body"

@@ -131,7 +131,7 @@ export function initialTokens(): Token[] {
   ];
 }
 
-export type StoredRobot = Omit<Robot, 'clusters' | 'known'>;
+export type StoredRobot = Omit<Robot, 'clusters' | 'known' | 'grantable'>;
 
 export function initialRobots(): StoredRobot[] {
   const token: Token = { id: '00000000-0000-4000-8000-000000000101', name: 'main pipeline', owner: 'robot:payments/ci', permissions: ['clusters:create', 'clusters:delete', 'clusters:read'], description: null, createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-HOUR), revokedAt: null, status: 'active' };

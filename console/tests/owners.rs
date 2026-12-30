@@ -55,9 +55,10 @@ impl Cast {
             ("admin and reader", jwt("rue", &["ops", "pay-view"])),
             ("static admin", STATIC_ADMIN.to_string()),
         ];
+        let both = jwt("mia", &["pay", "pay-lead"]);
         for name in ["ci", "other"] {
             app.robot(&lead, &app.pay, name).await;
-            callers.push((name, app.robot_token(&lead, &app.pay, name, ALL).await));
+            callers.push((name, app.robot_token(&both, &app.pay, name, ALL).await));
         }
         callers.push(("lead", lead));
         Cast { app, ann, callers }
@@ -635,7 +636,7 @@ async fn robots_are_managed_by_the_lead_of_their_team_on_every_replica() {
     let a = env.app().await;
     let b = env.replica(&a.database, &a.idp).await;
     let jwt = |name: &str, groups: &[&str]| a.idp.jwt(&unique(name), groups);
-    let lead = jwt("lea", &["pay-lead"]);
+    let lead = jwt("lea", &["pay", "pay-lead"]);
     let leader = unique("dev");
     let both = a.idp.jwt(&leader, &["dev", "pay-lead"]);
     let (agent, _) = a.api_token(&both, ALL).await;
@@ -845,4 +846,66 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
         (1, &json!(pat))
     );
     assert_eq!(b.give(&admin, &name, team()).await.status, 200);
+}
+
+/// Whoever creates a token of a robot can use it, so it gives nothing that its creator does not have in the team.
+#[tokio::test]
+async fn a_robot_gets_only_permissions_that_the_creator_of_the_token_has() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let jwt = |name: &str, groups: &[&str]| app.idp.jwt(&unique(name), groups);
+    let ann = jwt("ann", &["pay"]);
+    let lead = jwt("lea", &["pay-lead"]);
+    let name = unique("c");
+    assert_eq!(app.create_in(&ann, &name, &app.pay).await.status, 201);
+    app.robot(&lead, &app.pay, "ci").await;
+    assert_eq!(app.give(&lead, &name, robot("ci")).await.status, 200);
+
+    let path = format!("/api/v1/robots/{}/ci/tokens", app.pay);
+    let ask = async |who: &str, permissions: &[&str]| {
+        let body = json!({"name": "x", "permissions": permissions});
+        app.post(&path, who, body).await
+    };
+    // Rights without a team are not rights in the team, and neither are those in another one.
+    for groups in [
+        &["pay-lead"][..],
+        &["pay-lead", "pay-view"],
+        &["pay-lead", "dev"],
+        &["pay-lead", "ship"],
+    ] {
+        let lead = jwt("lou", groups);
+        for p in ["clusters:connect", "clusters:create"] {
+            let r = ask(&lead, &["clusters:read", p]).await;
+            assert_eq!((r.status, code(&r)), (403, "forbidden"), "{p}: {}", r.text);
+            assert!(r.text.contains(p), "{}", r.text);
+        }
+        let own = ["clusters:read", "clusters:update", "clusters:delete"];
+        let r = ask(&lead, &own).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        let token = r.body["token"].as_str().unwrap();
+        assert_eq!(app.credential(token, &name).await.status, 403);
+        let list = app.get("/api/v1/robots", &lead).await;
+        assert_eq!(
+            list.body["items"][0]["grantable"],
+            json!(own),
+            "{}",
+            list.text
+        );
+    }
+    for groups in [&["pay-lead", "pay"][..], &["ops"]] {
+        let who = jwt("max", groups);
+        let list = app.get("/api/v1/robots", &who).await;
+        let robots = list.body["items"].as_array().unwrap();
+        let ours = robots.iter().find(|r| r["team"] == app.pay).unwrap();
+        assert_eq!(
+            ours["grantable"].as_array().unwrap().len(),
+            5,
+            "{}",
+            list.text
+        );
+        let r = ask(&who, ALL).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        let token = r.body["token"].as_str().unwrap();
+        assert_eq!(app.credential(token, &name).await.status, 200);
+    }
 }

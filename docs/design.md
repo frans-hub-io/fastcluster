@@ -676,6 +676,9 @@ display and for the annotation on a retained namespace.
 
 - A token of a robot acts only on clusters that the robot owns, whatever permissions the token has in the team. A
   pipeline or an agent with such a token cannot delete the shared cluster of its team.
+- Whoever creates a token of a robot can use it. So it carries only permissions that its creator has in the team of the
+  robot at that moment; an administrator gives any of the five. A lead who is also a member with `clusters:connect` can
+  give that one, a lead who is not cannot. A token cannot be extended or changed, only replaced under the same rule.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
   a cluster of somebody else through the console.
 - Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while
@@ -699,12 +702,13 @@ display and for the annotation on a retained namespace.
 | Put `system:masters` or another reserved name into `owner.name` | The patterns allow no colon, and the name is never used as a user or a group |
 | Give a cluster to somebody who does not want it, or to a robot that does not exist | Only an administrator chooses a person; the robot must exist in the team of the cluster |
 | Move a cluster into another team to use its quota | `team` cannot change once set |
+| Get a permission in a team through a robot | The token of a robot carries only what its creator has in the team |
 | A lead reads what runs in a personal cluster | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 
 Tests: every CEL rule with one accepted and one refused object; a robot token gets `404` for a cluster of its team that
 it does not own; a lead is refused a credential for a personal cluster; after a change of owner the old owner is
 refused and the new one connects, with no write to the virtual cluster; a create with a foreign owner in the body is
-refused.
+refused; a lead without `clusters:connect` cannot give it to a robot.
 
 Left out: lists of members with roles other than administrator on one cluster; moving a cluster between teams;
 sign-in of a pipeline with the identity token of its CI system; access for support staff through the console.

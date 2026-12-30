@@ -2862,13 +2862,14 @@
       },
       "Robot": {
         "type": "object",
-        "description": "clusters are the names of those that the robot owns. known is false when no access binding names the team any more;\nits tokens do not work then.",
+        "description": "clusters are the names of those that the robot owns. known is false when no access binding names the team any more;\nits tokens do not work then. grantable is what the caller can put into a new token of the robot.",
         "required": [
           "team",
           "name",
           "createdBy",
           "createdAt",
           "known",
+          "grantable",
           "clusters",
           "tokens"
         ],
@@ -2891,6 +2892,12 @@
               "string",
               "null"
             ]
+          },
+          "grantable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "known": {
             "type": "boolean"

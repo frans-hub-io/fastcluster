@@ -675,7 +675,7 @@ export interface components {
         };
         /**
          * @description clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
-         *     its tokens do not work then.
+         *     its tokens do not work then. grantable is what the caller can put into a new token of the robot.
          */
         Robot: {
             clusters: string[];
@@ -683,6 +683,7 @@ export interface components {
             createdAt: string;
             createdBy: string;
             description?: string | null;
+            grantable: string[];
             known: boolean;
             name: string;
             team: string;
