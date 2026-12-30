@@ -12,6 +12,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -63,6 +64,9 @@ func (r *Reconciler) applyIsolation(ctx context.Context, vc *v1alpha1.VirtualClu
 	return cidrs, problems, r.narrowPolicies(ctx, vc, egress)
 }
 
+// policiesPerPage is how many policies of a syncer the operator lists at a time, as metadata.
+const policiesPerPage = 50
+
 // narrowedPolicies are the resource versions of the policies that are inside an allowance.
 type narrowedPolicies struct {
 	allowance string
@@ -80,31 +84,37 @@ func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1alpha1.VirtualClu
 	known, _ := last.(narrowedPolicies)
 	// The cache can lack a policy that was written just before the allowance changed.
 	var reader client.Reader = r.Client
+	options := client.ListOptions{Namespace: names.WorkloadNamespace(vc.Name), LabelSelector: labels.SelectorFromSet(labels.Set{names.LabelClusterUID: string(vc.UID)})}
 	if known.allowance != allowance {
 		reader, known = r.APIReader, narrowedPolicies{}
-	}
-	// A syncer has written them, so they are read whole only one at a time.
-	policies := &metav1.PartialObjectMetadataList{}
-	policies.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicyList"))
-	if err := reader.List(ctx, policies, client.InNamespace(names.WorkloadNamespace(vc.Name)),
-		client.MatchingLabels{names.LabelClusterUID: string(vc.UID)}); err != nil {
-		return err
+		options.Limit = policiesPerPage // The cache has no pages.
 	}
 	checked := map[types.UID]string{}
 	var failures []error
-	for i := range policies.Items {
-		p := &policies.Items[i]
-		if !translated(p) {
-			continue
+	for {
+		// A syncer has written them, so they are read whole only one at a time.
+		policies := &metav1.PartialObjectMetadataList{}
+		policies.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicyList"))
+		if err := reader.List(ctx, policies, &options); err != nil {
+			return err
 		}
-		version := known.versions[p.UID]
-		if version != p.ResourceVersion {
-			if version, err = r.narrow(ctx, client.ObjectKeyFromObject(p), allowed); err != nil {
-				failures = append(failures, fmt.Errorf("NetworkPolicy %s: %w", p.Name, err))
+		for i := range policies.Items {
+			p := &policies.Items[i]
+			if !translated(p) {
 				continue
 			}
+			version := known.versions[p.UID]
+			if version != p.ResourceVersion {
+				if version, err = r.narrow(ctx, client.ObjectKeyFromObject(p), allowed); err != nil {
+					failures = append(failures, fmt.Errorf("NetworkPolicy %s: %w", p.Name, err))
+					continue
+				}
+			}
+			checked[p.UID] = version
 		}
-		checked[p.UID] = version
+		if options.Continue = policies.Continue; options.Continue == "" || options.Limit == 0 {
+			break
+		}
 	}
 	if len(failures) > 0 {
 		r.narrowed.Delete(vc.UID)

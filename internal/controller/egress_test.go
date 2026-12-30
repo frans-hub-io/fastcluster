@@ -274,6 +274,43 @@ func TestNarrowingDoesNotTrustTheCache(t *testing.T) {
 }
 
 // TestEgressIsNotAppliedAfterAnError fails one write of each kind after a change of the allowance.
+func TestPoliciesAreReadInPages(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("pages"))
+	h.ready("pages")
+	const count = policiesPerPage + 1
+	for i := range count {
+		h.translated("pages", fmt.Sprintf("p%d", i), toBlock("203.0.113.0/24"))
+	}
+	lists, listed := 0, 0
+	h.APIReader = interceptor.NewClient(asOperator, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		err := c.List(ctx, list, opts...)
+		if policies, ok := list.(*metav1.PartialObjectMetadataList); ok && err == nil {
+			lists, listed = lists+1, listed+len(policies.Items)
+			if len(policies.Items) > policiesPerPage {
+				t.Errorf("one answer has %d policies", len(policies.Items))
+			}
+		}
+		return err
+	}})
+	h.setEgress("pages", `{"internet":false}`)
+	h.mustReconcile("pages")
+	if lists != 2 || listed < count {
+		t.Errorf("%d policies in %d lists", listed, lists)
+	}
+	for i := range count {
+		p := &networkingv1.NetworkPolicy{}
+		if h.get(p, names.WorkloadNamespace("pages"), fmt.Sprintf("p%d", i)); len(p.Spec.Egress) != 0 {
+			t.Errorf("%s is not narrowed", p.Name)
+		}
+	}
+	h.writes.Store(0)
+	h.mustReconcile("pages")
+	if n := h.writes.Load(); n != 0 || lists != 2 {
+		t.Errorf("a settled cluster: %d writes, %d lists", n, lists)
+	}
+}
+
 func TestEgressIsNotAppliedAfterAnError(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("early"))
