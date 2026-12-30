@@ -243,11 +243,17 @@ spec: {selector: {app: server}, ports: [{port: 8080}]}
 YAML
 LOSES=$(va -n net get svc loses -o jsonpath='{.metadata.uid}')
 host_service() { kubectl -n "vc-$A" get svc -o jsonpath='{range .items[*]}{.metadata.annotations.fastcluster\.franshub\.io/virtual-uid}{" "}{.metadata.name}{"\n"}{end}' | awk -v uid="$LOSES" '$1 == uid {print $2}'; }
-host_addresses() { kubectl -n "vc-$A" get endpointslices -l "kubernetes.io/service-name=$(host_service)" -o jsonpath='{.items[*].endpoints[*].addresses[*]}'; }
-check "a Service with a selector has its Pod on the host" eventually value_is "$SERVER" host_addresses
+host_addresses() { kubectl -n "vc-$A" get endpointslices -l "kubernetes.io/service-name=$(host_service)$1" -o jsonpath='{.items[*].endpoints[*].addresses[*]}'; }
+virtual_addresses() { va -n net get endpointslices -l kubernetes.io/service-name=loses -o jsonpath='{.items[*].endpoints[*].addresses[*]}'; }
+check "a Service with a selector has its Pod on the host" eventually value_is "$SERVER" host_addresses ""
 va -n net patch svc loses --type json -p '[{"op":"remove","path":"/spec/selector"}]' > /dev/null
+check "without its selector the host empties its own slice" eventually value_is "" host_addresses ",endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io"
+listed() { value_is "$(virtual_addresses)" host_addresses ""; }
+check "the host names only what the virtual cluster lists" eventually listed
+va -n net delete endpoints loses > /dev/null 2>&1
 va -n net delete endpointslices -l kubernetes.io/service-name=loses > /dev/null
-check "without its selector and slices the host names no address" eventually value_is "" host_addresses
+check "the virtual cluster lists nothing" eventually value_is "" virtual_addresses
+check "and the host names nothing" eventually value_is "" host_addresses ""
 check "and it gets no traffic" eventually blocked va friend loses.net.svc.cluster.local:8080
 
 echo "== Events and debug containers"
@@ -265,9 +271,10 @@ debug() { va -n net debug server --image="$TOOLS" --target=main --profile="$2" -
 debugging() { [[ -n "$(va -n net get pod server -o jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="look")].state.running}')" ]]; }
 check "kubectl debug is accepted" debug look baseline
 check "the debug container runs" long_wait debugging
-check "kubectl debug sends a privileged container" debug root sysadmin
-check "a privileged debug container is reported" eventually event_has va 'ephemeral container "root"'
-check "and is not on the host" refute value_has root kubectl -n "vc-$A" get pods -o jsonpath='{.items[*].spec.ephemeralContainers[*].name}'
+check "a privileged debug container is refused at once" value_has "disallowed by cluster policy" debug root sysadmin
+check "kubectl debug with more capabilities is stored" debug tracer general
+check "and reported" eventually event_has va 'ephemeral container "tracer"'
+check "and is not on the host" refute value_has tracer kubectl -n "vc-$A" get pods -o jsonpath='{.items[*].spec.ephemeralContainers[*].name}'
 
 echo "== volumes"
 kubectl -n "vc-$A" apply -f - > /dev/null <<YAML
