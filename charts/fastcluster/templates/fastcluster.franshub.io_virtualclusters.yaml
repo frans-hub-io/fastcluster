@@ -177,7 +177,7 @@ spec:
                 default:
                   internet: true
                 description: Egress says what the developer's Pods may reach outside
-                  the cluster. The field has no effect yet.
+                  the cluster.
                 properties:
                   allow:
                     description: Allow opens single ranges, private ones included.
@@ -266,12 +266,11 @@ spec:
                 - "1.37"
                 type: string
               lifetime:
-                description: Lifetime says when the cluster ends by itself. The field
-                  has no effect yet, use ttl.
+                description: Lifetime says when the cluster ends by itself.
                 properties:
                   idleTimeout:
                     description: IdleTimeout ends the cluster after this time without
-                      activity.
+                      activity and a notice period.
                     maxLength: 7
                     pattern: ^[1-9][0-9]{0,5}[hd]$
                     type: string
@@ -330,7 +329,7 @@ spec:
                 default:
                   gateway: None
                 description: Routing gives applications an address on a Gateway of
-                  the host. The field has no effect yet.
+                  the host.
                 properties:
                   gateway:
                     default: None
@@ -373,11 +372,6 @@ spec:
                   never changes after that. The owner kinds Team and Robot need it.
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                type: string
-              ttl:
-                description: TTL is the lifetime counted from creation, in hours or
-                  days, for example 90d. Unset means no expiry.
-                pattern: ^[1-9][0-9]{0,5}[hd]$
                 type: string
             required:
             - budget
@@ -461,8 +455,9 @@ spec:
                 description: Endpoint is the URL of the virtual API server.
                 type: string
               expiresAt:
-                description: ExpiresAt is when the cluster will be deleted because
-                  of its lifetime.
+                description: |-
+                  ExpiresAt is when the lifetime of the cluster is over. An idle cluster is deleted later when its notice period is
+                  not over by then.
                 format: date-time
                 type: string
               expiryReason:
@@ -494,6 +489,33 @@ spec:
                 description: LastActivity is when somebody last used the cluster.
                 format: date-time
                 type: string
+              lifetime:
+                description: Lifetime is the lifetime that the operator has seen last.
+                properties:
+                  changedAt:
+                    description: |-
+                      ChangedAt is when the operator first saw this lifetime on a cluster that was created with another one. The cluster
+                      is not deleted in the 24 hours after it.
+                    format: date-time
+                    type: string
+                  idleTimeout:
+                    description: IdleTimeout ends the cluster after this time without
+                      activity and a notice period.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                  maxAge:
+                    description: MaxAge ends the cluster at this age.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: idleTimeout must not be above maxAge
+                  rule: '!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0,
+                    size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith(''d'')
+                    ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) -
+                    1)) * (self.maxAge.endsWith(''d'') ? 24 : 1)'
               observedGeneration:
                 format: int64
                 type: integer

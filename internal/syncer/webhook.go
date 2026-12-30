@@ -57,24 +57,25 @@ func (s *Server) Start(ctx context.Context) error {
 	if !pool.AppendCertsFromPEM(ca) {
 		return fmt.Errorf("%s has no certificate", s.ClientCA)
 	}
-	// New certificates restart the Pod, so one read is enough.
-	pair, err := tls.LoadX509KeyPair(filepath.Join(s.Dir, "tls.crt"), filepath.Join(s.Dir, "tls.key"))
-	if err != nil {
-		return err
-	}
-	server := &http.Server{
-		Addr: s.Address, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, ClientCAs: pool, ClientAuth: tls.RequestClientCert,
-		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return serve(ctx, s.Address, s.Dir, &tls.Config{ClientCAs: pool, ClientAuth: tls.RequestClientCert},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !authentic(r.TLS, pool, s.ClientName) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 			s.Handler.ServeHTTP(w, r)
-		}),
+		}))
+}
+
+// serve answers with the certificate in dir until the context ends.
+func serve(ctx context.Context, address, dir string, config *tls.Config, handler http.Handler) error {
+	// New certificates restart the Pod, so one read is enough.
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		return err
 	}
+	config.MinVersion, config.Certificates = tls.VersionTLS12, []tls.Certificate{pair}
+	server := &http.Server{Addr: address, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: config, Handler: handler}
 	go func() {
 		<-ctx.Done()
 		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -103,14 +104,15 @@ type ServiceWebhook struct {
 	Now           func() time.Time
 }
 
-// Handler returns the HTTP handler.
-func (w *ServiceWebhook) Handler() http.Handler {
-	hook := &admission.Webhook{Handler: w}
+// admissionHandler serves the two webhooks of the virtual API server.
+func admissionHandler(services *ServiceWebhook, warnings http.Handler) http.Handler {
+	hook := &admission.Webhook{Handler: services}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /services", func(rw http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(rw, r.Body, maxReviewBytes)
 		hook.ServeHTTP(rw, r)
 	})
+	mux.Handle("POST /warnings", warnings)
 	return mux
 }
 

@@ -31,6 +31,7 @@ type ServiceReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
+	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 }
@@ -100,10 +101,24 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	desired, _ := translate.Service(virtual, r.Cluster.options())
 	updated := host.DeepCopy()
 	copyService(updated, desired)
-	if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
-		return ctrl.Result{}, nil
+	result := ctrl.Result{}
+	if translate.SelectsNoPod(updated) && !translate.SelectsNoPod(host) {
+		// Without the selector the addresses would come from the developer, and the shared Gateway would use them.
+		r.Routes.Lock()
+		defer r.Routes.Unlock()
+		used, err := r.Routes.uses(ctx, host.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if used {
+			r.event(ctx, virtual, reasonInUse, "an HTTPRoute uses this Service, so it keeps its last selector; delete the route or set a selector")
+			updated.Spec.Selector, result.RequeueAfter = host.Spec.Selector, budgetRetry
+		}
 	}
-	return ctrl.Result{}, r.Host.Patch(ctx, updated, client.MergeFrom(host))
+	if equality.Semantic.DeepEqual(host.Spec, updated.Spec) {
+		return result, nil
+	}
+	return result, r.Host.Patch(ctx, updated, client.MergeFrom(host))
 }
 
 func pending(host *corev1.Service) bool {

@@ -12,6 +12,6 @@ spec:
     pods: 100
   isolation:
     podSecurity: baseline
-  ttl: 90d
+  lifetime: {idleTimeout: 14d, maxAge: 90d}
   deletionPolicy:
     persistentVolumeClaims: Retain

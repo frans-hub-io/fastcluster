@@ -279,7 +279,7 @@ check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
 ( umask 077; jq -r .kubeconfig "$WORK/body" > "$WORK/$A.kubeconfig" )
 rm -f "$WORK/body"
 forward "$A" "vc-$A-system" kube-apiserver 18454
-check "the virtual cluster knows ann" eventually value_is fastcluster:ann@example.com va auth whoami -o jsonpath='{.status.userInfo.username}'
+check "the kubeconfig belongs to no person" eventually value_is fastcluster:kubeconfig va auth whoami -o jsonpath='{.status.userInfo.username}'
 workload() {
   va create ns work --dry-run=client -o yaml | va apply -f - && va -n work apply -f - <<YAML
 apiVersion: v1

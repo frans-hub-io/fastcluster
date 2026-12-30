@@ -37,7 +37,7 @@ pub struct VirtualClusterSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ttl: Option<String>,
+    pub lifetime: Option<Lifetime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_classes: Option<Vec<StorageClass>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +115,13 @@ pub struct Budget {
 pub struct Isolation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_security: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lifetime {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

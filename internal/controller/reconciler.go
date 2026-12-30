@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
@@ -36,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -68,15 +71,23 @@ type Reconciler struct {
 	ServiceAccount string
 	// VirtualClient connects to a virtual API server as administrator.
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
+	// VirtualDynamic is VirtualClient for kinds that Kubernetes does not have itself.
+	VirtualDynamic func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
 	// ConsoleServiceAccount in the namespace of the operator may read the developer kubeconfigs. Empty means no console.
 	ConsoleServiceAccount string
-	// ConsoleLease in the namespace of the operator shows that the console is alive. It has no effect yet.
+	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
-	// MaxConcurrentUpdates limits how many clusters are in an update at one time. It has no effect yet.
+	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
+	// while Now is far from it.
+	ServerNow func(context.Context) (time.Time, error)
+	// MaxConcurrentUpdates limits how many clusters are in an update at one time, stalled ones included.
 	MaxConcurrentUpdates int
 	Events               events.EventRecorder
 	Now                  func() time.Time
 	Concurrency          int
+
+	updates     updates
+	badActivity sync.Map // UID to the last annotation that was reported
 }
 
 // CacheOptions limits the cache to objects that belong to virtual clusters.
@@ -118,6 +129,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	for _, obj := range children() {
 		b = b.Watches(obj, toCluster)
 	}
+	if err := mgr.Add(manager.RunnableFunc(r.keepCredentialKey)); err != nil {
+		return err
+	}
 	return b.Complete(r)
 }
 
@@ -145,9 +159,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		before = vc.DeepCopy()
 	}
 
-	ended, untilEnd, err := r.lifetime(ctx, vc, now)
-	if err != nil || ended {
+	stop, untilEnd, err := r.lifetime(ctx, vc, now)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if stop {
+		return ctrl.Result{RequeueAfter: untilEnd}, nil
 	}
 	next, syncErr := r.sync(ctx, vc, now)
 	result := ctrl.Result{RequeueAfter: next}
@@ -178,7 +195,12 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err != nil {
 		return 0, err
 	}
-	egress := controlplane.Egress(vc, r.Settings, cidrs)
+	egress, problems := controlplane.Egress(vc, r.Settings, cidrs)
+	if len(problems) == 0 {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
+	} else {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
+	}
 	for _, ns := range controlplane.Namespaces(vc, r.Settings, egress) {
 		if err := r.applyNamespace(ctx, vc, ns); err != nil {
 			return 0, err
@@ -220,7 +242,8 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		return 0, err
 	}
 
-	if err := r.routing(ctx, vc); err != nil {
+	settings, err := r.routing(ctx, vc)
+	if err != nil {
 		return 0, err
 	}
 
@@ -230,12 +253,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err := r.applySyncerRights(ctx, vc); err != nil {
 		return 0, err
 	}
-	if err := r.rollout(ctx, vc, []client.Object{
+	next, err := r.rollout(ctx, vc, addresses, []client.Object{
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
-		controlplane.Syncer(vc, r.Images, r.Settings, egress, addresses, certs.syncerHash),
-	}); err != nil {
+		controlplane.Syncer(vc, r.Images, settings, egress, addresses, certs.syncerHash),
+	})
+	if err != nil {
 		return 0, err
 	}
 
@@ -250,6 +274,9 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if ready {
 		if err := r.bootstrap(ctx, vc, certs.root); err != nil {
 			return 0, virtualapi.Error(err)
+		}
+		if controlplane.Routed(vc, settings) {
+			r.installRoutes(ctx, vc, certs.root)
 		}
 		// These two can start only after bootstrap has given them their rights.
 		for _, name := range []string{names.ComponentSyncer, names.ComponentDNS} {
@@ -266,14 +293,14 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		vc.Status.Phase = v1alpha1.PhaseReady
 		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
 		setCondition(vc, v1alpha1.ConditionReady, true, "Available", "")
-		return min(resyncPeriod, max(certs.renewAt.Sub(now), retryPeriod)), nil
+		return min(next, max(certs.renewAt.Sub(now), retryPeriod)), nil
 	}
 	if vc.Status.Phase != v1alpha1.PhaseReady {
 		vc.Status.Phase = v1alpha1.PhaseProvisioning
 	}
 	setCondition(vc, v1alpha1.ConditionControlPlaneReady, false, "NotReady", reason)
 	setCondition(vc, v1alpha1.ConditionReady, false, "ControlPlaneNotReady", reason)
-	return retryPeriod * 6, nil
+	return min(next, retryPeriod*6), nil
 }
 
 // applyNamespace creates a namespace or checks that the existing one belongs to this cluster.
@@ -455,7 +482,8 @@ var stateKeys = map[string]func(string) string{
 		}
 		return ""
 	},
-	names.StateHeld: func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
+	names.StateHeld:    func(v string) string { return printable(strings.ReplaceAll(v, "\n", ", "), 2000) },
+	names.StateRefused: refusedRecord,
 }
 
 func knownState(data map[string]string) map[string]string {
@@ -555,15 +583,23 @@ func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, kin
 
 // ConnectVirtual connects through the in-cluster Service with a certificate that is valid for minutes.
 func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
+	config, err := virtualConfig(vc, root)
+	if err != nil {
+		return nil, err
+	}
+	return virtualapi.NewClient(config, maxVirtualAnswer)
+}
+
+func virtualConfig(vc *v1alpha1.VirtualCluster, root map[string][]byte) (*rest.Config, error) {
 	cert, err := controlplane.OperatorCert(root, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	return virtualapi.NewClient(&rest.Config{
+	return &rest.Config{
 		Host:            "https://" + names.APIHost(vc.Name),
 		TLSClientConfig: rest.TLSClientConfig{CAData: root["serving-ca.crt"], CertData: cert.Cert, KeyData: cert.Key},
 		Timeout:         5 * time.Second,
-	}, maxVirtualAnswer)
+	}, nil
 }
 
 // announce records an event when the cluster becomes ready, stops being ready or gets another reason for that.

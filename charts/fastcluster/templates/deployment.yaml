@@ -58,6 +58,9 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .Values.console.enabled }}
+            {{- if not (hasPrefix "https://" .Values.console.publicUrl) }}
+            {{- fail "console.publicUrl must start with https://: virtual API servers accept the credentials of the console only from an https issuer" }}
+            {{- end }}
             - --console-service-account={{ include "fastcluster.console.name" . }}
             - --console-url={{ .Values.console.publicUrl }}
             - --console-lease=fastcluster-console

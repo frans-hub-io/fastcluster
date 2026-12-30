@@ -37,6 +37,7 @@ type EndpointSliceReconciler struct {
 	Cluster       Cluster
 	Host, Virtual Side
 	Guard         *Guard
+	Routes        *Routes
 	Events        events.EventRecorder
 	Now           func() time.Time
 
@@ -54,6 +55,8 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		r.notices.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
+	r.Routes.Lock()
+	defer r.Routes.Unlock()
 	virtual, host := &discoveryv1.EndpointSlice{}, &discoveryv1.EndpointSlice{}
 	exists, found, err := pair(ctx, r.Cluster, r.Virtual, r.Host, req, virtual, host)
 	if err != nil {
@@ -65,12 +68,23 @@ func (r *EndpointSliceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 	}
+	later := ctrl.Result{}
+	if wanted {
+		used, err := r.Routes.uses(ctx, translate.HostName(req.Namespace, service))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if used {
+			markUnsynced(ctx)
+			wanted, later.RequeueAfter = false, budgetRetry
+		}
+	}
 	if !wanted {
 		r.notices.forget(req.NamespacedName)
 		if !found || !r.Cluster.owns(host) {
-			return ctrl.Result{}, nil
+			return later, nil
 		}
-		return ctrl.Result{}, r.Guard.removeDerived(ctx, host)
+		return later, r.Guard.removeDerived(ctx, host)
 	}
 	if found && (!r.Cluster.matches(host, virtual) || host.AddressType != virtual.AddressType) {
 		return again(host, r.Cluster, func() error { return r.Guard.removeDerived(ctx, host) })
@@ -248,7 +262,7 @@ func refusedObject(ctx context.Context, recorder events.EventRecorder, virtual c
 	return ctrl.Result{RequeueAfter: budgetRetry}, nil
 }
 
-// removeDerived deletes a host NetworkPolicy or EndpointSlice whose virtual object is gone. They hold no data, and one
+// removeDerived deletes a host NetworkPolicy, EndpointSlice or HTTPRoute whose virtual object is gone. They hold no data, and one
 // that stays would keep traffic open, so they are the exception to the rule about absent objects. The database must be
 // the known one all the same.
 func (g *Guard) removeDerived(ctx context.Context, host client.Object) error {

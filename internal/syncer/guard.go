@@ -240,7 +240,7 @@ func (g *Guard) Start(ctx context.Context) error {
 			} else {
 				nextBump = time.Now().Add(bumpPeriod)
 				if err := g.report(ctx); err != nil {
-					log.FromContext(ctx).Error(err, "Cannot report held objects")
+					log.FromContext(ctx).Error(err, "Cannot report held objects and refused fields")
 				}
 			}
 		}

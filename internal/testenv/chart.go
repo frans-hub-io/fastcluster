@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,13 +29,15 @@ const (
 	OperatorAccount   = "fastcluster-operator"
 )
 
-// InstallChart applies the permissions and admission policies of the chart.
+// InstallChart applies the permissions and admission policies of the chart, with a console.
 func InstallChart(ctx context.Context, api client.Client, root string) error {
 	if err := api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: OperatorNamespace}}); err != nil {
 		return err
 	}
 	out, err := exec.CommandContext(ctx, "helm", "template", "fastcluster", filepath.Join(root, "charts", "fastcluster"),
 		"--namespace", OperatorNamespace, "--kube-version", "1.37.0",
+		"--set", "console.enabled=true,console.publicUrl=https://console.example.com,console.database.existingSecret=x",
+		"--set", "console.oidc.issuer=x,console.oidc.clientId=x,console.oidc.existingSecret=x", "--set-json", `console.access=[{"subject":"x","role":"x","global":true}]`,
 		"--show-only", "templates/rbac.yaml", "--show-only", "templates/policies.yaml").Output()
 	if err != nil {
 		return fmt.Errorf("helm template: %w", err)
@@ -84,4 +87,13 @@ func As(config *rest.Config, namespace, name string) *rest.Config {
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"},
 	}
 	return config
+}
+
+// GatewayCRD returns the path of a CRD of the Gateway API, in the version of the Go module.
+func GatewayCRD(resource string) (string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
+	if err != nil {
+		return "", fmt.Errorf("go list: %w", err)
+	}
+	return filepath.Join(strings.TrimSpace(string(out)), "config", "crd", "standard", "gateway.networking.k8s.io_"+resource+".yaml"), nil
 }

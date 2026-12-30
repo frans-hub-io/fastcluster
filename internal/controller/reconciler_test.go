@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -26,6 +25,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
@@ -60,10 +62,20 @@ func TestMain(m *testing.M) {
 		fmt.Println("KUBEBUILDER_ASSETS is not set, skipping envtest; run make test")
 		os.Exit(0)
 	}
+	paths := []string{filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")}
+	for _, resource := range []string{"tlsroutes", "httproutes"} {
+		path, err := testenv.GatewayCRD(resource)
+		if err != nil {
+			panic(err)
+		}
+		paths = append(paths, path)
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "charts", "fastcluster", "templates", "fastcluster.franshub.io_virtualclusters.yaml")},
+		CRDDirectoryPaths:     paths,
 		ErrorIfCRDPathMissing: true,
 	}
+	// Every cluster of the tests takes addresses, and the default range has room for about 250.
+	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/20")
 	config, err := env.Start()
 	if err != nil {
 		panic(err)
@@ -72,7 +84,7 @@ func TestMain(m *testing.M) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
-	hostConfig = config
+	_ = gatewayv1.Install(scheme)
 	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
 	if err != nil {
 		panic(err)
@@ -84,9 +96,21 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if err := policiesActive(); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
+}
+
+// policiesActive waits until the API server enforces the policies of the chart, which it loads after they are stored.
+func policiesActive() error {
+	return wait.PollUntilContextTimeout(context.Background(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		probe := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "probe"}}
+		err := asOperator.Create(ctx, probe, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "does not belong to a virtual cluster"), nil
+	})
 }
 
 type harness struct {
@@ -94,12 +118,13 @@ type harness struct {
 	t       *testing.T
 	writes  atomic.Int64
 	virtual *fake.Clientset
+	dynamic *dynamicfake.FakeDynamicClient
 	events  *events.FakeRecorder
 	now     time.Time
 }
 
 func newHarness(t *testing.T) *harness {
-	h := &harness{t: t, virtual: fake.NewClientset(), events: events.NewFakeRecorder(100), now: time.Now()}
+	h := &harness{t: t, virtual: fake.NewClientset(), dynamic: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), events: events.NewFakeRecorder(100), now: time.Now()}
 	count := func() { h.writes.Add(1) }
 	counted := interceptor.NewClient(asOperator, interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
@@ -122,6 +147,10 @@ func newHarness(t *testing.T) *harness {
 			count()
 			return c.Delete(ctx, o, opts...)
 		},
+		DeleteAllOf: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteAllOfOption) error {
+			count()
+			return c.DeleteAllOf(ctx, o, opts...)
+		},
 	})
 	h.Reconciler = &Reconciler{
 		Client: counted, APIReader: asOperator, ServiceAccount: operatorAccount,
@@ -129,8 +158,10 @@ func newHarness(t *testing.T) *harness {
 		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
-		ConsoleServiceAccount: "fastcluster-console", Events: h.events,
+		ConsoleServiceAccount: "fastcluster-console", MaxConcurrentUpdates: 5, Events: h.events,
+		ServerNow: func(context.Context) (time.Time, error) { return h.now, nil },
 	}
+	h.VirtualDynamic = h.connectDynamic
 	return h
 }
 
@@ -184,12 +215,14 @@ func (h *harness) controlPlaneUp(name string) {
 	ns := names.SystemNamespace(name)
 	sts := &appsv1.StatefulSet{}
 	h.get(sts, ns, names.ComponentAPIServer)
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+	n := *sts.Spec.Replicas
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
 	objects := []client.Object{sts}
 	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, ns, component)
-		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1}
+		n := *deploy.Spec.Replicas
+		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
 		objects = append(objects, deploy)
 	}
 	for _, obj := range objects {
@@ -274,7 +307,7 @@ func TestTeamIsSetOnce(t *testing.T) {
 			}
 		}
 		vc := cluster(name)
-		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ttl":"9d"}}`))); err != nil {
+		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"lifetime":{"maxAge":"9d"}}}`))); err != nil {
 			t.Errorf("%s: another field: %v", name, err)
 		}
 	}
@@ -409,7 +442,7 @@ func TestSpecRules(t *testing.T) {
 }
 
 func TestReconcileIsIdempotent(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t).withConsole().withGateway()
 	vc := cluster("idem")
 	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerRobot, Name: "ci"}, "payments"
 	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "198.51.100.0/24"}}}
@@ -561,11 +594,7 @@ func TestOwnerStaysOutOfTheVirtualCluster(t *testing.T) {
 
 func TestSettingsReachTheSyncer(t *testing.T) {
 	h := newHarness(t)
-	gateway, err := controlplane.ParseGateway("gateways/shared/https", "apps.example.com", "gateways/app=proxy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.Settings.AppGateway = gateway
+	h.Settings.AppGateway = appGateway(t)
 	for name, value := range map[string]v1alpha1.RoutingGateway{"routed": v1alpha1.RoutingShared, "unrouted": v1alpha1.RoutingNone} {
 		vc := cluster(name)
 		vc.Spec.Routing.Gateway = value
@@ -581,8 +610,8 @@ func TestSettingsReachTheSyncer(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("%s: no --egress in %q", name, command)
 		}
-		var egress []networkingv1.IPBlock
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || !reflect.DeepEqual(egress, translate.DefaultEgress()) {
+		var egress []translate.Allowance
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || len(egress) != 2 || egress[0].CIDR != "0.0.0.0/0" {
 			t.Errorf("%s: egress %+v: %v", name, egress, err)
 		}
 	}
@@ -708,24 +737,6 @@ func TestDeveloperCertificateIsRenewed(t *testing.T) {
 	}
 	if api1.ResourceVersion != api2.ResourceVersion {
 		t.Error("API server certificates were renewed too early")
-	}
-}
-
-func TestTTL(t *testing.T) {
-	h := newHarness(t)
-	vc := cluster("ttl")
-	vc.Spec.TTL = "10d"
-	h.create(vc)
-	if vc := h.mustReconcile("ttl"); meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("expiring too early")
-	}
-	h.now = h.now.Add(4 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); !meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("no warning")
-	}
-	h.now = h.now.Add(7 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); vc.DeletionTimestamp.IsZero() {
-		t.Error("not deleted after the TTL")
 	}
 }
 

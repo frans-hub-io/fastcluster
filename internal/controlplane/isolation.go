@@ -27,22 +27,23 @@ func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
 	return &corev1.ResourceQuota{
 		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), BudgetName, ""),
 		Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{
-			corev1.ResourceRequestsCPU:                b.CPU,
-			corev1.ResourceLimitsCPU:                  b.CPU,
-			corev1.ResourceRequestsMemory:             b.Memory,
-			corev1.ResourceLimitsMemory:               b.Memory,
-			corev1.ResourceRequestsEphemeralStorage:   b.EphemeralStorage,
-			corev1.ResourceLimitsEphemeralStorage:     b.EphemeralStorage,
-			corev1.ResourceRequestsStorage:            b.Storage,
-			corev1.ResourcePods:                       *resource.NewQuantity(int64(b.Pods), resource.DecimalSI),
-			corev1.ResourcePersistentVolumeClaims:     resource.MustParse("100"),
-			corev1.ResourceServices:                   resource.MustParse("200"),
-			corev1.ResourceServicesNodePorts:          resource.MustParse("0"),
-			corev1.ResourceServicesLoadBalancers:      resource.MustParse("0"),
-			corev1.ResourceSecrets:                    resource.MustParse("1000"),
-			corev1.ResourceConfigMaps:                 resource.MustParse("1000"),
-			"count/networkpolicies.networking.k8s.io": resource.MustParse("200"),
-			"count/endpointslices.discovery.k8s.io":   resource.MustParse("400"),
+			corev1.ResourceRequestsCPU:                   b.CPU,
+			corev1.ResourceLimitsCPU:                     b.CPU,
+			corev1.ResourceRequestsMemory:                b.Memory,
+			corev1.ResourceLimitsMemory:                  b.Memory,
+			corev1.ResourceRequestsEphemeralStorage:      b.EphemeralStorage,
+			corev1.ResourceLimitsEphemeralStorage:        b.EphemeralStorage,
+			corev1.ResourceRequestsStorage:               b.Storage,
+			corev1.ResourcePods:                          *resource.NewQuantity(int64(b.Pods), resource.DecimalSI),
+			corev1.ResourcePersistentVolumeClaims:        resource.MustParse("100"),
+			corev1.ResourceServices:                      resource.MustParse("200"),
+			corev1.ResourceServicesNodePorts:             resource.MustParse("0"),
+			corev1.ResourceServicesLoadBalancers:         resource.MustParse("0"),
+			corev1.ResourceSecrets:                       resource.MustParse("1000"),
+			corev1.ResourceConfigMaps:                    resource.MustParse("1000"),
+			"count/networkpolicies.networking.k8s.io":    resource.MustParse("200"),
+			"count/endpointslices.discovery.k8s.io":      resource.MustParse("400"),
+			"count/httproutes.gateway.networking.k8s.io": resource.MustParse("50"),
 		}},
 	}
 }
@@ -83,8 +84,8 @@ func open(label string) metav1.LabelSelector {
 }
 
 // NetworkPolicies returns everything that the host allows. Policies add up, so each part of the product has its own.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
-	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), credentialPolicies(vc, s), routingPolicies(vc, s))
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
+	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), routingPolicies(vc, s))
 }
 
 func inNamespace(namespace string, pods *metav1.LabelSelector) networkingv1.NetworkPolicyPeer {
@@ -118,7 +119,7 @@ func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.
 	apiServer := component(names.ComponentAPIServer)
 	syncer := component(names.ComponentSyncer)
 	dns := component(names.ComponentDNS)
-	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort)
+	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort, corev1.ProtocolTCP, KeysPort)
 	hostDNS := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(metav1.NamespaceSystem, &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}})},
 		Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53),
@@ -151,11 +152,11 @@ func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.
 		policy(system, "default-deny", metav1.LabelSelector{}, nil, nil),
 		policy(system, names.ComponentAPIServer, apiServer,
 			[]networkingv1.NetworkPolicyIngressRule{{
-				From: []networkingv1.NetworkPolicyPeer{
+				From: append([]networkingv1.NetworkPolicyPeer{
 					{PodSelector: &metav1.LabelSelector{}},
 					inNamespace(workload, nil),
 					inNamespace(s.OperatorNamespace, nil),
-				},
+				}, apiGatewayPeers(vc, s)...),
 				Ports: ports(corev1.ProtocolTCP, apiPort),
 			}},
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, {To: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}}, {

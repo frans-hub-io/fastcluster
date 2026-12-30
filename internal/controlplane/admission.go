@@ -37,7 +37,7 @@ var BuiltinGroups = []string{
 	"rbac.authorization.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "storage.k8s.io", "storagemigration.k8s.io",
 }
 
-// SyncerService gives the syncer the address that the virtual API server uses for webhooks and as every node.
+// SyncerService gives the syncer the address that the virtual API server uses for webhooks, keys and as every node.
 func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 	port := func(name string, number int32) corev1.ServicePort {
 		return corev1.ServicePort{Name: name, Protocol: corev1.ProtocolTCP, Port: number, TargetPort: intstr.FromInt32(number)}
@@ -47,7 +47,7 @@ func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: Labels(vc, names.ComponentSyncer),
-			Ports:    []corev1.ServicePort{port("webhook", WebhookPort), port("streaming", StreamingPort)},
+			Ports:    []corev1.ServicePort{port("webhook", WebhookPort), port("streaming", StreamingPort), port("keys", KeysPort)},
 		},
 	}
 }
@@ -58,6 +58,8 @@ type staticInput struct {
 	dir, host string
 	servingCA []byte
 	client    pki.KeyPair
+	// routes says whether the syncer needs the HTTPRoute kind.
+	routes bool
 }
 
 // staticFiles are the files of the admission configuration: the key in the Secret, the path below the directory and the
@@ -68,17 +70,18 @@ var staticFiles = []struct {
 }{
 	{"admission.yaml", "admission.yaml", admissionConfiguration},
 	{"policies.yaml", "policies/policies.yaml", builtinPolicies},
+	{"warnings.yaml", "warnings/warnings.yaml", warningWebhook},
 	{"webhook-client.yaml", "webhook-client.yaml", webhookClient},
 	{"webhooks.yaml", "webhooks/webhooks.yaml", serviceWebhook},
 }
 
 // AdmissionFiles returns the admission configuration of the virtual API server, by the key in its Secret. The objects in
 // it are loaded from files, so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
-// is the address and port of the webhook.
-func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair) map[string][]byte {
+// is the address and port of the webhook. routes adds what a cluster with application addresses needs.
+func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair, routes bool) map[string][]byte {
 	out := map[string][]byte{}
 	for _, file := range staticFiles {
-		out[file.key] = file.build(staticInput{dir, host, servingCA, client})
+		out[file.key] = file.build(staticInput{dir, host, servingCA, client, routes})
 	}
 	return out
 }
@@ -112,6 +115,12 @@ plugins:
     kind: WebhookAdmissionConfiguration
     kubeConfigFile: %[1]s/webhook-client.yaml
     staticManifestsDir: %[1]s/webhooks
+- name: ValidatingAdmissionWebhook
+  configuration:
+    apiVersion: apiserver.config.k8s.io/v1
+    kind: WebhookAdmissionConfiguration
+    kubeConfigFile: %[1]s/webhook-client.yaml
+    staticManifestsDir: %[1]s/warnings
 - name: ValidatingAdmissionPolicy
   configuration:
     apiVersion: apiserver.config.k8s.io/v1
@@ -160,13 +169,56 @@ webhooks:
 `, in.host, base64.StdEncoding.EncodeToString(in.servingCA))
 }
 
-// builtinPolicies guard the API groups of Kubernetes, the resources of running Pods and our finalizer.
-func builtinPolicies(staticInput) []byte {
+// warningWebhook tells developers what the host will refuse. Nobody reads the warnings of a controller, and without these
+// requests a slow syncer does not slow the controllers down.
+func warningWebhook(in staticInput) []byte {
+	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: warnings.static.k8s.io
+webhooks:
+- name: warnings.fastcluster.franshub.io
+  admissionReviewVersions: [v1]
+  clientConfig:
+    url: https://%s/warnings
+    caBundle: %s
+  failurePolicy: Ignore
+  sideEffects: None
+  timeoutSeconds: 3
+  matchConditions:
+  - name: not-a-controller
+    expression: "request.userInfo.username != '%s' && !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')"
+  rules:
+  - apiGroups: [""]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [pods, replicationcontrollers, podtemplates, persistentvolumeclaims, services]
+  - apiGroups: [apps]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+  - apiGroups: [batch]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [jobs, cronjobs]
+  - apiGroups: [networking.k8s.io]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [networkpolicies, ingresses]
+  - apiGroups: [gateway.networking.k8s.io]
+    apiVersions: [v1]
+    operations: [CREATE, UPDATE]
+    resources: [httproutes]
+`, in.host, base64.StdEncoding.EncodeToString(in.servingCA), SyncerUser)
+}
+
+// builtinPolicies guard the API groups of Kubernetes, the resources of running Pods, our finalizer and HTTPRoute.
+func builtinPolicies(in staticInput) []byte {
 	quoted := make([]string, len(BuiltinGroups))
 	for i, group := range BuiltinGroups {
 		quoted[i] = "'" + group + "'"
 	}
-	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+	out := fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: builtin-apis.static.k8s.io
@@ -244,4 +296,8 @@ spec:
   policyName: finalizer.static.k8s.io
   validationActions: [Deny]
 `, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer)
+	if in.routes {
+		out = append(out, routePolicy...)
+	}
+	return out
 }

@@ -18,14 +18,29 @@ const (
 	LabelComponent = Prefix + "component"
 	// LabelWorkload marks the namespaces that the host admission policies guard.
 	LabelWorkload = Prefix + "workload"
+	// LabelSystem marks the namespaces from which the Gateway for API addresses accepts routes.
+	LabelSystem = Prefix + "system"
 	// LabelRetained marks a namespace kept for its volumes.
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
 	AnnotationOwner = Prefix + "owner"
+	// AnnotationLastActivity is when somebody last used a VirtualCluster. The console or an administrator writes it.
+	AnnotationLastActivity = Prefix + "last-activity"
+	// AnnotationRouteDomain and AnnotationRouteParent, as <namespace>/<name>/<listener>, are on the namespace of a cluster with
+	// application addresses. The host admission policy compares routes with them.
+	AnnotationRouteDomain = Prefix + "route-domain"
+	AnnotationRouteParent = Prefix + "route-parent"
 	// AnnotationSpecHash records the hash of the desired object.
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
 	AnnotationPKIHash = Prefix + "pki-hash"
+	// AnnotationRevision is on the API server and records the hash of the Pod templates of the whole control plane.
+	AnnotationRevision = Prefix + "revision"
+	// AnnotationInputs is next to it and tells a change of the cluster from a change of the operator.
+	AnnotationInputs = Prefix + "inputs"
+	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
+	// admission policy for NetworkPolicies reads it.
+	AnnotationEgress = Prefix + "egress"
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 
@@ -50,6 +65,8 @@ const (
 	StatePVC = "state"
 	// PKISecret holds the CA keys. No Pod mounts it.
 	PKISecret = "pki"
+	// CredentialKeySecret holds the key that signs credentials, in the namespace of the operator. The console mounts it.
+	CredentialKeySecret = "fastcluster-credential-key"
 	// KubeconfigSecret holds the developer kubeconfig.
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.
@@ -59,6 +76,11 @@ const (
 	StateHeld        = "held"
 	StateHeldCount   = "heldCount"
 	StateAcceptToken = "acceptToken"
+	StateRefused     = "refused"
+	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.
+	MaxRefused = 20
+	// GatewayPolicy is the NetworkPolicy that lets the shared Gateway reach the Pods of a cluster.
+	GatewayPolicy = "workload-gateway"
 	// DNSService is the Service of the virtual DNS server.
 	DNSService = "kube-dns"
 

@@ -63,22 +63,17 @@ type VirtualClusterSpec struct {
 	// +optional
 	DNS DNS `json:"dns,omitempty"`
 
-	// Egress says what the developer's Pods may reach outside the cluster. The field has no effect yet.
+	// Egress says what the developer's Pods may reach outside the cluster.
 	// +kubebuilder:default={internet: true}
 	Egress Egress `json:"egress,omitempty"`
 
-	// Routing gives applications an address on a Gateway of the host. The field has no effect yet.
+	// Routing gives applications an address on a Gateway of the host.
 	// +kubebuilder:default={gateway: "None"}
 	Routing Routing `json:"routing,omitempty"`
 
-	// Lifetime says when the cluster ends by itself. The field has no effect yet, use ttl.
+	// Lifetime says when the cluster ends by itself.
 	// +optional
 	Lifetime Lifetime `json:"lifetime,omitempty"`
-
-	// TTL is the lifetime counted from creation, in hours or days, for example 90d. Unset means no expiry.
-	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
-	// +optional
-	TTL string `json:"ttl,omitempty"`
 
 	// DeletionPolicy selects what survives deletion of the VirtualCluster.
 	// +kubebuilder:default={persistentVolumeClaims: "Retain"}
@@ -235,6 +230,14 @@ type EgressPort struct {
 	EndPort *int32 `json:"endPort,omitempty"`
 }
 
+// Last returns the last port of the range.
+func (p EgressPort) Last() int32 {
+	if p.EndPort == nil {
+		return p.Port
+	}
+	return *p.EndPort
+}
+
 // RoutingGateway selects the Gateway for application addresses.
 // +kubebuilder:validation:Enum=None;Shared
 type RoutingGateway string
@@ -253,6 +256,15 @@ type Routing struct {
 	Gateway RoutingGateway `json:"gateway,omitempty"`
 }
 
+// ObservedLifetime is a lifetime and when it was changed.
+type ObservedLifetime struct {
+	Lifetime `json:",inline"`
+	// ChangedAt is when the operator first saw this lifetime on a cluster that was created with another one. The cluster
+	// is not deleted in the 24 hours after it.
+	// +optional
+	ChangedAt *metav1.Time `json:"changedAt,omitempty"`
+}
+
 // Period is a time in hours or days, for example 12h or 30d.
 // +kubebuilder:validation:MaxLength=7
 // +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
@@ -261,7 +273,7 @@ type Period string
 // Lifetime says when a cluster ends by itself. Without a field set it does not.
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0, size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith('d') ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) - 1)) * (self.maxAge.endsWith('d') ? 24 : 1)",message="idleTimeout must not be above maxAge"
 type Lifetime struct {
-	// IdleTimeout ends the cluster after this time without activity.
+	// IdleTimeout ends the cluster after this time without activity and a notice period.
 	// +optional
 	IdleTimeout Period `json:"idleTimeout,omitempty"`
 	// MaxAge ends the cluster at this age.
@@ -371,7 +383,8 @@ type VirtualClusterStatus struct {
 	// Used is the budget in use, copied from the host ResourceQuota.
 	// +optional
 	Used corev1.ResourceList `json:"used,omitempty"`
-	// ExpiresAt is when the cluster will be deleted because of its lifetime.
+	// ExpiresAt is when the lifetime of the cluster is over. An idle cluster is deleted later when its notice period is
+	// not over by then.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// ExpiryReason says which rule sets expiresAt.
@@ -383,6 +396,9 @@ type VirtualClusterStatus struct {
 	// IdleNoticeSince is when the notice period before a deletion for idleness began.
 	// +optional
 	IdleNoticeSince *metav1.Time `json:"idleNoticeSince,omitempty"`
+	// Lifetime is the lifetime that the operator has seen last.
+	// +optional
+	Lifetime *ObservedLifetime `json:"lifetime,omitempty"`
 	// Routing lists the addresses of applications.
 	// +optional
 	Routing *RoutingStatus `json:"routing,omitempty"`

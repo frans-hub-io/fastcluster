@@ -5,6 +5,8 @@ package syncer
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,10 +15,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -124,10 +130,10 @@ func TestHostPolicyForSyncer(t *testing.T) {
 		"to the syncer":            {to(system("syncer")), "as destinations in another namespace"},
 		"to another namespace":     {to(networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{}, PodSelector: &metav1.LabelSelector{}}), "as destinations in another namespace"},
 		"to API server, any port":  {anyPort, "as destinations in another namespace"},
-		"to all addresses":         {to(block("0.0.0.0/0")), "private and link-local"},
-		"to a range with one left": {to(block("0.0.0.0/0", private[1:]...)), "private and link-local"},
-		"to a private address":     {to(block("192.168.7.0/24")), "private and link-local"},
-		"to all IPv6":              {to(block("::/0")), "private and link-local"},
+		"to all addresses":         {to(block("0.0.0.0/0")), "spec.egress"},
+		"to a range with one left": {to(block("0.0.0.0/0", private[1:]...)), "spec.egress"},
+		"to a private address":     {to(block("192.168.7.0/24")), "spec.egress"},
+		"to all IPv6":              {to(block("::/0")), "spec.egress"},
 	} {
 		c.spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
 		err := syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
@@ -150,6 +156,136 @@ func TestHostPolicyForSyncer(t *testing.T) {
 			t.Errorf("%s of a policy of the operator: %v", name, err)
 		}
 	}
+}
+
+// TestHostPolicyFollowsEgress uses the rights of the syncer directly too. The allowance comes from the namespace, which
+// the syncer cannot change.
+func TestHostPolicyFollowsEgress(t *testing.T) {
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
+	settings := controlplane.Settings{HostCIDRs: []string{"10.1.0.0/16", "2001:db8:1::/48"}}
+	allow := func(egress v1alpha1.Egress) []translate.Allowance {
+		t.Helper()
+		vc.Spec.Egress = egress
+		allowed, problems := controlplane.Egress(vc, settings, []string{"10.96.0.0/12"})
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		live := &corev1.Namespace{}
+		w.must(w.host.Get(t.Context(), client.ObjectKey{Name: w.workload()}, live))
+		live.Annotations = controlplane.Namespaces(vc, settings, allowed)[1].Annotations
+		w.must(w.host.Update(t.Context(), live))
+		return allowed
+	}
+	try := func(spec networkingv1.NetworkPolicySpec, annotations map[string]string) error {
+		spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
+		all := map[string]string{translate.AnnotationUID: "u"}
+		maps.Copy(all, annotations)
+		return syncer.Create(t.Context(), &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.workload(), Name: "p", Annotations: all}, Spec: spec,
+		}, client.DryRunAll)
+	}
+	to := func(ports []networkingv1.NetworkPolicyPort, cidr string, except ...string) networkingv1.NetworkPolicySpec {
+		return networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{{
+			To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: cidr, Except: except}}}, Ports: ports,
+		}}}
+	}
+	tcp := func(first, last int32) networkingv1.NetworkPolicyPort {
+		p := networkingv1.NetworkPolicyPort{Port: new(intstr.FromInt32(first))}
+		if last > first {
+			p.EndPort = &last
+		}
+		return p
+	}
+	type ports = []networkingv1.NetworkPolicyPort
+	sql := ports{tcp(5432, 0)}
+
+	allow(v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{
+		{CIDR: "10.0.0.0/8", Ports: []v1alpha1.EgressPort{{Protocol: "TCP", Port: 5432}, {Protocol: "TCP", Port: 8000, EndPort: new(int32(8099))}}},
+		{CIDR: "198.51.100.0/24"},
+		{CIDR: "2001:db8::/32"},
+	}})
+	const refused = "spec.egress of the cluster"
+	closed := func(spec networkingv1.NetworkPolicySpec) bool {
+		err := try(spec, nil)
+		return err != nil && strings.Contains(err.Error(), refused)
+	}
+	w.eventually("the host knows the allowance", func() bool { return closed(to(nil, "203.0.113.0/24")) })
+	for name, c := range map[string]struct {
+		spec   networkingv1.NetworkPolicySpec
+		reason string
+	}{
+		"the whole entry":            {to(ports{tcp(5432, 0), tcp(8000, 8099)}, "10.0.0.0/8", "10.1.0.0/16", "10.96.0.0/12"), ""},
+		"a part of it":               {to(ports{tcp(8010, 8020)}, "10.2.0.0/16"), ""},
+		"an entry with every port":   {to(ports{tcp(1, 65535), {Protocol: new(corev1.ProtocolSCTP)}}, "198.51.100.7/32"), ""},
+		"a wider exception":          {to(sql, "10.0.0.0/8", "10.0.0.0/14", "10.96.0.0/11"), ""},
+		"IPv6":                       {to(nil, "2001:db8::/32", "2001:db8:1::/48"), ""},
+		"every port":                 {to(nil, "10.2.0.0/16"), refused},
+		"another port":               {to(ports{tcp(5433, 0)}, "10.2.0.0/16"), refused},
+		"one of two ports":           {to(ports{tcp(5432, 0), tcp(22, 0)}, "10.2.0.0/16"), refused},
+		"a range that starts before": {to(ports{tcp(7999, 8001)}, "10.2.0.0/16"), refused},
+		"a range that ends after":    {to(ports{tcp(8099, 8100)}, "10.2.0.0/16"), refused},
+		"another protocol":           {to(ports{{Protocol: new(corev1.ProtocolUDP), Port: new(intstr.FromInt32(5432))}}, "10.2.0.0/16"), refused},
+		"a whole protocol":           {to(ports{{Protocol: new(corev1.ProtocolTCP)}}, "10.2.0.0/16"), refused},
+		"a port with a name":         {to(ports{{Port: new(intstr.FromString("sql"))}}, "10.2.0.0/16"), refused},
+		"without the exceptions":     {to(sql, "10.0.0.0/8"), refused},
+		"with one exception":         {to(sql, "10.0.0.0/8", "10.1.0.0/16"), refused},
+		"a part of an exception":     {to(sql, "10.0.0.0/8", "10.1.0.0/17", "10.96.0.0/12"), refused},
+		"a node":                     {to(sql, "10.1.0.5/32"), refused},
+		"a node over IPv6":           {to(nil, "2001:db8:1::5/128"), refused},
+		"a wider range":              {to(nil, "198.51.0.0/16"), refused},
+		"another range":              {to(nil, "203.0.113.0/24"), refused},
+		"the internet":               {to(nil, "0.0.0.0/0", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"), refused},
+		"metadata":                   {to(nil, "169.254.169.254/32"), refused},
+	} {
+		err := try(c.spec, nil)
+		if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	open := map[string]string{names.AnnotationEgress: "0.0.0.0/0;;"}
+	if err := try(to(nil, "203.0.113.0/24"), open); err == nil || !strings.Contains(err.Error(), refused) {
+		t.Errorf("an allowance on the policy itself: %v", err)
+	}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: w.workload()}}
+	body := []byte(`{"metadata":{"annotations":{"` + names.AnnotationEgress + `":"0.0.0.0/0;;"}}}`)
+	if err := syncer.Patch(t.Context(), namespace, client.RawPatch(types.MergePatchType, body)); !apierrors.IsForbidden(err) {
+		t.Errorf("the syncer changes its allowance: %v", err)
+	}
+
+	// The largest allowance that the CRD takes must fit into the cost limit of a policy.
+	settings.HostCIDRs = nil
+	for i := range 16 {
+		settings.HostCIDRs = append(settings.HostCIDRs, fmt.Sprintf("10.%d.0.0/16", i))
+	}
+	full := v1alpha1.Egress{Internet: new(true)}
+	for i := range 32 {
+		entry := v1alpha1.EgressRange{CIDR: fmt.Sprintf("%d.0.0.0/8", 20+i)}
+		if i == 0 {
+			entry.CIDR = "10.0.0.0/8"
+		}
+		for j := range int32(8) {
+			entry.Ports = append(entry.Ports, v1alpha1.EgressPort{Protocol: "TCP", Port: 1000 * (j + 1), EndPort: new(1000*(j+1) + 99)})
+		}
+		full.Allow = append(full.Allow, entry)
+	}
+	w.Egress = allow(full)
+	w.eventually("the host knows the full allowance", func() bool { return try(to(nil, "203.0.113.0/24"), nil) == nil })
+	virtual := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "p"}, Spec: networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{
+		{}, {To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}}},
+	}}}
+	host, _ := translate.NetworkPolicy(virtual, nil, w.options())
+	if n := len(host.Spec.Egress); n < 60 {
+		t.Fatalf("%d rules", n)
+	}
+	if err := try(host.Spec, nil); err != nil {
+		t.Errorf("a translated policy: %v", err)
+	}
+
+	w.must(w.host.Patch(t.Context(), namespace, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":null}}`))))
+	w.eventually("without an allowance everything is closed", func() bool { return closed(to(nil, "203.0.113.0/24")) })
 }
 
 func TestEndpointSlices(t *testing.T) {

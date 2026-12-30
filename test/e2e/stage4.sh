@@ -224,7 +224,7 @@ spec: {podSelector: {}, policyTypes: [Egress], egress: [$1]}
 YAML
 }
 check "the host refuses a wide policy of the syncer" value_has "a rule must name its peers" as_policy '{}'
-check "the host refuses a private range from the syncer" value_has "private and link-local ranges are closed" as_policy '{to: [{ipBlock: {cidr: 10.0.0.0/8}}]}'
+check "the host refuses a private range from the syncer" value_has "that spec.egress of the cluster allows" as_policy '{to: [{ipBlock: {cidr: 10.0.0.0/8}}]}'
 check "the syncer cannot remove the isolation" value_has "only translated NetworkPolicies" as_syncer "$A" delete networkpolicy workload
 
 echo "== EndpointSlices"

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/controller"
@@ -44,6 +45,7 @@ func run() error {
 		console     string
 		settings    controlplane.Settings
 		hostCIDRs   string
+		consoleURL  string
 		lease       string
 		updates     int
 		apiGateway  gatewayFlags
@@ -59,10 +61,10 @@ func run() error {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
 	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
-	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; not used yet")
-	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
-	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; not used yet")
-	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time; not used yet")
+	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
+	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time")
+	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; no cluster ends for idleness while it is old")
+	flag.StringVar(&consoleURL, "console-url", "", "public URL of the console, https only; virtual API servers accept its credentials")
 	apiGateway.register("api", "virtual API servers")
 	appGateway.register("app", "applications")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
@@ -89,6 +91,9 @@ func run() error {
 	if settings.HostCIDRs, err = controlplane.ParseCIDRs(hostCIDRs); err != nil {
 		return fmt.Errorf("--host-cidrs: %w", err)
 	}
+	if settings.ConsoleURL, err = controlplane.ParseConsoleURL(consoleURL); err != nil {
+		return fmt.Errorf("--console-url: %w", err)
+	}
 	if settings.APIGateway, err = controlplane.ParseGateway(apiGateway.listener, apiGateway.domain, apiGateway.pods); err != nil {
 		return fmt.Errorf("--api-gateway: %w", err)
 	}
@@ -102,7 +107,7 @@ func run() error {
 	settings.OperatorNamespace = namespace
 
 	scheme := runtime.NewScheme()
-	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme), gatewayv1.Install(scheme)); err != nil {
 		return err
 	}
 	cacheOptions, err := controller.CacheOptions()
@@ -133,8 +138,10 @@ func run() error {
 		ServiceAccount:        serviceAccount,
 		Settings:              settings,
 		VirtualClient:         controller.ConnectVirtual,
+		VirtualDynamic:        controller.ConnectVirtualDynamic,
 		ConsoleServiceAccount: console,
 		ConsoleLease:          lease,
+		ServerNow:             controller.ServerTime(mgr.GetClient(), namespace),
 		MaxConcurrentUpdates:  updates,
 		Events:                mgr.GetEventRecorder("fastcluster"),
 		Now:                   time.Now,
@@ -152,7 +159,7 @@ func run() error {
 type gatewayFlags struct{ listener, domain, pods string }
 
 func (g *gatewayFlags) register(prefix, target string) {
-	flag.StringVar(&g.listener, prefix+"-gateway", "", "Gateway for the addresses of "+target+", as <namespace>/<name>/<listener>; not used yet")
-	flag.StringVar(&g.domain, prefix+"-domain", "", "domain of the addresses of "+target+"; not used yet")
-	flag.StringVar(&g.pods, prefix+"-gateway-pods", "", "Pods of that Gateway, as <namespace>/<label selector>; not used yet")
+	flag.StringVar(&g.listener, prefix+"-gateway", "", "Gateway for the addresses of "+target+", as <namespace>/<name>/<listener>")
+	flag.StringVar(&g.domain, prefix+"-domain", "", "domain of the addresses of "+target)
+	flag.StringVar(&g.pods, prefix+"-gateway-pods", "", "Pods of that Gateway, as <namespace>/<label selector>")
 }

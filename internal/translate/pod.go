@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -62,7 +61,9 @@ type Options struct {
 	// APIServer and DNS are the servers of the control plane, for network policies.
 	APIServer, DNS SystemPod
 	// Egress is what Pods may reach outside the cluster. A virtual policy can only narrow it.
-	Egress []networkingv1.IPBlock
+	Egress []Allowance
+	// Addresses are for the routes of applications.
+	Addresses Addresses
 	// ServiceLinks is the host ConfigMap with the service link variables of the Pod's namespace.
 	ServiceLinks string
 }
@@ -199,6 +200,7 @@ func take[T any](src *T) T {
 	return v
 }
 
+// deny refuses a field. The reason is a constant: warnings repeat it, and they must not contain text of the object.
 func (t *translator) deny(path *field.Path, reason string) {
 	t.errs = append(t.errs, field.Forbidden(path, reason))
 }

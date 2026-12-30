@@ -4,6 +4,7 @@
 package translate
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -28,12 +30,23 @@ const (
 	apiPort     = 443
 )
 
-// closedRanges are never reachable from developer Pods, except for the Pods and servers of their own cluster.
+// closedRanges are not part of the internet. Only an entry of spec.egress.allow opens an address in them.
 var closedRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"}
 
-// DefaultEgress is what developer Pods may reach outside their cluster: every address that is not in a closed range. The
-// host isolation and the translation of virtual policies both start from it.
-func DefaultEgress() []networkingv1.IPBlock {
+// Allowance is a range of addresses outside the cluster that developer Pods may reach.
+type Allowance struct {
+	networkingv1.IPBlock
+	// Ports limits the range to these ports. Empty means every port.
+	Ports []v1alpha1.EgressPort `json:"ports,omitempty"`
+}
+
+// Rule returns the host rule that opens the range.
+func (a Allowance) Rule() networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &a.IPBlock}}, Ports: hostPorts(a.Ports)}
+}
+
+// Internet is every address that is not in a closed range.
+func Internet() []networkingv1.IPBlock {
 	v4, v6 := networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, networkingv1.IPBlock{CIDR: "::/0"}
 	for _, closed := range closedRanges {
 		if netip.MustParsePrefix(closed).Addr().Is4() {
@@ -141,7 +154,7 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 			rules := t.block(*peer.IPBlock, ports)
 			blocks = append(blocks, rules...)
 			if len(rules) == 0 && !(toAPI && single(peer.IPBlock.CIDR)) {
-				t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "Pods of this cluster may not reach these addresses; select Pods by label"))
+				t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "Pods of this cluster may not reach these addresses on these ports; select Pods by label"))
 			}
 			continue
 		}
@@ -227,21 +240,78 @@ func matches(in *metav1.LabelSelector, set map[string]string) bool {
 	return err == nil && s.Matches(labels.Set(set))
 }
 
-// block returns what an address block shares with the allowed ranges, and nothing when it is outside all of them.
+// block returns what an address block and its ports share with the allowance, and nothing when that is empty.
 func (t *policyTranslator) block(in networkingv1.IPBlock, ports []networkingv1.NetworkPolicyPort) []policyRule {
 	var out []policyRule
 	for _, allowed := range t.opts.Egress {
-		if shared := intersect(in, allowed); shared != nil {
-			out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{{IPBlock: shared}}, ports})
+		shared := Intersect(in, allowed.IPBlock)
+		sharedPorts, some := intersectPorts(ports, allowed.Ports)
+		if shared != nil && some {
+			out = append(out, policyRule{[]networkingv1.NetworkPolicyPeer{{IPBlock: shared}}, sharedPorts})
 		}
 	}
 	return out
 }
 
-// intersect takes the narrower range and the exceptions of both.
-func intersect(a, b networkingv1.IPBlock) *networkingv1.IPBlock {
-	first, errA := netip.ParsePrefix(a.CIDR)
-	second, errB := netip.ParsePrefix(b.CIDR)
+// intersectPorts returns the ports that both lists allow. An empty list means every port, so the second result says
+// whether anything is left. A name belongs to a Pod and matches no port of a limited range.
+func intersectPorts(ports []networkingv1.NetworkPolicyPort, allowed []v1alpha1.EgressPort) ([]networkingv1.NetworkPolicyPort, bool) {
+	if len(allowed) == 0 {
+		return ports, true
+	}
+	if len(ports) == 0 {
+		return hostPorts(allowed), true
+	}
+	var shared []v1alpha1.EgressPort
+	for _, p := range ports {
+		first, last := int32(1), int32(65535)
+		if p.Port != nil {
+			if p.Port.Type != intstr.Int {
+				continue
+			}
+			first, last = p.Port.IntVal, p.Port.IntVal
+			if p.EndPort != nil {
+				last = *p.EndPort
+			}
+		}
+		for _, a := range allowed {
+			if p.Protocol != nil && *p.Protocol != a.Protocol || p.Protocol == nil && a.Protocol != corev1.ProtocolTCP {
+				continue
+			}
+			from, to := max(first, a.Port), min(last, a.Last())
+			if from <= to {
+				shared = append(shared, v1alpha1.EgressPort{Protocol: a.Protocol, Port: from, EndPort: &to})
+			}
+		}
+	}
+	return hostPorts(shared), len(shared) > 0
+}
+
+func hostPorts(in []v1alpha1.EgressPort) []networkingv1.NetworkPolicyPort {
+	var out []networkingv1.NetworkPolicyPort
+	for _, p := range in {
+		port := networkingv1.NetworkPolicyPort{Protocol: &p.Protocol, Port: new(intstr.FromInt32(p.Port))}
+		if p.Last() > p.Port {
+			port.EndPort = new(p.Last())
+		}
+		out = append(out, port)
+	}
+	return out
+}
+
+// parsePrefix refuses IPv4 addresses in IPv6 form. Other programs read them as IPv4, so they would match no exception here.
+func parsePrefix(text string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(text)
+	if err == nil && prefix.Addr().Is4In6() {
+		err = fmt.Errorf("%q is an IPv4 address in IPv6 form", text)
+	}
+	return prefix.Masked(), err
+}
+
+// Intersect takes the narrower range and the exceptions of both. It returns nil when nothing is left.
+func Intersect(a, b networkingv1.IPBlock) *networkingv1.IPBlock {
+	first, errA := parsePrefix(a.CIDR)
+	second, errB := parsePrefix(b.CIDR)
 	if errA != nil || errB != nil || !first.Overlaps(second) {
 		return nil
 	}
@@ -251,7 +321,7 @@ func intersect(a, b networkingv1.IPBlock) *networkingv1.IPBlock {
 	}
 	var except []netip.Prefix
 	for _, text := range slices.Concat(a.Except, b.Except) {
-		e, err := netip.ParsePrefix(text)
+		e, err := parsePrefix(text)
 		if err != nil || within(narrow, e) {
 			return nil
 		}
