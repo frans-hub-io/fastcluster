@@ -83,7 +83,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect. */
+        /** @description A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. clusterEnds is set when the cluster itself is deleted soon. Issuing a credential counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect. */
         post: operations["issue_credential"];
         delete?: never;
         options?: never;
@@ -117,7 +117,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update. */
+        /** @description Records that the cluster is still in use, at most once in five minutes. That moves expiresAt when expiryReason is Idle, at most to maxAge of the cluster, and nothing else moves it. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update. */
         post: operations["keep_cluster"];
         delete?: never;
         options?: never;
@@ -491,7 +491,11 @@ export interface components {
         };
         /** @enum {string} */
         CallerKind: "user" | "token" | "apiToken";
-        /** @description expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end. */
+        /**
+         * @description expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a
+         *     credential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the
+         *     two.
+         */
         Cluster: {
             actions: components["schemas"]["Actions"];
             budget: components["schemas"]["Budget"];
@@ -502,9 +506,13 @@ export interface components {
             endpoint?: string | null;
             /** Format: date-time */
             expiresAt?: string | null;
+            expiring: boolean;
+            expiryReason?: components["schemas"]["ExpiryReason"] | null;
+            idleTimeout?: string | null;
             kubernetesVersion?: string | null;
             /** Format: date-time */
             lastActivity?: string | null;
+            maxAge?: string | null;
             name: string;
             own: boolean;
             owner: string;
@@ -515,6 +523,11 @@ export interface components {
             team?: string | null;
             used?: components["schemas"]["Usage"] | null;
             volumes: components["schemas"]["VolumePolicy"];
+        };
+        ClusterEnd: {
+            /** Format: date-time */
+            at: string;
+            reason: components["schemas"]["ExpiryReason"];
         };
         ClusterList: {
             items: components["schemas"]["Cluster"][];
@@ -577,6 +590,7 @@ export interface components {
             token: string;
         };
         Credential: {
+            clusterEnds?: components["schemas"]["ClusterEnd"] | null;
             /** Format: date-time */
             expiresAt: string;
             token: string;
@@ -612,9 +626,13 @@ export interface components {
         EventList: {
             items: components["schemas"]["Event"][];
         };
+        /**
+         * @description MaxAge: the cluster reaches the greatest age of its profile, and nothing moves that end. Idle: nobody uses it; a
+         *     credential or keeping it moves the end.
+         * @enum {string}
+         */
+        ExpiryReason: "MaxAge" | "Idle";
         Features: {
-            /** @description Whether keeping a cluster has an effect that is worth showing. */
-            keep: boolean;
             mcp: boolean;
             oidc: boolean;
         };
@@ -733,6 +751,9 @@ export interface components {
         Profile: {
             budget: components["schemas"]["Budget"];
             description: string;
+            /** @description A cluster that nobody uses for so long is deleted earlier. */
+            idleTimeout?: string | null;
+            /** @description The greatest age of a cluster. */
             maxAge: string;
             name: string;
             podSecurity: string;

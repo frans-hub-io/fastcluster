@@ -362,6 +362,13 @@ impl Session {
                 "fastcluster: the credential is not kept for the next command: {e}"
             ));
         }
+        if let Some(end) = answer
+            .body
+            .get("clusterEnds")
+            .and_then(|e| end_of(e, "at", "reason"))
+        {
+            say(&format!("fastcluster: the cluster {cluster} {end}"));
+        }
         print_credential(&new)
     }
 
@@ -369,10 +376,13 @@ impl Session {
         let cluster = cluster_name(cluster)?;
         let (client, who) = self.signed_in()?;
         let path = format!("/api/v1/clusters/{cluster}/keep");
-        client.call(Method::POST, &path, &who, None)?;
+        let answer = client.call(Method::POST, &path, &who, None)?;
         say(&format!(
             "The console has recorded that {cluster} is still in use."
         ));
+        if let Some(end) = end_of(&answer.body, "expiresAt", "expiryReason") {
+            say(&format!("It {end}"));
+        }
         Ok(())
     }
 
@@ -522,6 +532,18 @@ fn received(a: &Answer, now: i64) -> Option<Credential> {
     })
 }
 
+/// When a cluster is deleted and what helps, on one line.
+fn end_of(v: &Value, at: &str, reason: &str) -> Option<String> {
+    let at = v.get(at)?.as_str()?;
+    unix(at)?;
+    let what = match v.get(reason)?.as_str()? {
+        "Idle" => "unless somebody uses or keeps it before",
+        "MaxAge" => "because of its age; nothing moves that end, so copy what you need",
+        _ => return None,
+    };
+    Some(format!("is deleted at {} {what}.", clean(at)))
+}
+
 fn print_credential(c: &Credential) -> Result<()> {
     let answer = json!({
         "apiVersion": crate::EXEC_API,
@@ -655,6 +677,19 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_end_of_a_cluster_is_one_line_without_foreign_text() {
+        let line =
+            |at: &str, reason: &str| end_of(&json!({"at": at, "reason": reason}), "at", "reason");
+        let end = "2026-01-02T03:04:05Z";
+        let age = line(end, "MaxAge").unwrap();
+        assert!(age.contains(end) && age.contains("nothing moves"), "{age}");
+        assert!(line(end, "Idle").unwrap().contains("keeps it"));
+        assert_eq!(line(end, "Other"), None);
+        assert_eq!(line("soon\nfake: line", "Idle"), None);
+        assert_eq!(end_of(&Value::Null, "at", "reason"), None);
     }
 
     #[test]

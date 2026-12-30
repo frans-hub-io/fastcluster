@@ -167,6 +167,7 @@ impl Db {
             .iter()
             .chain(crate::identity::SCHEMA)
             .chain(crate::logins::SCHEMA)
+            .chain(crate::notices::SCHEMA)
         {
             sqlx::query(*statement).execute(&mut *tx).await?;
         }

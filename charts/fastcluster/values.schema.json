@@ -358,6 +358,48 @@
             }
           }
         },
+        "notifications": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "webhook": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^(https://[^/@]+(/.*)?)?$"
+                },
+                "existingSecret": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "caKey": {
+                  "type": "string"
+                }
+              },
+              "if": {
+                "required": ["url"],
+                "properties": {
+                  "url": {
+                    "minLength": 1
+                  }
+                }
+              },
+              "then": {
+                "required": ["existingSecret"],
+                "properties": {
+                  "existingSecret": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
         "profiles": {
           "type": "array",
           "minItems": 1,

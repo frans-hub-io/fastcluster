@@ -134,11 +134,72 @@ does not answer a create in time, the console looks for the cluster and reports 
 
 ### Lifetime
 
-The profile sets it, not the caller. `maxAge` becomes `spec.lifetime.maxAge`: the cluster is deleted at that age and
-nothing moves the end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs
-the cluster, at most once in five minutes. `idleTimeout` of a profile is checked but not yet passed to the operator, so
-the interface shows no such deadline and no **Keep** button. `features.keep` of `GET /api/v1/info` switches both on; REST
-and MCP have the action already.
+The profile sets it, not the caller. A profile needs `maxAge`, the greatest age, and can have `idleTimeout`, the time without
+use, which is not above `maxAge`. Both go into `spec.lifetime` when the cluster is created. A later change of the profile
+changes no existing cluster.
+
+| `expiryReason` | The cluster is deleted | What helps |
+|---|---|---|
+| `MaxAge` | at its greatest age | Nothing moves this end. Copy what you need |
+| `Idle` | when nobody has used it for `idleTimeout`, after a notice period | A new credential, **Keep**, or a new owner. That moves the end, at most to the greatest age |
+
+**Keep** (`POST /api/v1/clusters/{name}/keep`, MCP `keep_cluster`, `fastcluster keep`) and the other two record the activity in
+the annotation `fastcluster.franshub.io/last-activity`, at most once in five minutes. Reading does not count, and nothing that
+happens in the cluster does. The interface shows **Keep** for a cluster with `idleTimeout`.
+
+The page of the cluster, the list, REST and MCP show `expiresAt`, `expiryReason` and `expiring`, which is true when the end is
+near. `fastcluster credential` then writes one line on standard error, when it gets a new credential. Standard output has only
+the credential.
+
+### Notifications
+
+With `notifications.webhook.url` the console sends a `POST` 7 days, 24 hours and 1 hour before a cluster ends, and one when it
+has ended. A warning that is as long as the lifetime of the cluster or longer is left out. When somebody uses the cluster and
+its end moves, the warnings begin again.
+
+```json
+{
+  "id": "0199b0a4-7c1e-7d52-9a53-0d6f1f1f2a11",
+  "event": "cluster.expiring",
+  "at": "2026-03-01T09:00:00Z",
+  "cluster": "demo",
+  "uid": "5f0c2a0e-6f0b-4d43-8a55-6a1f0f3c2b1d",
+  "owner": "ann@example.com",
+  "ownerKind": "User",
+  "team": "payments",
+  "endsAt": "2026-03-02T09:00:00Z",
+  "reason": "Idle",
+  "warning": "24h",
+  "link": "https://console.example.com/clusters/demo"
+}
+```
+
+`warning` is `7d`, `24h` or `1h`. For `cluster.expired`, `warning` and `link` are `null`. `ownerKind` is `User`, `Team` or
+`Robot`, and `team` can be `null`. The receiver decides whom to tell.
+
+A receiver has to:
+
+1. Compute HMAC-SHA256 over the **raw** body with the shared key, before it parses anything, and compare
+   `sha256=<hex>` with the header `X-FastCluster-Signature` in constant time. Refuse the request when they differ.
+2. Refuse a message whose `at` is more than two hours old. A copy of an old message has a valid signature.
+3. Remember the `id` for that time and ignore a message that it has seen. After a crash the console can send one twice.
+4. Answer with a 2xx status within ten seconds. Redirects are not followed, and the body of the answer is not read.
+
+```python
+import hashlib, hmac
+
+def genuine(key: bytes, body: bytes, header: str) -> bool:
+    want = "sha256=" + hmac.new(key, body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want.encode(), header.encode())
+```
+
+The key is the content of the file without spaces and line ends around it, at least 32 characters, for example from
+`openssl rand -hex 32`. The console reads the file for every message, so a new key needs no restart; let the receiver accept
+both keys during the change.
+
+After a failure the console tries again after 1, 5, 15 and 30 minutes, five times in all. Then it writes `notification.failed` to
+the audit log. `fastcluster_console_notifications_total` counts `delivered`, `retry` and `failed`. A failed message never holds a
+deletion back.
 
 ## 4. Kubeconfig
 
@@ -159,7 +220,7 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 | `logout` | Revokes the token and deletes it with the credentials |
 | `kubeconfig NAME` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output |
 | `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
-| `keep NAME` | Records that the cluster is still in use |
+| `keep NAME` | Records that the cluster is still in use, and says when it ends now |
 | `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
 | `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
 
@@ -245,7 +306,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 ## 7. Audit
 
 - **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create,
-  update, change of owner and delete, new credentials, token create and revoke, robot create and delete, end of access,
+  update, change of owner and delete, new credentials, a notification that was not delivered, token create and revoke, robot create and delete, end of access,
   release of a name, a person whom the provider refuses, a confirmed or refused sign-in of the program, each with time, principal, how it authenticated (browser, token,
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
@@ -257,7 +318,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (who can connect, state, budget use, conditions, events, how to connect, change of owner, delete),
+Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, budget use, conditions, events, how to connect, change of owner, delete),
 New cluster, Tokens, Sign in a program, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
 takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
 Playwright and axe.
@@ -270,7 +331,7 @@ Playwright and axe.
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
-| `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use |
+| `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use. Moves an end for `Idle` |
 | `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, with a name when the cluster has no team, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `GET /api/v1/clusters/{name}/kubeconfig` | The kubeconfig, without a secret |

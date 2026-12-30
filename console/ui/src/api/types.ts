@@ -14,6 +14,7 @@ export type CreateCluster = S['CreateCluster'];
 export type CreatedToken = S['CreatedToken'];
 export type CreateToken = S['CreateToken'];
 export type ErrorCode = S['ErrorCode'];
+export type ExpiryReason = S['ExpiryReason'];
 export type EventList = S['EventList'];
 export type Info = S['Info'];
 export type Kubeconfig = S['Kubeconfig'];

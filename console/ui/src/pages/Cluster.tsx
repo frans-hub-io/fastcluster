@@ -4,7 +4,7 @@ import { IconClockCheck, IconDownload, IconKey, IconTrash, IconUsersGroup } from
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../api/client';
-import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig, useInfo } from '../api/hooks';
+import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig } from '../api/hooks';
 import type { Cluster, Condition, EventList } from '../api/types';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
@@ -251,12 +251,32 @@ function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void 
   );
 }
 
+function EndFact({ cluster }: { cluster: Cluster }) {
+  if (!cluster.expiresAt) return 'never';
+  const why = cluster.expiryReason === 'Idle' ? `when nobody uses it for ${cluster.idleTimeout ?? 'a while'}` : `at its greatest age${cluster.maxAge ? `, ${cluster.maxAge}` : ''}`;
+  return (
+    <span data-testid="end">
+      {formatDateTime(cluster.expiresAt)} ({formatRelative(cluster.expiresAt)}), {why}
+    </span>
+  );
+}
+
+function EndsSoon({ cluster, canKeep }: { cluster: Cluster; canKeep: boolean }) {
+  const when = `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})`;
+  const data = cluster.volumes === 'Delete' ? ' with all its data' : '';
+  return (
+    <Alert color="yellow" title="Ends soon" data-testid="ends-soon">
+      {cluster.expiryReason === 'Idle'
+        ? `Nobody uses this cluster. It is deleted${data} at ${when}. ${canKeep ? 'Keep it, or connect to it, and it stays.' : 'It stays when somebody who may use it keeps it or connects to it.'}`
+        : `This cluster reaches its greatest age. It is deleted${data} at ${when}. Nothing moves this end, so copy what you still need.`}
+    </Alert>
+  );
+}
+
 function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Cluster; deleteRequested: boolean; onDeleteRequested: () => void }) {
-  const info = useInfo();
   const [dialog, setDialog] = useState<'delete' | 'connect' | 'owner' | null>(null);
   const close = useCallback(() => setDialog(null), []);
-  const keepShown = info.data?.features.keep ?? false;
-  const actions = { ...cluster.actions, keep: cluster.actions.keep && keepShown };
+  const actions = { ...cluster.actions, keep: cluster.actions.keep && Boolean(cluster.idleTimeout) };
   const keep = useKeepCluster(cluster.name);
   const facts: [string, ReactNode][] = [
     ['Owner', ownerText(cluster)],
@@ -265,12 +285,11 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
     ['Pod security', cluster.podSecurity ?? '—'],
     ['Created', formatDateTime(cluster.createdAt)],
     ['Team', cluster.team ?? 'none'],
-    ...(keepShown ? [['Last kept', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'] as [string, ReactNode]] : []),
+    ['Last used', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'],
     ['Volumes on deletion', cluster.volumes === 'Delete' ? 'deleted' : 'kept'],
-    ['Expires', cluster.expiresAt ? `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})` : 'never'],
+    ['Ends', <EndFact key="end" cluster={cluster} />],
     ['API endpoint', cluster.endpoint ?? '—'],
   ];
-  const expiring = cluster.conditions.find((c) => c.type === 'Expiring' && c.status === 'True');
   return (
     <>
       <PageHeader
@@ -302,7 +321,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
       <Stack gap="lg">
         {keep.isSuccess && !cluster.deleting && (
           <Text size="sm" role="status">
-            Recorded that you still need this cluster. {cluster.expiresAt && `It still ends ${formatDateTime(cluster.expiresAt)}.`}
+            Recorded that you still need this cluster. {cluster.expiresAt && `It now ends ${formatDateTime(cluster.expiresAt)}${cluster.expiryReason === 'Idle' ? ' if nobody uses it before' : ''}.`}
           </Text>
         )}
         {keep.isError && (
@@ -315,11 +334,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
             The cluster and its workloads are being removed.
           </Alert>
         )}
-        {expiring && !cluster.deleting && (
-          <Alert color="yellow" title="Expires soon">
-            {expiring.message}
-          </Alert>
-        )}
+        {cluster.expiring && !cluster.deleting && <EndsSoon cluster={cluster} canKeep={actions.keep} />}
         {!cluster.deleting && <Access cluster={cluster} onChange={() => setDialog('owner')} />}
         <Card withBorder padding="md" data-testid="facts">
           <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="md">

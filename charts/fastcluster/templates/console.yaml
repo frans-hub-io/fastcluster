@@ -282,6 +282,11 @@ spec:
             - name: credential-key
               mountPath: /etc/fastcluster-console/credential-key
               readOnly: true
+            {{- if .Values.console.notifications.webhook.url }}
+            - name: webhook
+              mountPath: /etc/fastcluster-console/webhook
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           secret:
@@ -299,6 +304,12 @@ spec:
           secret:
             secretName: fastcluster-credential-key
             defaultMode: 0440
+        {{- if .Values.console.notifications.webhook.url }}
+        - name: webhook
+          secret:
+            secretName: {{ .Values.console.notifications.webhook.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

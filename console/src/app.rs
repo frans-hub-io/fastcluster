@@ -30,6 +30,7 @@ use crate::credential::Issuer;
 use crate::db::Db;
 use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
+use crate::notices::{self, Webhook};
 use crate::provider::Provider;
 use crate::{api, lease, mcp, signin, tokens, ui, usage};
 
@@ -44,6 +45,8 @@ const LOGIN_POLLS_PER_SECOND: u32 = 10;
 const SUSPECT_CHECKS: usize = 4;
 /// New credentials of one principal for one cluster, on each replica.
 const CREDENTIALS_PER_MINUTE: u32 = 30;
+/// How long a console that stops waits for its last messages.
+const MESSAGES_END: Duration = Duration::from_secs(12);
 const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
@@ -56,6 +59,7 @@ pub struct AppState {
     pub oidc: Option<Arc<OidcRuntime>>,
     pub provider: Option<Arc<Provider>>,
     pub issuer: Arc<Issuer>,
+    pub webhook: Option<Arc<Webhook>>,
     pub credentials: Arc<Buckets>,
     pub hosts: Arc<Vec<String>>,
     pub failures: Arc<Buckets>,
@@ -80,6 +84,7 @@ pub struct Inputs {
     pub policy: Arc<AccessPolicy>,
     pub static_tokens: StaticTokens,
     pub oidc: Option<OidcConfig>,
+    pub webhook: Option<Webhook>,
 }
 
 pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Inputs> {
@@ -108,6 +113,10 @@ pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Res
         policy: Arc::new(policy),
         static_tokens,
         oidc,
+        webhook: match &cfg.notifications.webhook {
+            Some(w) => Some(Webhook::new(w)?),
+            None => None,
+        },
     })
 }
 
@@ -205,6 +214,7 @@ pub async fn build(
         oidc,
         provider,
         issuer: Arc::default(),
+        webhook: inputs.webhook.map(Arc::new),
         credentials: Arc::new(Buckets::new(
             f64::from(CREDENTIALS_PER_MINUTE) / 60.0,
             CREDENTIALS_PER_MINUTE,
@@ -328,6 +338,7 @@ pub async fn serve(
         stop_ops.clone().cancelled_owned(),
         ServeOptions::default(),
     ));
+    let messages = tokio::spawn(notices::run(state.clone()));
     let stop = state.stop.clone();
     tracing::info!(listen = %cfg.server.listen, ops = %cfg.server.ops_listen, version = crate::VERSION, "the console is serving");
     let signal = async move {
@@ -335,6 +346,8 @@ pub async fn serve(
         stop.cancel();
     };
     franshub_http::serve(main, router(state), tls, signal, ServeOptions::default()).await;
+    // A message that is on its way is not sent again by another replica.
+    let _ = tokio::time::timeout(MESSAGES_END, messages).await;
     stop_ops.cancel();
     let _ = ops_task.await;
     Ok(())

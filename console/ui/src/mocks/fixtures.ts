@@ -41,7 +41,7 @@ export function meFor(role: MockRole): Me {
 export function infoFor(role: MockRole): Info {
   return {
     version: '0.1.0',
-    features: { oidc: true, mcp: true, keep: false },
+    features: { oidc: true, mcp: true },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
     tokens: {
@@ -60,8 +60,8 @@ export function infoFor(role: MockRole): Info {
 export const ROBOT_PERMISSIONS = ['clusters:connect', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update'].map((name) => ({ name, description: DESCRIPTIONS[name] ?? name, default: name !== 'clusters:connect' }));
 
 export const PROFILES: Profile[] = [
-  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
-  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
+  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', idleTimeout: '1d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
+  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', idleTimeout: null, versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
 ];
 
 export const LIMITS: Totals = { clusters: 3, cpu: '12', memory: '24Gi', storage: '80Gi' };
@@ -91,10 +91,27 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     endpoint: null,
     createdAt: iso(-createdAgo),
     expiresAt: iso(ageHours * HOUR - createdAgo),
+    expiryReason: 'MaxAge',
+    expiring: false,
+    maxAge: profile.maxAge,
+    idleTimeout: profile.idleTimeout,
     lastActivity: null,
     volumes: profile.volumes,
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
   };
+}
+
+/** Somebody uses the cluster now: an end for idleness moves, at most to the greatest age. */
+export function markUsed(c: StoredCluster): void {
+  c.lastActivity = iso(0);
+  if (!c.idleTimeout || !c.maxAge) return;
+  const days = (text: string) => Number.parseInt(text, 10) * 24 * HOUR;
+  const oldest = Date.parse(c.createdAt ?? c.lastActivity) + days(c.maxAge);
+  const idle = Date.now() + days(c.idleTimeout);
+  c.expiresAt = new Date(Math.min(oldest, idle)).toISOString();
+  c.expiryReason = idle < oldest ? 'Idle' : 'MaxAge';
+  c.expiring = false;
+  c.conditions = c.conditions.filter((x) => x.type !== 'Expiring');
 }
 
 export function ready(c: StoredCluster): StoredCluster {
@@ -121,7 +138,9 @@ export function initialClusters(): StoredCluster[] {
   };
   const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
   idle.used = { cpu: '0', memory: '0', storage: '6Gi', ephemeralStorage: '0', pods: '0' };
-  return [ready(makeCluster('demo', NAMES.admin, small, 24, 3 * HOUR)), blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
+  const demo: StoredCluster = { ...ready(makeCluster('demo', NAMES.admin, small, 24, 19 * HOUR)), expiryReason: 'Idle', expiring: true };
+  demo.conditions.push({ type: 'Expiring', status: 'True', reason: 'Idle', message: 'Nobody uses the cluster', lastTransitionTime: iso(-7 * HOUR) });
+  return [demo, blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
 }
 
 export function initialTokens(): Token[] {

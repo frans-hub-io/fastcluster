@@ -164,6 +164,7 @@ put kubectl -n "$NS" create configmap proxy --from-file=default.conf="$WORK/prox
 put kubectl -n fastcluster create secret generic console-oidc --from-literal=client-secret="$SECRET" --from-file=ca.crt="$WORK/ca.crt"
 put kubectl -n fastcluster create secret generic console-database \
   --from-literal=url="postgres://postgres:$DATABASE_PASSWORD@postgres.$NS.svc.cluster.local:5432/postgres"
+put kubectl -n fastcluster create secret generic console-webhook --from-literal=key="$(openssl rand -hex 24)" --from-file=ca.crt="$WORK/ca.crt"
 kubectl -n "$NS" apply -f - > /dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -249,6 +250,8 @@ console:
     existingSecret: console-oidc
     caKey: ca.crt
     scopes: [openid, profile, email, groups, offline_access]
+  notifications:
+    webhook: {url: "https://hooks.$NS.svc.cluster.local/fastcluster", existingSecret: console-webhook, caKey: ca.crt}
   access:
     - {subject: "group:payments", role: developer, scopes: [payments]}
     - {subject: "group:shipping", role: developer, scopes: [shipping]}
@@ -259,6 +262,7 @@ console:
       description: Short experiments
       budget: {cpu: "2", memory: 2Gi, storage: 1Gi, pods: 10}
       maxAge: 8h
+      idleTimeout: 2h
       storageClasses: [{name: $CLASS, default: true}]
       volumes: Delete
   limits:
@@ -306,6 +310,8 @@ check "no cluster outside a team" refused 403 forbidden ann POST /api/v1/cluster
 check "nor in a team of others" refused 404 not_found ann POST /api/v1/clusters "$(new_cluster e2e-none shipping)"
 check "ann creates a cluster from the profile" answers 201 ann POST /api/v1/clusters "$(new_cluster "$A" payments)"
 check "the server sets the owner" value_is "ann@example.com payments" jq -r '"\(.owner) \(.team)"' "$WORK/body"
+lifetime() { kubectl get vc "$A" -o jsonpath='{.spec.lifetime.idleTimeout} {.spec.lifetime.maxAge}'; }
+check "the profile sets the lifetime" value_is "2h 8h" lifetime
 check "it becomes ready" long_wait field_is Ready .phase ann GET "/api/v1/clusters/$A"
 check "its history has events" eventually field_is true '.items | length > 0' ann GET "/api/v1/clusters/$A/events"
 
@@ -321,6 +327,10 @@ CREDENTIAL=$(jq -r '.token // empty' "$WORK/body")
 rm -f "$WORK/body"
 active() { kubectl get vc "$A" -o json | jq -e '.metadata.annotations["fastcluster.franshub.io/last-activity"]'; }
 check "issuing it is activity" active
+check "the operator ends it when nobody uses it" eventually value_is Idle kubectl get vc "$A" -o jsonpath='{.status.expiryReason}'
+check "the console says so" field_is "Idle false" '"\(.expiryReason) \(.expiring)"' ann GET "/api/v1/clusters/$A"
+kept() { as ann fastcluster keep "$A" 2>&1 | grep "unless somebody uses or keeps it"; }
+check "ann keeps it with the program" kept
 forward "$A" "vc-$A-system" kube-apiserver 18454
 whoami() { inside "$1" auth whoami -o jsonpath='{.status.userInfo.username}'; }
 check "kubectl connects as ann" eventually value_is fastcluster:user:ann@example.com whoami ann

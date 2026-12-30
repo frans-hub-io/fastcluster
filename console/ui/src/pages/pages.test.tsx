@@ -34,6 +34,14 @@ describe('clusters', () => {
     expect(screen.queryByTestId('page-range')).not.toBeInTheDocument();
   });
 
+  it('says which clusters end because nobody uses them', async () => {
+    renderApp('/');
+    const row = (name: string) => rows('cluster-row').find((r) => r.textContent.includes(name));
+    await screen.findByRole('link', { name: 'demo' });
+    expect(row('demo')).toHaveTextContent('if unused');
+    expect(row('ranking')).not.toHaveTextContent('if unused');
+  });
+
   it('says that the list may be out of date', async () => {
     renderApp('/');
     await screen.findByRole('link', { name: 'demo' });
@@ -100,7 +108,7 @@ describe('clusters', () => {
 describe('new cluster', () => {
   it('says how long the profile lets it live, validates and creates', async () => {
     const { user } = renderApp('/new');
-    expect(await screen.findByTestId('lifetime')).toHaveTextContent('The cluster ends 7d after it is created. Its volumes and all data are deleted with it.');
+    expect(await screen.findByTestId('lifetime')).toHaveTextContent('The cluster is deleted 7d after it is created, or earlier when nobody uses it for 1d. Its volumes and all data are deleted with it.');
     const submit = screen.getByRole('button', { name: 'Create cluster' });
     expect(submit).toBeDisabled();
     await choose(user, 'Team', 'No team');
@@ -193,7 +201,8 @@ describe('cluster', () => {
     expect(await screen.findByRole('button', { name: /Delete/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
-    expect(screen.getByTestId('facts')).not.toHaveTextContent('Last kept');
+    expect(screen.getByTestId('end')).toHaveTextContent('at its greatest age, 30d');
+    expect(screen.queryByTestId('ends-soon')).not.toBeInTheDocument();
   });
 
   it('explains in two steps how to connect and gives a file without a secret', async () => {
@@ -224,11 +233,13 @@ describe('cluster', () => {
     expect(screen.getByTestId('connect-robot')).toHaveTextContent('A lead of your team creates robots');
   });
 
-  it('keeps, where the server shows it, and deletes with a typed name', async () => {
-    state.keep = true;
+  it('keeps an unused cluster and deletes with a typed name', async () => {
     const { user } = renderApp('/clusters/demo');
-    await user.click(await screen.findByRole('button', { name: 'Keep' }));
-    expect(await screen.findByText(/It still ends/)).toBeInTheDocument();
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent(/Nobody uses this cluster\. It is deleted with all its data at .* Keep it, or connect to it/);
+    expect(screen.getByTestId('end')).toHaveTextContent('when nobody uses it for 1d');
+    await user.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText(/It now ends .* if nobody uses it before/)).toBeInTheDocument();
+    expect(screen.queryByTestId('ends-soon')).not.toBeInTheDocument();
     expect(calls.some((c) => c.method === 'POST' && c.path === '/api/v1/clusters/demo/keep')).toBe(true);
 
     state.transitionMs = 100;
@@ -242,6 +253,19 @@ describe('cluster', () => {
     await user.type(within(dialog).getByRole('textbox'), 'o');
     await user.click(confirm);
     expect(await screen.findByText('demo is deleted', {}, { timeout: 12_000 })).toBeInTheDocument();
+  });
+
+  it('offers no way around the greatest age, and none to a person who may not keep', async () => {
+    state.clusters = state.clusters.map((c) => (c.name === 'ranking' ? { ...c, idleTimeout: null, expiring: true } : c));
+    renderApp('/clusters/ranking');
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent('Nothing moves this end');
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
+    cleanup();
+    state.role = 'viewer';
+    state.clusters = state.clusters.map((c) => (c.name === 'demo' ? { ...c, owner: NAMES.viewer } : c));
+    renderApp('/clusters/demo');
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent('when somebody who may use it keeps it');
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
   });
 
   it('names the owner and the team of a foreign cluster, and says that it keeps its volumes', async () => {

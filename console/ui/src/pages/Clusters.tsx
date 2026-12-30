@@ -26,7 +26,12 @@ function usedShare(c: Cluster): { share: number; of: LimitedResource | null } | 
   return highest;
 }
 
-const ends = (c: Cluster) => <span title={formatDateTime(c.expiresAt)}>{c.expiresAt ? formatRelative(c.expiresAt) : 'never'}</span>;
+const ends = (c: Cluster) => (
+  <span title={formatDateTime(c.expiresAt)}>
+    {c.expiresAt ? formatRelative(c.expiresAt) : 'never'}
+    {c.expiryReason === 'Idle' && ' if unused'}
+  </span>
+);
 
 function NameLink({ cluster }: { cluster: Cluster }) {
   return (
@@ -83,7 +88,7 @@ function columns(showOwner: boolean, showTeam: boolean): Column<Cluster>[] {
         return used ? shareText(used.share, used.of) : '—';
       },
     },
-    { label: 'Expires', render: ends },
+    { label: 'Ends', render: ends },
   ];
 }
 

@@ -462,7 +462,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
+        "description": "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. clusterEnds is set when the cluster itself is deleted soon. Issuing a credential counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
         "operationId": "issue_credential",
         "parameters": [
           {
@@ -616,7 +616,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
+        "description": "Records that the cluster is still in use, at most once in five minutes. That moves expiresAt when expiryReason is Idle, at most to maxAge of the cluster, and nothing else moves it. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
         "operationId": "keep_cluster",
         "parameters": [
           {
@@ -2222,7 +2222,7 @@
       },
       "Cluster": {
         "type": "object",
-        "description": "expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.",
+        "description": "expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a\ncredential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the\ntwo.",
         "required": [
           "name",
           "owner",
@@ -2230,6 +2230,7 @@
           "own",
           "budget",
           "deleting",
+          "expiring",
           "volumes",
           "conditions",
           "actions"
@@ -2270,6 +2271,25 @@
             ],
             "format": "date-time"
           },
+          "expiring": {
+            "type": "boolean"
+          },
+          "expiryReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExpiryReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "idleTimeout": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kubernetesVersion": {
             "type": [
               "string",
@@ -2282,6 +2302,12 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "maxAge": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": "string"
@@ -2331,6 +2357,22 @@
           },
           "volumes": {
             "$ref": "#/components/schemas/VolumePolicy"
+          }
+        }
+      },
+      "ClusterEnd": {
+        "type": "object",
+        "required": [
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExpiryReason"
           }
         }
       },
@@ -2577,6 +2619,17 @@
           "expiresAt"
         ],
         "properties": {
+          "clusterEnds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClusterEnd",
+                "description": "Set when the cluster itself is deleted soon."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expiresAt": {
             "type": "string",
             "format": "date-time"
@@ -2732,18 +2785,21 @@
           }
         }
       },
+      "ExpiryReason": {
+        "type": "string",
+        "description": "MaxAge: the cluster reaches the greatest age of its profile, and nothing moves that end. Idle: nobody uses it; a\ncredential or keeping it moves the end.",
+        "enum": [
+          "MaxAge",
+          "Idle"
+        ]
+      },
       "Features": {
         "type": "object",
         "required": [
           "oidc",
-          "mcp",
-          "keep"
+          "mcp"
         ],
         "properties": {
-          "keep": {
-            "type": "boolean",
-            "description": "Whether keeping a cluster has an effect that is worth showing."
-          },
           "mcp": {
             "type": "boolean"
           },
@@ -3149,8 +3205,16 @@
           "description": {
             "type": "string"
           },
+          "idleTimeout": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A cluster that nobody uses for so long is deleted earlier."
+          },
           "maxAge": {
-            "type": "string"
+            "type": "string",
+            "description": "The greatest age of a cluster."
           },
           "name": {
             "type": "string"

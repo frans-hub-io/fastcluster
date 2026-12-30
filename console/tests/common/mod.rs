@@ -274,7 +274,16 @@ impl Env {
     }
 
     pub async fn replica(&self, database: &str, idp: &Idp) -> App {
-        self.start(database, idp, |_| {}, Faults::default()).await
+        self.replica_with(database, idp, |_| {}).await
+    }
+
+    pub async fn replica_with(
+        &self,
+        database: &str,
+        idp: &Idp,
+        edit: impl FnOnce(&mut Config),
+    ) -> App {
+        self.start(database, idp, edit, Faults::default()).await
     }
 
     async fn start(
@@ -480,6 +489,18 @@ impl App {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("{names:?} did not reach the cache");
+    }
+
+    /// Waits until the watch cache has this version of a cluster.
+    pub async fn has_version(&self, name: &str, version: Option<&str>) {
+        for _ in 0..200 {
+            let cached = self.state.clusters.cached_get(name);
+            if cached.is_some_and(|c| c.metadata.resource_version.as_deref() == version) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{version:?} of {name} did not reach the cache");
     }
 
     /// Creates a cluster the way kubectl does, past the console.

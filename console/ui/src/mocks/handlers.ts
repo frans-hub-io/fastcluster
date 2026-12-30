@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw';
 import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
+import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
 import { parseMilli } from '../lib/quantity';
@@ -23,7 +23,6 @@ interface State {
   accounts: string[];
   transitionMs: number;
   audit: ReturnType<typeof initialAudit>;
-  keep: boolean;
   requireTeam: boolean;
   staleSince: string | null;
   loginPending: boolean;
@@ -31,7 +30,7 @@ interface State {
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
 }
 
 export let state: State = fresh();
@@ -216,10 +215,7 @@ export const handlers = [
   }),
 
   http.get(`${API}/me`, () => HttpResponse.json(me())),
-  http.get(`${API}/info`, () => {
-    const info = infoFor(state.role);
-    return HttpResponse.json({ ...info, features: { ...info.features, keep: state.keep } });
-  }),
+  http.get(`${API}/info`, () => HttpResponse.json(infoFor(state.role))),
   http.get(`${API}/profiles`, () => HttpResponse.json({ items: PROFILES, requireTeam: state.requireTeam, ...totals() })),
 
   http.get(`${API}/usage`, ({ request }) => {
@@ -245,8 +241,9 @@ export const handlers = [
     if (state.requireTeam && !body.team) return fail(400, 'team_required', 'choose a team: this installation has no clusters without one');
     if (state.clusters.some((c) => c.name === body.name && owns(c))) return fail(409, 'already_yours', 'you already have a cluster with this name', { cluster: body.name, deleting: false });
     if (state.clusters.some((c) => c.name === body.name)) return fail(409, 'name_taken', 'this cluster name is not available');
-    const hours = Number.parseInt(profile.maxAge, 10) * 24;
-    const cluster = { ...makeCluster(body.name, me().name, profile, hours, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
+    const cluster = { ...makeCluster(body.name, me().name, profile, Number.parseInt(profile.maxAge, 10) * 24, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
+    markUsed(cluster);
+    cluster.lastActivity = null;
     if (body.owner?.kind === 'Team' && body.team) Object.assign(cluster, { owner: body.team, ownerKind: 'Team' });
     state.clusters.push(cluster);
     record('cluster.create', body.name);
@@ -259,7 +256,7 @@ export const handlers = [
   http.post(`${API}/clusters/:name/keep`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
-    c.lastActivity = new Date().toISOString();
+    markUsed(c);
     record('cluster.keep', c.name);
     return HttpResponse.json(view(c));
   }),

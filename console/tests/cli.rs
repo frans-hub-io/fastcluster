@@ -661,3 +661,55 @@ async fn refusals_of_the_console_say_what_to_do() {
     app.age(&ann, 61).await;
     says(3, &["credential", &name], "in a browser").await;
 }
+
+#[tokio::test]
+async fn the_program_says_on_standard_error_when_a_cluster_ends() {
+    let env = env_or_skip!();
+    let s = served(&env).await;
+    let ann = s.app.idp.jwt(&unique("ann"), &["dev"]);
+    let (token, _) = s
+        .app
+        .api_token(
+            &ann,
+            &["clusters:read", "clusters:update", "clusters:connect"],
+        )
+        .await;
+    let m = Machine::new(&[("FC_TOKEN", &token), ("FC_CONSOLE", &s.origin)]);
+    let api: kube::api::Api<fastcluster_console::crd::VirtualCluster> =
+        kube::api::Api::all(s.app.admin.clone());
+    let end = "2099-01-02T03:04:05Z";
+    let mut names = Vec::new();
+    for (reason, expiring) in [("MaxAge", "True"), ("MaxAge", "False"), ("Idle", "True")] {
+        let name = unique("ends");
+        assert_eq!(s.app.create(&ann, &name).await.status, 201);
+        let end = if reason == "Idle" {
+            "2020-01-01T00:00:00Z"
+        } else {
+            end
+        };
+        let status = json!({"status": {"expiresAt": end, "expiryReason": reason, "conditions": [
+            {"type": "Expiring", "status": expiring, "reason": reason, "message": "m", "lastTransitionTime": end}]}});
+        let patch = kube::api::Patch::Merge(status);
+        api.patch_status(&name, &Default::default(), &patch)
+            .await
+            .unwrap();
+        names.push(name);
+    }
+    let (code, out, err) = m.run(&["credential", &names[0]]).await;
+    assert_eq!(code, 0, "{err}");
+    let credential: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(credential["kind"], "ExecCredential");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    let says = format!("fastcluster: the cluster {} is deleted at {end}", names[0]);
+    assert!(err.starts_with(&says), "{err}");
+    let (_, again, err) = m.run(&["credential", &names[0]]).await;
+    assert_eq!((again, err), (out, String::new()), "from the file");
+    // One is far from its end, and the credential for the other has moved it.
+    for name in &names[1..] {
+        let (code, out, err) = m.run(&["credential", name]).await;
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    }
+    let (code, out, err) = m.run(&["keep", &names[2]]).await;
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(err.contains("unless somebody uses or keeps it"), "{err}");
+}

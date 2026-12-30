@@ -15,9 +15,6 @@ use crate::guard::ClientAddr;
 use crate::model::*;
 use crate::{logins, people, robots, service, tokens, usage};
 
-/// The operator does not delete idle clusters yet, so keeping one changes nothing that a person would notice.
-const SHOW_KEEP: bool = false;
-
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
 fn body<T>(b: Body<T>) -> Result<T, ApiError> {
@@ -45,7 +42,6 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
         features: Features {
             oidc: s.platform.oidc().is_some(),
             mcp: true,
-            keep: SHOW_KEEP,
         },
         kubernetes_versions: crate::crd::KUBERNETES_VERSIONS
             .iter()
@@ -159,7 +155,7 @@ pub async fn get_cluster(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters/{name}/keep", tag = "clusters",
-    description = "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
+    description = "Records that the cluster is still in use, at most once in five minutes. That moves expiresAt when expiryReason is Idle, at most to maxAge of the cluster, and nothing else moves it. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
     params(("name" = String, Path)),
     responses(
         (status = 200, body = Cluster),
@@ -246,7 +242,7 @@ pub async fn kubeconfig(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters/{name}/credential", tag = "clusters",
-    description = "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
+    description = "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. clusterEnds is set when the cluster itself is deleted soon. Issuing a credential counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
     params(("name" = String, Path)),
     responses(
         (status = 200, body = Credential),

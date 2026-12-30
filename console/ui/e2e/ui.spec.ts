@@ -60,7 +60,7 @@ for (const theme of ['dark', 'light'] as const) {
       expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
       await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
 
-      await expect(page.getByRole('button', { name: 'Keep' })).toHaveCount(0);
+      await expect(page.getByTestId('end')).toContainText('when nobody uses it for 1d');
       await page.getByRole('button', { name: 'Delete' }).click();
       await page.getByRole('textbox', { name: /Type the cluster name/ }).fill('web-preview');
       await check(page, 'delete');
@@ -70,6 +70,26 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'cluster-deleting');
       await expect(page.getByText('web-preview is deleted')).toBeVisible();
       await check(page, 'deleted');
+    });
+
+    test('a cluster that nobody uses ends soon and is kept', async ({ page }) => {
+      await visit(page, '/');
+      await expect(page.getByText('if unused').filter({ visible: true }).first()).toBeVisible();
+      await check(page, 'clusters with an end');
+      await visit(page, '/clusters/demo');
+      await expect(page.getByTestId('ends-soon')).toContainText('Nobody uses this cluster.');
+      await check(page, 'ends soon');
+      await shot(page, 'cluster-ends-soon');
+      if ((page.viewportSize()?.width ?? 0) < 500) {
+        await page.setViewportSize({ width: 360, height: 800 });
+        await check(page, 'ends soon at 360 px');
+        await shot(page, 'cluster-ends-soon');
+      }
+      await page.getByRole('button', { name: 'Keep' }).click();
+      await expect(page.getByText(/It now ends/)).toBeVisible();
+      await expect(page.getByTestId('ends-soon')).toHaveCount(0);
+      await check(page, 'kept');
+      await shot(page, 'cluster-kept');
     });
 
     test('create a token and revoke it', async ({ page }) => {

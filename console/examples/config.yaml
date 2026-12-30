@@ -13,6 +13,10 @@ tokens:
   maxDays: 90
 audit:
   retentionDays: 180
+notifications:
+  webhook:
+    url: https://hooks.example.com/fastcluster
+    secretFile: /etc/fastcluster-console/webhook/key
 profiles:
   - name: small
     description: One developer, short experiments
@@ -22,6 +26,7 @@ profiles:
       storage: 10Gi
       pods: 30
     maxAge: 7d
+    idleTimeout: 2d
     storageClasses:
       - name: standard
         default: true

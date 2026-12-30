@@ -32,6 +32,8 @@ pub struct Config {
     pub audit: Audit,
     #[serde(default)]
     pub log: Log,
+    #[serde(default)]
+    pub notifications: Notifications,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
     /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
@@ -147,6 +149,23 @@ impl Default for Log {
             format: "json".into(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Notifications {
+    pub webhook: Option<Webhook>,
+}
+
+/// Where the console says that a cluster ends soon or has ended.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Webhook {
+    pub url: Url,
+    /// The key of the signature. Read again for every message.
+    pub secret_file: PathBuf,
+    /// Further certificate authorities as PEM.
+    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -294,6 +313,16 @@ impl Config {
         }
         if self.audit.retention_days == 0 {
             bail!("audit.retentionDays: at least 1");
+        }
+        if let Some(w) = &self.notifications.webhook {
+            let u = &w.url;
+            let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
+                bail!("notifications.webhook.url: must be https (http only for localhost)");
+            }
+            if !u.username().is_empty() || u.password().is_some() {
+                bail!("notifications.webhook.url: must not have credentials");
+            }
         }
         if self.profiles.is_empty() {
             bail!("profiles: at least one is needed");
@@ -472,6 +501,28 @@ mod tests {
             "defaultTtl: 1d",
         ] {
             assert!(profile("0", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_webhook_is_encrypted_and_its_address_has_no_credentials() {
+        let check = |webhook: &str| {
+            let yaml = format!(
+                "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}}}], notifications: {{webhook: {webhook}}}}}"
+            );
+            serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
+        };
+        check("{url: 'https://hooks.example.com/a?b=c', secretFile: x}").unwrap();
+        check("{url: 'http://127.0.0.1:8080', secretFile: x}").unwrap();
+        for bad in [
+            "{url: 'http://hooks.example.com', secretFile: x}",
+            "{url: 'ftp://hooks.example.com', secretFile: x}",
+            "{url: 'https://a:b@hooks.example.com', secretFile: x}",
+            "{url: 'https://hooks.example.com'}",
+            "{url: 'https://hooks.example.com', secretFile: x, secret: y}",
+            "{secretFile: x}",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
         }
     }
 

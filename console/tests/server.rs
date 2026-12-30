@@ -599,7 +599,7 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap()
         - created;
-    assert_eq!(days.num_days(), 7, "the maxAge of the profile: {}", r.text);
+    assert_eq!(days.num_days(), 1, "the profile sets it: {}", r.text);
     let r = app
         .post(
             "/api/v1/clusters",
@@ -637,9 +637,15 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
     let keep = format!("{path}/keep");
     let first = app.post(&keep, &judy, json!({})).await;
     assert!(first.body["lastActivity"].is_string(), "{}", first.text);
+    let time = |field: &str| {
+        let text = first.body[field].as_str().unwrap();
+        text.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+    };
     assert_eq!(
-        first.body["expiresAt"], end,
-        "keeping does not move the end"
+        (time("expiresAt") - time("lastActivity")).num_seconds(),
+        86_400,
+        "the end moves with the activity: {}",
+        first.text
     );
     let r = app.mcp(&judy, "keep_cluster", json!({"name": name})).await;
     let again = &r.body["result"]["structuredContent"];

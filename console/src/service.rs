@@ -19,7 +19,7 @@ use crate::access::{
 };
 use crate::app::AppState;
 use crate::cluster::KubeError;
-use crate::config::{Profile, dns_label, ttl_seconds};
+use crate::config::{Profile, dns_label};
 use crate::crd::{
     ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation, Lifetime,
     Owner, OwnerKind, StorageClass, VirtualCluster, VirtualClusterSpec,
@@ -27,6 +27,7 @@ use crate::crd::{
 use crate::credential;
 use crate::db::RobotName;
 use crate::error::{ErrorCode, error, not_found, unavailable};
+use crate::lifetime::ending;
 use crate::limits::{self, Amount, belongs, total};
 use crate::model::{self, LimitKind, VolumePolicy, bounded};
 use crate::usage;
@@ -96,7 +97,7 @@ pub fn created_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
         .and_then(|t| parse_time(&t.0.to_string()))
 }
 
-fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|t| t.with_timezone(&Utc))
@@ -117,24 +118,9 @@ fn volumes(vc: &VirtualCluster) -> VolumePolicy {
 }
 
 /// Written by the console, or by the automation of an administrator. Anything that is not a time counts as absent.
-fn last_activity(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
+pub fn last_activity(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
     let annotations = vc.metadata.annotations.as_ref()?;
     parse_time(annotations.get(ANNOTATION_LAST_ACTIVITY)?)
-}
-
-fn expiry(created: Option<DateTime<Utc>>, max_age: Option<&str>) -> Option<DateTime<Utc>> {
-    created?.checked_add_signed(Duration::try_seconds(ttl_seconds(max_age?)?)?)
-}
-
-pub fn expires_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
-    vc.status
-        .as_ref()
-        .and_then(|s| s.expires_at.as_deref())
-        .and_then(parse_time)
-        .or_else(|| {
-            let lifetime = vc.spec.lifetime.as_ref()?;
-            expiry(created_at(vc), lifetime.max_age.as_deref())
-        })
 }
 
 pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluster {
@@ -154,6 +140,8 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         }
     });
     let deleting = vc.metadata.deletion_timestamp.is_some();
+    let end = ending(vc, Utc::now());
+    let lifetime = vc.spec.lifetime.as_ref();
     model::Cluster {
         name: name_of(vc).to_string(),
         owner: bounded(&vc.spec.owner.name, 253),
@@ -179,7 +167,11 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         deleting,
         endpoint: status.endpoint.map(|e| bounded(&e, 512)),
         created_at: created_at(vc),
-        expires_at: expires_at(vc),
+        expires_at: end.map(|e| e.at),
+        expiry_reason: end.map(|e| e.reason),
+        expiring: end.is_some_and(|e| e.soon),
+        max_age: lifetime.and_then(|l| l.max_age.clone()),
+        idle_timeout: lifetime.and_then(|l| l.idle_timeout.clone()),
         last_activity: last_activity(vc),
         volumes: volumes(vc),
         conditions: status
@@ -321,6 +313,7 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 description: p.description.clone(),
                 budget: p.budget.clone(),
                 max_age: p.max_age.clone(),
+                idle_timeout: p.idle_timeout.clone(),
                 versions: p.versions.clone(),
                 pod_security: p.pod_security.clone(),
                 storage_classes: p.storage_classes.clone(),
@@ -445,6 +438,7 @@ async fn create_inner(
                 pod_security: Some(profile.pod_security.clone()),
             }),
             lifetime: Some(Lifetime {
+                idle_timeout: profile.idle_timeout.clone(),
                 max_age: Some(profile.max_age.clone()),
             }),
             storage_classes: Some(
@@ -469,6 +463,7 @@ async fn create_inner(
         "team": vc.spec.team,
         "profile": profile.name,
         "maxAge": profile.max_age,
+        "idleTimeout": profile.idle_timeout,
     });
     // As for every change to a cluster of somebody else, the record comes first, and nothing happens without it.
     let foreign = own.as_ref() != Some(&owner);
@@ -692,7 +687,7 @@ fn change_detail(vc: &VirtualCluster) -> Value {
     })
 }
 
-/// Records that somebody who may use the cluster still needs it. It does not move the end of the cluster.
+/// Records that somebody who may use the cluster still needs it. That moves an end for idleness and no other.
 pub async fn keep(s: AppState, caller: Caller, name: String) -> Result<model::Cluster, ApiError> {
     detached(async move {
         let result = keep_inner(&s, &caller, &name).await;
@@ -1001,10 +996,15 @@ async fn credential_inner(
             .map_err(|_| unavailable("the audit log"))?;
     }
     let issued = s.issuer.keep(draft);
-    note_activity(s, &vc).await;
+    let noted = note_activity(s, &vc).await;
+    let end = ending(noted.as_ref().unwrap_or(&vc), Utc::now()).filter(|e| e.soon);
     Ok(model::Credential {
         token: model::Sensitive::new(issued.token),
         expires_at: issued.expires_at,
+        cluster_ends: end.map(|e| model::ClusterEnd {
+            at: e.at,
+            reason: e.reason,
+        }),
     })
 }
 
@@ -1012,17 +1012,20 @@ fn recently_active(vc: &VirtualCluster, now: DateTime<Utc>) -> bool {
     last_activity(vc).is_some_and(|at| at <= now && now - at < KEEP_EVERY)
 }
 
-/// A conflict means that somebody else has just written the object; the next credential tries again.
-async fn note_activity(s: &AppState, vc: &VirtualCluster) {
+/// Returns the cluster as it is after the write. A conflict means that somebody else has just written the object; the next
+/// credential tries again.
+async fn note_activity(s: &AppState, vc: &VirtualCluster) -> Option<VirtualCluster> {
     let now = Utc::now();
     if recently_active(vc, now) {
-        return;
+        return None;
     }
     let at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
     match s.clusters.update(vc, &at, None).await {
-        Ok(_) | Err(KubeError::Conflict | KubeError::NotFound) => {}
+        Ok(updated) => return Some(updated),
+        Err(KubeError::Conflict | KubeError::NotFound) => {}
         Err(_) => tracing::warn!(cluster = %name_of(vc), "recording activity failed"),
     }
+    None
 }
 
 pub async fn audit_log(

@@ -1260,19 +1260,33 @@ leaves, and `maxAge` bounds it.
 So a console that is down for a weekend deletes nothing: nobody could have connected or asked to keep a cluster
 during that time, and no warning could be sent.
 
-### Notifications [C4]
+### Notifications
 
-The console warns 7 days, 24 hours and 1 hour before `expiresAt`, leaving out those longer than the lifetime itself,
-once for each cluster, threshold and end time. When activity moves the end, earlier warnings are forgotten.
+The console warns 7 days, 24 hours and 1 hour before the end, once for each cluster, threshold and end time. It leaves out
+a warning that is as long as the lifetime or longer, because it would come at the creation. When activity moves the end,
+earlier warnings are forgotten, also those that are not delivered yet.
+
+- For `Idle` the end is the later of `expiresAt` and a full notice period from `status.idleNoticeSince`. While `expiresAt` is
+  over and no notice period runs, nobody deletes the cluster, so there is no end to warn of.
+- Two ends less than 30 minutes apart are the same end. The start of a notice period moves an end by a few minutes, and
+  nobody needs a second warning for that.
+- When several warnings are due at once, for example after an outage of the console, only the shortest is sent.
+- `cluster.expired` comes once, when the cluster is gone and its end had come. A cluster that somebody deleted before gets
+  none, and after more than a day without a console nobody hears of it any more.
+- One replica at a time looks at the clusters, with a lock in PostgreSQL. It stores the warning and the message in one
+  transaction, and any replica sends the message. A replica that dies between the answer of the receiver and its own record
+  makes another one send the message again, with the same `id`. A receiver that must not act twice compares the `id`.
 
 | Channel | Content |
 |---|---|
-| Webhook of the administrator | `POST` with JSON: event (`cluster.expiring`, `cluster.expired`), cluster, owner, team, end time, reason, link to keep. Signed with HMAC-SHA256 over the body. Five tries with growing pauses |
+| Webhook of the administrator | `POST` with JSON: `id`, event (`cluster.expiring`, `cluster.expired`), cluster, owner, team, end time, reason, warning, link to the cluster page. Signed with HMAC-SHA256 over the body. Five tries, with pauses of 1, 5, 15 and 30 minutes |
 | Console and MCP | The cluster page, the list, and `get_cluster` show the end, the reason and what to do |
 | `fastcluster` | One line on standard error when it fetches a credential for a cluster that is `Expiring` |
 
 Who receives a message is the matter of the receiving system; the payload names owner and team. A delivery that
-fails is counted and audited and does not postpone the deletion. Without the console the condition `Expiring` and an
+fails is counted and audited and does not postpone the deletion. The address comes only from the configuration of the
+console and needs HTTPS, except on the same machine. The console follows no redirect, waits ten seconds at most, and
+does not read the body of the answer. No message, log line or audit record shows the address or the key. Without the console the condition `Expiring` and an
 Event are the only notice.
 
 | What somebody can try | What stops it |

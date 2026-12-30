@@ -37,8 +37,11 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |
 | `tokens.maxDays` | 90 | Longest token lifetime |
 | `audit.retentionDays` | 180 | |
+| `notifications.webhook.url` | none | Gets a signed message before and after a cluster ends. HTTPS, without a user or password in it; `http` only for a loopback address |
+| `notifications.webhook.secretFile` | required with `url` | The key for the signature, at least 32 characters. Read again for every message |
+| `notifications.webhook.caFile` | none | A further certificate authority for the receiver. In the chart `console.notifications.webhook` has `url`, `existingSecret`, `key` and `caKey` |
 | `log.format` | `json` | or `text` |
-| `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxAge` (the cluster is deleted at this age), `idleTimeout` (optional, at most `maxAge`; no effect yet), `versions`, `podSecurity` |
+| `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxAge` (the cluster is deleted at this age), `idleTimeout` (optional, at most `maxAge`; the cluster is deleted earlier when nobody uses it for so long), `versions`, `podSecurity` |
 | `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
 | `profiles[].volumes` | `Delete` | Volumes and the database are deleted with the cluster. `Retain` is refused, because kept volumes count against no limit |
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
