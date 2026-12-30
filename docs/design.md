@@ -84,7 +84,8 @@ Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`
 [P7]. Phase is derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
-`idleNoticeSince` (the start of the notice period, section 22), `certificateAuthority` (the public certificate that
+`idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
+and when it changed, section 22), `certificateAuthority` (the public certificate that
 a kubeconfig needs) [P6], `routing` [P7], `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
@@ -1018,22 +1019,36 @@ leaves, and `maxAge` bounds it.
 
 - `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
   an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
-  value in the future counts as now, in steps of five minutes.
+  value in the future counts as now, in steps of five minutes. `lastActivity` goes back only when the API server confirms
+  that it is in the future.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
-  `MaxAge` or `Idle`. `Expiring` is true in the last 7 days, with the reason.
-- `MaxAge`: the cluster is deleted when the time has come. Nothing postpones it.
+  `MaxAge` or `Idle`. `Expiring` is true in the last 7 days before `MaxAge`, and for `Idle` from the start of the notice
+  period, because an earlier warning would be there all the time for a short `idleTimeout`. Its message has the time and,
+  for `Idle`, the remedy: fetch a credential or keep the cluster.
+- `MaxAge`: the cluster is deleted when the time has come. Only a change of the lifetime and a wrong clock postpone it.
+- A change of `spec.lifetime` never deletes a cluster in the 24 hours after the operator first saw it: both ends are at
+  the earliest then, and `Expiring` and an Event tell it at the start. `status.lifetime` has the lifetime that was seen
+  last and the time of the change. A cluster that was created with its lifetime gets no such time, and no other change of
+  the spec, such as a new owner, starts it again.
 - `Idle`: the cluster is deleted only after a full notice period. The period is 24 hours, or half of `idleTimeout` if
   that is shorter. It starts when the idle end is that near and the console is alive, and its start is stored in
-  `status.idleNoticeSince`. It starts again when the console was away in between. Right before deleting, the operator
+  `status.idleNoticeSince`. It starts again when the console was away in between, or when it began before the notice period
+  of the present end, that is, for an earlier end. Right before deleting, the operator
   reads the object and the Lease from the API server, not from its cache, and it deletes only that version of the
   object. When the Lease cannot be read, nothing is deleted. `expiresAt` can be over before the notice period is.
 - The console is alive when its Lease `fastcluster-console` in the namespace of the operator was renewed in the last
   three minutes. The console renews it every 30 seconds, and sets a new `acquireTime` when it finds the Lease older
   than three minutes. A notice period that started before `acquireTime` starts again. Without a console (no
   `--console-lease` flag) the Lease plays no part.
-- Before any deletion for its age or for idleness, the operator compares its clock with the one of the API server, which
-  sets the creation time of an object in a dry run. When its own is more than three minutes ahead, or there is no answer,
-  it deletes nothing.
+- The Lease is a contract with the console, and its tests are an exit criterion of [C2]: `renewTime` every 30 seconds; a
+  new `acquireTime` after every gap of more than three minutes, also when the same process renews it again, and no new one
+  otherwise. The usual leader election does not keep this contract, because it leaves `acquireTime` as it is when the
+  holder returns, so it must not use this Lease. Until [C2] nobody writes the Lease, so with a configured console no
+  cluster ends for idleness.
+- Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
+  the operator compares its clock with the one of the API server, which sets the creation time of an object in a dry run.
+  When they differ by more than three minutes, or there is no answer, it does none of these. The condition `Expiring` and
+  an Event say that a deletion or a notice period is held back, and why.
 - A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
   latest, and the read before the deletion sees every one.
 - Deletion follows `deletionPolicy`, as today.
@@ -1067,7 +1082,8 @@ Event are the only notice.
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
-idleness, and after the Lease returns a full notice period passes first; `maxAge` deletes with a stale Lease; a clock
+idleness, and after the Lease returns a full notice period passes first; a shorter or a new lifetime on an old cluster
+deletes after 24 hours and not before, also when the owner changes in between; `maxAge` deletes with a stale Lease; a clock
 that jumps deletes nothing; a new operator goes on with the notice period; a
 request to the virtual API with a ServiceAccount token leaves `lastActivity` unchanged; the console writes the
 annotation for a credential and for keep, and for nothing else; a warning is sent once per threshold.

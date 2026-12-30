@@ -133,7 +133,9 @@ package changes.
 - **C2** signs with a key from a mounted file and reads the file again when it changes. It removes the right on the
   Secret `kubeconfig` from the chart and the operator. Exit: the console tests of section 19; a revoked token gets no
   credential at the next request; a person whom the identity provider no longer confirms gets none after an hour; the
-  kubeconfig contains no secret; `get_kubeconfig` over MCP returns the same file.
+  kubeconfig contains no secret; `get_kubeconfig` over MCP returns the same file;
+  the Lease follows the contract of section 22: a gap of more than three minutes gives a new `acquireTime`, a shorter one
+  does not, and no leader election uses this Lease.
 - **C3**: `login`, `logout`, `kubeconfig`, `credential`, `keep`, `create --wait`, `delete`. Exit: on a clean machine,
   `fastcluster login`, `fastcluster kubeconfig demo` and `kubectl get nodes` work, and no file but the credential
   cache holds a secret; the same with only `FC_TOKEN` set.
