@@ -58,7 +58,8 @@ chmod 600 "$WORK/$A.kubeconfig"
 ( while true; do kubectl -n "vc-$A-system" port-forward svc/kube-apiserver 18452:443 || true; sleep 0.2; done ) > "$WORK/$A.pf" 2>&1 < /dev/null &
 PF_PIDS+=($!)
 eventually grep -q Forwarding "$WORK/$A.pf"
-va() { kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18452 --tls-server-name localhost "$@"; }
+listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04X "$1") 00000000:0000 0A" /proc/net/tcp && return 0; sleep 0.1; done; }
+va() { listening 18452; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18452 --tls-server-name localhost "$@"; }
 pod() {
   va apply -f - <<YAML
 apiVersion: v1
@@ -85,7 +86,8 @@ check "the entry inside a host range is reported" value_has "allow[1] $NODE/32 i
   kubectl get vc "$A" -o jsonpath='{.status.conditions[?(@.type=="EgressApplied")].message}'
 
 echo "== virtual policy"
-va apply -f - > /dev/null <<YAML
+wide() {
+  va apply -f - <<YAML
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: wide}
@@ -94,6 +96,8 @@ spec:
   policyTypes: [Egress]
   egress: [{to: [{ipBlock: {cidr: 0.0.0.0/0}}]}]
 YAML
+}
+check "a wide policy is accepted" eventually wide
 isolated() { value_is true kubectl -n "vc-$A" get pods -o jsonpath='{.items[0].metadata.labels.fastcluster\.franshub\.io/isolated-egress}'; }
 check "the policy closes the Pod" eventually isolated
 check "the allowed address and port still answer" eventually reach "$ALLOWED:8080"
@@ -117,7 +121,7 @@ kubectl patch vc "$A" --type merge -p "{\"spec\":{\"egress\":{\"internet\":true,
 check "a running Pod reaches the new address" long_wait reach "$OTHER:8080"
 check "and the internet" long_wait reach "$PUBLIC"
 check "but not the old address" long_wait blocked "$ALLOWED:8080"
-va delete networkpolicy wide > /dev/null
+check "the policy is deleted" eventually va delete networkpolicy wide --ignore-not-found
 check "the same holds without the policy" long_wait reach "$OTHER:8082"
 check "and the old address stays closed" eventually blocked "$ALLOWED:8080"
 
