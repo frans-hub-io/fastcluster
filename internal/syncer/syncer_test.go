@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,10 +113,20 @@ func asSyncer(config *rest.Config) *rest.Config {
 	return config
 }
 
-const (
-	webhookAddress   = "127.0.0.1:19443"
-	streamingAddress = "127.0.0.1:19250"
-)
+// The tests of several worktrees can run on one machine, so the ports of the syncer are chosen at the start.
+var webhookAddress, streamingAddress = freeAddress(20000), freeAddress(25000)
+
+// freeAddress returns a free port of the 5000 above first. They are below the range that the system gives to outgoing
+// connections, which could take the port while no syncer runs.
+func freeAddress(first int) string {
+	for {
+		address := fmt.Sprintf("127.0.0.1:%d", first+rand.IntN(5000))
+		if l, err := net.Listen("tcp", address); err == nil {
+			_ = l.Close()
+			return address
+		}
+	}
+}
 
 // writeFiles writes what the operator would mount into the virtual API server and the syncer.
 func writeFiles(dir string) error {
