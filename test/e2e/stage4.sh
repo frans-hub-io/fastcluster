@@ -270,6 +270,9 @@ check "the virtual cluster lists nothing" eventually value_is "" virtual_address
 check "and the host names nothing" eventually value_is "" host_addresses ""
 check "and it gets no traffic" eventually no_endpoint va friend loses.net.svc.cluster.local:8080
 
+host_pod() { local uid; uid=$("$1" -n net get pod "$2" -o jsonpath='{.metadata.uid}'); kubectl -n "$3" get pods -o jsonpath='{range .items[*]}{.metadata.annotations.fastcluster\.franshub\.io/virtual-uid}{" "}{.metadata.name}{"\n"}{end}' | awk -v uid="$uid" '$1 == uid {print $2}'; }
+FRIEND=$(host_pod va friend "vc-$A")
+from_host() { kubectl -n "vc-$A" exec "$FRIEND" -- /agnhost connect --timeout=3s "$1"; }
 operator() { kubectl -n fastcluster scale deploy --all --replicas="$1" > /dev/null; }
 operator 0
 check "no operator runs" eventually count_is 0 kubectl -n fastcluster get pods
@@ -279,9 +282,9 @@ check "no syncer runs" long_wait no_syncer
 STALE=$(kubectl -n "vc-$A" get endpointslices -l endpointslice.kubernetes.io/managed-by=syncer.fastcluster.franshub.io -o jsonpath='{.items[0].metadata.name}')
 stale() { kubectl -n "vc-$A" patch endpointslice "$STALE" --type merge -p "{\"endpoints\":[{\"addresses\":[\"$1\"]}]}"; }
 check "a host slice names a Pod of the cluster" stale "$SERVER"
-check "it gets traffic without the syncer" eventually reach va friend manual.net.svc.cluster.local:8080
+check "it gets traffic without the syncer" eventually from_host manual.net.svc.cluster.local:8080
 check "the slice names a Pod of the other cluster" stale "$FOREIGN"
-check "the other cluster does not let the traffic in" eventually blocked va friend manual.net.svc.cluster.local:8080
+check "the other cluster does not let the traffic in" eventually value_has TIMEOUT from_host manual.net.svc.cluster.local:8080
 check "the syncer starts" kubectl -n "vc-$A-system" scale deploy/syncer --replicas=1
 check "the syncer is ready" kubectl -n "vc-$A-system" rollout status deploy/syncer --timeout=240s
 operator 1
