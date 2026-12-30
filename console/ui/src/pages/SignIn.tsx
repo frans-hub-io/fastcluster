@@ -7,6 +7,7 @@ import { DOCS_URL } from '../lib/links';
 
 const ERRORS: Record<string, string> = {
   no_access: 'You signed in, but you have no role in this console. Ask an administrator.',
+  name_taken: 'Another account already uses your user name in this console. Ask an administrator to release the name.',
   invalid_state: 'The sign-in took too long or was already used. Try again.',
   idp_error: 'The identity provider refused the sign-in.',
   unavailable: 'Sign-in is not available right now. Try again soon.',

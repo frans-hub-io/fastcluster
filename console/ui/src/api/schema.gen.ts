@@ -74,6 +74,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clusters/{name}/credential": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect. */
+        post: operations["issue_credential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clusters/{name}/events": {
         parameters: {
             query?: never;
@@ -115,10 +132,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** @description The kubeconfig of your own cluster, or of one that your team or one of its robots owns. It holds no secret: it has the address and the certificate authority of the cluster, and kubectl runs `fastcluster credential` to connect. Needs clusters:connect. */
+        get: operations["kubeconfig"];
         put?: never;
-        /** @description The kubeconfig of your own cluster, or of one that your team or one of its robots owns. Needs clusters:connect. The answer is not cacheable. */
-        post: operations["kubeconfig"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -183,7 +200,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Everybody who has a live browser session, an active token or a cluster. Needs tokens:admin and clusters:admin. */
+        /** @description Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin. */
         get: operations["list_people"];
         put?: never;
         post?: never;
@@ -203,8 +220,25 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Ends the browser sessions of a person and revokes their active tokens. Whether they can sign in again is up to the identity provider. Their clusters stay. Needs tokens:admin. */
+        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Their clusters and the tokens of robots stay. Needs tokens:admin. */
         delete: operations["end_access"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin. */
+        delete: operations["release_name"];
         options?: never;
         head?: never;
         patch?: never;
@@ -474,6 +508,11 @@ export interface components {
             info: components["schemas"]["Token"];
             token: string;
         };
+        Credential: {
+            /** Format: date-time */
+            expiresAt: string;
+            token: string;
+        };
         EndedAccess: {
             /** Format: int64 */
             sessions: number;
@@ -486,7 +525,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -501,7 +540,6 @@ export interface components {
         Features: {
             /** @description Whether keeping a cluster has an effect that is worth showing. */
             keep: boolean;
-            kubeconfig: components["schemas"]["KubeconfigFeatures"];
             mcp: boolean;
             oidc: boolean;
         };
@@ -520,19 +558,7 @@ export interface components {
             version: string;
         };
         Kubeconfig: {
-            /** Format: date-time */
-            expiresAt: string;
-            kind: components["schemas"]["KubeconfigKind"];
             kubeconfig: string;
-        };
-        KubeconfigFeatures: {
-            signin: boolean;
-            temporary: boolean;
-        };
-        /** @enum {string} */
-        KubeconfigKind: "signin" | "temporary";
-        KubeconfigRequest: {
-            kind: components["schemas"]["KubeconfigKind"];
         };
         /** @enum {string} */
         LimitKind: "owner" | "team";
@@ -592,8 +618,10 @@ export interface components {
             description: string;
             name: string;
         };
-        /** @description What the console knows about a person: live browser sessions, active tokens and the clusters they own. */
+        /** @description What the console knows about a person: live browser sessions, active tokens, the clusters they own. */
         Person: {
+            /** @description Whether an account of the identity provider holds the name. */
+            account: boolean;
             /** Format: int64 */
             clusters: number;
             name: string;
@@ -1103,6 +1131,87 @@ export interface operations {
             };
         };
     };
+    issue_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            /** @description owner_name_not_supported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, sign_in_again */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, no_owner */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the cluster is being deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     cluster_events: {
         parameters: {
             query?: never;
@@ -1219,11 +1328,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["KubeconfigRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {
@@ -1231,14 +1336,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Kubeconfig"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             401: {
@@ -1267,15 +1364,6 @@ export interface operations {
             };
             /** @description kubeconfig_not_ready */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description kubeconfig_kind_unavailable */
-            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1503,6 +1591,67 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    release_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Released */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description clusters_owned */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

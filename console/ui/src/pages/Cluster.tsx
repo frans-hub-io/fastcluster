@@ -1,11 +1,11 @@
-import { EmptyState } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
+import { EmptyState, useMe } from '@franshub/ui-shell';
+import { Alert, Anchor, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
 import { IconClockCheck, IconDownload, IconKey, IconTrash, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { ApiError, errorMessage, request, API } from '../api/client';
-import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useInfo } from '../api/hooks';
-import type { Cluster, Condition, EventList, Kubeconfig, KubeconfigKind } from '../api/types';
+import { ApiError, errorMessage } from '../api/client';
+import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig, useInfo } from '../api/hooks';
+import type { Cluster, Condition, EventList } from '../api/types';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
@@ -13,9 +13,10 @@ import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { Loading, QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
-import { useCloseOnLeave } from '../components/useCloseOnLeave';
+import { managesRobots } from '../lib/access';
 import { saveFile } from '../lib/download';
 import { formatDateTime, formatRelative, ownerText } from '../lib/format';
+import { DOCS_URL } from '../lib/links';
 import { percent } from '../lib/quantity';
 import { inTransition, pollInterval } from '../lib/phase';
 
@@ -152,86 +153,63 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
   );
 }
 
-/** The kubeconfig is a secret: it is held only here, never in the query or mutation cache, and goes with the dialog. */
-function KubeconfigDialog({ cluster, signin, temporary, onClose }: { cluster: Cluster; signin: boolean; temporary: boolean; onClose: () => void }) {
-  const [result, setResult] = useState<Kubeconfig | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<KubeconfigKind | null>(null);
-  useCloseOnLeave(onClose);
-
-  const get = async (kind: KubeconfigKind) => {
-    setBusy(kind);
-    setError(null);
-    try {
-      setResult(await request<Kubeconfig>(`${API}/clusters/${encodeURIComponent(cluster.name)}/kubeconfig`, { method: 'POST', json: { kind } }));
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-    setBusy(null);
-  };
-
+function Step({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Dialog title="Kubeconfig" onClose={onClose}>
-      <Stack gap="sm">
-        {!result && (
-          <>
-            {temporary && (
-              <Alert color="yellow" title="A temporary kubeconfig is a secret">
-                Anyone who has the file can act as you in this cluster until it expires, at most 24 hours from its creation. Do not share it or commit it. The download is recorded in the audit log.
-              </Alert>
-            )}
-            {signin && <Text size="sm">The sign-in kubeconfig holds no secret. kubectl signs you in through the browser.</Text>}
-            <Group gap="xs">
-              {signin && (
-                <Button onClick={() => void get('signin')} loading={busy === 'signin'} disabled={!!busy}>
-                  Get sign-in kubeconfig
-                </Button>
-              )}
-              {temporary && (
-                <Button variant={signin ? 'default' : 'filled'} onClick={() => void get('temporary')} loading={busy === 'temporary'} disabled={!!busy}>
-                  Get temporary kubeconfig
-                </Button>
-              )}
-              <Button variant="default" onClick={onClose}>
-                Cancel
-              </Button>
-            </Group>
-          </>
-        )}
-        {error && (
-          <Alert color="red" title="No kubeconfig" role="alert">
-            {error}
-          </Alert>
-        )}
-        {result && (
-          <Stack gap="sm" data-testid="kubeconfig-ready">
-            {result.kind === 'temporary' ? (
-              <Alert color="yellow" title="This file is a secret">
-                It expires {formatDateTime(result.expiresAt)} ({formatRelative(result.expiresAt)}). Closing this dialog removes it from the page.
-              </Alert>
-            ) : (
-              <Text size="sm">This file holds no secret.</Text>
-            )}
-            <Group gap="xs">
-              <Button leftSection={<IconDownload size={16} />} onClick={() => saveFile(`${cluster.name}.kubeconfig.yaml`, result.kubeconfig)}>
-                Download file
-              </Button>
-              <CopyButton value={result.kubeconfig} label="Copy kubeconfig" />
-              <Button variant="default" onClick={onClose}>
-                Done
-              </Button>
-            </Group>
-            <CodeValue
-              value={`export KUBECONFIG=~/Downloads/${cluster.name}.kubeconfig.yaml\nkubectl get pods --all-namespaces`}
-              label="Commands to use the file"
-              copyLabel="Copy commands"
-              testId="kubeconfig-commands"
-            />
-            <Text size="sm" c="dimmed">
-              Change the folder if your browser saved the file elsewhere.{result.kind === 'temporary' && ' The file is valid for at most 24 hours. Download a new one after that.'}
-            </Text>
-          </Stack>
-        )}
+    <Stack gap="xs" component="section">
+      <Title order={3} fz={16}>
+        {title}
+      </Title>
+      {children}
+    </Stack>
+  );
+}
+
+function ConnectDialog({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
+  const kubeconfig = useKubeconfig(cluster.name);
+  const robots = managesRobots(useMe().me);
+  const file = `${cluster.name}.kubeconfig.yaml`;
+  return (
+    <Dialog title="Connect" onClose={onClose}>
+      <Stack gap="lg">
+        <Step title="1. Sign in with the program fastcluster">
+          <Text size="sm">Install the program once. kubectl runs it to get a credential that is valid for ten minutes.</Text>
+          <Anchor href={DOCS_URL} target="_blank" rel="noopener noreferrer" size="sm" className="fc-touch-link">
+            How to install it (opens in a new tab)
+          </Anchor>
+          <CodeValue value={`fastcluster login --console ${window.location.origin}`} label="Command to sign in" copyLabel="Copy command" testId="login-command" />
+        </Step>
+        <Step title="2. Use the kubeconfig">
+          <QueryState query={kubeconfig}>
+            {() =>
+              kubeconfig.data && (
+                <Stack gap="sm" data-testid="kubeconfig-ready">
+                  <Text size="sm">The file holds no secret. It works only for people and robots who may connect to this cluster.</Text>
+                  <Group gap="xs">
+                    <Button leftSection={<IconDownload size={16} />} onClick={() => saveFile(file, kubeconfig.data.kubeconfig)}>
+                      Download file
+                    </Button>
+                    <CopyButton value={kubeconfig.data.kubeconfig} label="Copy kubeconfig" />
+                  </Group>
+                  <CodeValue value={`export KUBECONFIG=~/Downloads/${file}\nkubectl get pods --all-namespaces`} label="Commands to use the file" copyLabel="Copy commands" testId="kubeconfig-commands" />
+                  <Text size="sm" c="dimmed">
+                    Change the folder if your browser saved the file elsewhere.
+                  </Text>
+                </Stack>
+              )
+            }
+          </QueryState>
+        </Step>
+        <Step title="In a pipeline or for an agent">
+          <Text size="sm" data-testid="connect-robot">
+            Nobody signs in there. Use the same file and put the token of a robot into the variable FC_TOKEN. The robot must own the cluster, and its token needs clusters:connect.
+            {!robots && ' A lead of your team creates robots and their tokens.'}
+          </Text>
+          {robots && (
+            <Anchor component={Link} to="/robots" size="sm" className="fc-touch-link">
+              Open Robots
+            </Anchor>
+          )}
+        </Step>
       </Stack>
     </Dialog>
   );
@@ -275,9 +253,8 @@ function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void 
 
 function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Cluster; deleteRequested: boolean; onDeleteRequested: () => void }) {
   const info = useInfo();
-  const [dialog, setDialog] = useState<'delete' | 'kubeconfig' | 'owner' | null>(null);
+  const [dialog, setDialog] = useState<'delete' | 'connect' | 'owner' | null>(null);
   const close = useCallback(() => setDialog(null), []);
-  const features = info.data?.features.kubeconfig;
   const keepShown = info.data?.features.keep ?? false;
   const actions = { ...cluster.actions, keep: cluster.actions.keep && keepShown };
   const keep = useKeepCluster(cluster.name);
@@ -304,8 +281,8 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
           (actions.kubeconfig || actions.keep || actions.delete) && (
             <>
               {actions.kubeconfig && (
-                <Button leftSection={<IconKey size={16} />} onClick={() => setDialog('kubeconfig')} disabled={!features}>
-                  Kubeconfig
+                <Button leftSection={<IconKey size={16} />} onClick={() => setDialog('connect')}>
+                  Connect
                 </Button>
               )}
               {actions.keep && (
@@ -377,7 +354,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
       </Stack>
       {dialog === 'delete' && actions.delete && <DeleteDialog cluster={cluster} onClose={close} onDeleted={onDeleteRequested} />}
       {dialog === 'owner' && cluster.actions.owner.length > 0 && <OwnerDialog clusters={[cluster]} onClose={close} />}
-      {dialog === 'kubeconfig' && actions.kubeconfig && features && <KubeconfigDialog cluster={cluster} signin={features.signin} temporary={features.temporary} onClose={close} />}
+      {dialog === 'connect' && actions.kubeconfig && <ConnectDialog cluster={cluster} onClose={close} />}
     </>
   );
 }

@@ -33,7 +33,7 @@ export default function PeoplePage() {
   const rows = (people.data?.items ?? []).filter((p) => p.name.toLowerCase().includes(wanted));
   return (
     <>
-      <PageHeader title="People" subtitle="Everybody with a session, an active token or a cluster. Open a person to end their access and hand over their clusters." />
+      <PageHeader title="People" subtitle="Everybody with an account, an active token or a cluster. Open a person to end their access and hand over their clusters." />
       {!allowed ? (
         <EmptyState title="Not available" description="Only an administrator can open this page." />
       ) : (

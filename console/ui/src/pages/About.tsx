@@ -41,8 +41,6 @@ export default function AboutPage() {
                     ['Version', info.data.version],
                     ['Kubernetes versions', info.data.kubernetesVersions.join(', ')],
                     ['MCP endpoint', `${window.location.origin}/mcp`],
-                    ['Sign-in kubeconfig', info.data.features.kubeconfig.signin ? 'available' : 'not available yet'],
-                    ['Temporary kubeconfig', info.data.features.kubeconfig.temporary ? 'available' : 'off'],
                   ]}
                 />
                 {me.data && (

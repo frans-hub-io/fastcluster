@@ -3,7 +3,7 @@ import { Alert, Anchor, Button, Card, Group, Stack, Text, Title } from '@mantine
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { errorMessage } from '../api/client';
-import { useClusters, useEndAccess, usePeople } from '../api/hooks';
+import { useClusters, useEndAccess, usePeople, useReleaseName } from '../api/hooks';
 import type { Cluster } from '../api/types';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
@@ -19,7 +19,7 @@ function EndAccessDialog({ name, onClose }: { name: string; onClose: () => void 
     <Dialog title="End the access" onClose={onClose}>
       <Stack gap="sm">
         <Text size="sm" className="fc-break">
-          <b>{name}</b> is signed out of every browser, and all their tokens are revoked. Their clusters stay.
+          <b>{name}</b> is signed out of every browser, and all their tokens are revoked. A connection to a cluster that is in use now ends within ten minutes. Their clusters and the tokens of robots stay.
         </Text>
         <Alert color="yellow">A person who is not disabled at the identity provider can sign in again at once.</Alert>
         {end.isError && (
@@ -33,6 +33,32 @@ function EndAccessDialog({ name, onClose }: { name: string; onClose: () => void 
           </Button>
           <Button color="red" loading={end.isPending} onClick={() => end.mutate(name, { onSuccess: onClose })}>
             End access
+          </Button>
+        </Group>
+      </Stack>
+    </Dialog>
+  );
+}
+
+function ReleaseDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const release = useReleaseName();
+  return (
+    <Dialog title="Release the user name" onClose={onClose}>
+      <Stack gap="sm">
+        <Text size="sm" className="fc-break">
+          The next account that signs in as <b>{name}</b> gets the name. The sessions and tokens of the account that has it now end.
+        </Text>
+        {release.isError && (
+          <Alert color="red" title="Not released" role="alert">
+            {errorMessage(release.error)}
+          </Alert>
+        )}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button color="red" loading={release.isPending} onClick={() => release.mutate(name, { onSuccess: onClose })}>
+            Release name
           </Button>
         </Group>
       </Stack>
@@ -60,6 +86,7 @@ function Steps({ name }: { name: string }) {
   const people = usePeople();
   const clusters = useClusters();
   const [ending, setEnding] = useState(false);
+  const [releasing, setReleasing] = useState(false);
   const [giving, setGiving] = useState<Cluster[] | null>(null);
   const person = people.data?.items.find((p) => p.name === name);
   const sessions = person?.sessions ?? 0;
@@ -69,7 +96,7 @@ function Steps({ name }: { name: string }) {
     <Stack gap="md">
       <Text size="sm">When a person leaves, do these steps in this order.</Text>
       <Step title="1. Identity provider">
-        <Text size="sm">Disable the person there first. Otherwise they can sign in to the console again.</Text>
+        <Text size="sm">Disable the person there first. Otherwise they can sign in to the console again. Alone, this ends their access within an hour.</Text>
       </Step>
       <QueryState query={people}>
         {() => (
@@ -122,6 +149,27 @@ function Steps({ name }: { name: string }) {
           </Step>
         )}
       </QueryState>
+      <QueryState query={people}>
+        {() => (
+          <Step
+            title="4. User name"
+            action={
+              person?.account && (
+                <Button variant="default" disabled={!clusters.data || owned.length > 0} onClick={() => setReleasing(true)}>
+                  Release name
+                </Button>
+              )
+            }
+          >
+            <Text size="sm" data-testid="account">
+              {person?.account
+                ? 'The name belongs to the account of this person. Release it only when somebody else gets the same name. That needs all clusters handed over.'
+                : 'No account holds this name.'}
+            </Text>
+          </Step>
+        )}
+      </QueryState>
+      {releasing && <ReleaseDialog name={name} onClose={() => setReleasing(false)} />}
       {ending && <EndAccessDialog name={name} onClose={() => setEnding(false)} />}
       {giving && <OwnerDialog clusters={giving} onClose={() => setGiving(null)} />}
     </Stack>

@@ -113,7 +113,7 @@ export function CreateTokenDialog({ title = 'Create a token', path, settings, ch
             {note}
           </Text>
           {permissions.includes('clusters:connect') && (
-            <Alert color="yellow">With clusters:connect, this token can download a kubeconfig, which gives full access to the cluster.</Alert>
+            <Alert color="yellow">With clusters:connect, this token gives full access to the clusters it reaches and to all data in them.</Alert>
           )}
           {error && (
             <Alert color="red" title="The token was not created" role="alert">

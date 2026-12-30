@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Me, OwnerRef, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -12,6 +12,7 @@ export const qk = {
   clusters: ['clusters'] as const,
   cluster: (name: string) => ['cluster', name] as const,
   events: (name: string) => ['events', name] as const,
+  kubeconfig: (name: string) => ['kubeconfig', name] as const,
   tokens: ['tokens'] as const,
   teams: ['teams'] as const,
   robots: ['robots'] as const,
@@ -178,6 +179,19 @@ export function useEndAccess() {
     mutationFn: (name: string) => request<EndedAccess>(`${API}/people/${encodeURIComponent(name)}/access`, { method: 'DELETE' }),
     onSettled: () => Promise.all([qk.people, qk.tokens].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
+}
+
+export function useReleaseName() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => request<undefined>(`${API}/people/${encodeURIComponent(name)}/account`, { method: 'DELETE' }),
+    onSettled: () => Promise.all([qk.people, qk.tokens].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+/** The file holds no secret, so it may stay in the query cache. */
+export function useKubeconfig(name: string) {
+  return useQuery({ queryKey: qk.kubeconfig(name), queryFn: () => request<Kubeconfig>(`${API}/clusters/${encodeURIComponent(name)}/kubeconfig`), staleTime: 0 });
 }
 
 export function useTokens() {

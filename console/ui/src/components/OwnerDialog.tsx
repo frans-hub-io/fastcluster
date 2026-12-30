@@ -13,7 +13,7 @@ function consequences(kind: OwnerKind, cluster: Cluster, robot: string | null, p
   if (kind === 'User') {
     return [
       `Only ${person || 'the new owner'} can connect after this. ${cluster.own ? 'You lose' : `${ownerText(cluster)} loses`} access to it.`,
-      'A kubeconfig that was downloaded before works until it expires, at most 24 hours.',
+      'A connection that is in use now can work for ten more minutes.',
       `It counts against the limit of ${person || 'the new owner'}${cluster.team ? ` and still against the team ${team}` : ''}.`,
     ];
   }

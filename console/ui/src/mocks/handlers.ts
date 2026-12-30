@@ -9,7 +9,7 @@ const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
 
 export const MOCK_TOKEN_VALUE = 'fc_mock-token-value-0123456789abcdef';
-export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: demo\n  cluster:\n    server: https://demo.clusters.example.com:6443\nusers: []\n';
+export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-demo\n  cluster:\n    server: https://demo.clusters.example.com\nusers:\n- name: fastcluster-demo\n  user:\n    exec:\n      command: fastcluster\n';
 
 interface State {
   role: MockRole;
@@ -19,6 +19,7 @@ interface State {
   tokens: Token[];
   robots: StoredRobot[];
   sessions: Record<string, number>;
+  accounts: string[];
   transitionMs: number;
   audit: ReturnType<typeof initialAudit>;
   keep: boolean;
@@ -27,7 +28,7 @@ interface State {
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
 }
 
 export let state: State = fresh();
@@ -286,12 +287,11 @@ export const handlers = [
       ],
     });
   }),
-  http.post(`${API}/clusters/:name/kubeconfig`, ({ params }) => {
+  http.get(`${API}/clusters/:name/kubeconfig`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
     if (c.phase !== 'Ready') return fail(409, 'kubeconfig_not_ready', 'the kubeconfig is not ready; try again later');
-    record('kubeconfig.download', c.name);
-    return HttpResponse.json({ kind: 'temporary', kubeconfig: MOCK_KUBECONFIG, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString() });
+    return HttpResponse.json({ kubeconfig: MOCK_KUBECONFIG });
   }),
 
   http.get(`${API}/tokens`, () => HttpResponse.json({ items: state.tokens.filter((t) => admin() || t.owner === me().name) })),
@@ -352,8 +352,8 @@ export const handlers = [
   http.get(`${API}/people`, () => {
     if (!admin()) return fail(403, 'forbidden', 'requires permission tokens:admin');
     const active = state.tokens.filter((t) => t.status === 'active');
-    const names = [...new Set([...Object.keys(state.sessions), ...active.map((t) => t.owner), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
-    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, clusters: ownedBy(name).length }));
+    const names = [...new Set([...state.accounts, ...active.map((t) => t.owner), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
+    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) }));
     return HttpResponse.json({ items });
   }),
   http.delete(`${API}/people/:name/access`, ({ params }) => {
@@ -364,6 +364,13 @@ export const handlers = [
     state.sessions = Object.fromEntries(Object.entries(state.sessions).filter(([k]) => k !== name));
     record('access.end', null);
     return HttpResponse.json({ sessions, tokens: active.length });
+  }),
+  http.delete(`${API}/people/:name/account`, ({ params }) => {
+    const name = String(params.name);
+    if (ownedBy(name).length) return fail(409, 'clusters_owned', 'this person still owns clusters');
+    state.accounts = state.accounts.filter((n) => n !== name);
+    record('access.release', null);
+    return new HttpResponse(null, { status: 204 });
   }),
 
   http.get(`${API}/audit`, ({ request }) => {

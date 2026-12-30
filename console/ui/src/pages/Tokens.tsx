@@ -162,7 +162,7 @@ export default function TokensPage() {
           path={`${API}/tokens`}
           settings={info.data.tokens}
           choices={info.data.tokens.permissions}
-          note="The token has your groups of today. It loses a group when you do, and it never gains one. It reaches your own clusters and those that your teams own."
+          note="The token has your groups of today. It loses a group when you do, and it never gains one. It reaches your own clusters and those that your teams own. It stops working when your organisation no longer confirms your account, which the console checks every hour. For work without a person use the token of a robot."
           onCreated={() => void queryClient.invalidateQueries({ queryKey: qk.tokens })}
           onClose={closeCreate}
         />

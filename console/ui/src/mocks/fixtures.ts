@@ -17,7 +17,7 @@ const DESCRIPTIONS: Record<string, string> = {
   'clusters:create': 'Create virtual clusters',
   'clusters:update': 'Keep virtual clusters, and hand your own over to its team',
   'clusters:delete': 'Delete virtual clusters',
-  'clusters:connect': 'Download the kubeconfig of your own clusters and of those of your team',
+  'clusters:connect': 'Connect to your own clusters and to those of your team',
   'clusters:admin': 'Read, change and delete the clusters of every owner, change owners and manage robots',
   'tokens:read': 'Read tokens',
   'tokens:write': 'Create and revoke tokens',
@@ -41,7 +41,7 @@ export function meFor(role: MockRole): Me {
 export function infoFor(role: MockRole): Info {
   return {
     version: '0.1.0',
-    features: { oidc: true, mcp: true, keep: false, kubeconfig: { temporary: true, signin: false } },
+    features: { oidc: true, mcp: true, keep: false },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
     tokens: {
@@ -146,7 +146,7 @@ export function initialAudit(): AuditRecord[] {
     ['auth.login', NAMES.admin, null],
     ['cluster.create', NAMES.admin, 'demo'],
     ['cluster.create', 'sam@example.com', 'payments-integration-environment-eu'],
-    ['kubeconfig.download', NAMES.admin, 'demo'],
+    ['credential.issue', NAMES.admin, 'demo'],
     ['token.create', NAMES.admin, null],
     ['cluster.create.denied', NAMES.viewer, 'nope'],
   ];

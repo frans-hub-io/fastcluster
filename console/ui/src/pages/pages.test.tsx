@@ -190,38 +190,37 @@ describe('cluster', () => {
   it('shows only the actions the server allows', async () => {
     renderApp('/clusters/payments-integration-environment-eu');
     expect(await screen.findByRole('button', { name: /Delete/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Kubeconfig' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
     expect(screen.getByTestId('facts')).not.toHaveTextContent('Last kept');
   });
 
-  it('keeps the kubeconfig out of storage and drops it with the dialog', async () => {
+  it('explains in two steps how to connect and gives a file without a secret', async () => {
     const create = vi.fn(() => 'blob:mock');
     URL.createObjectURL = create;
     URL.revokeObjectURL = () => undefined;
     const { user } = renderApp('/clusters/demo');
-    await user.click(await screen.findByRole('button', { name: 'Kubeconfig' }));
-    expect(screen.getByText(/A temporary kubeconfig is a secret/)).toBeInTheDocument();
-    expect(calls.some((c) => c.path.endsWith('/kubeconfig'))).toBe(false);
-    await user.click(screen.getByRole('button', { name: 'Get temporary kubeconfig' }));
-    const readyBox = await screen.findByTestId('kubeconfig-ready');
-    expect(readyBox).toHaveTextContent(/It expires/);
-    expect(readyBox).toHaveTextContent(/at most 24 hours/);
-    expect(within(readyBox).getByTestId('kubeconfig-commands')).toHaveTextContent('export KUBECONFIG=~/Downloads/demo.kubeconfig.yaml kubectl get pods --all-namespaces');
-    expect(document.body.textContent).not.toContain('apiVersion');
-    await user.click(within(readyBox).getByRole('button', { name: 'Download file' }));
+    await user.click(await screen.findByRole('button', { name: 'Connect' }));
+    const dialog = screen.getByRole('dialog', { name: 'Connect' });
+    expect(within(dialog).getByTestId('login-command')).toHaveTextContent(`fastcluster login --console ${window.location.origin}`);
+    const ready = await within(dialog).findByTestId('kubeconfig-ready');
+    expect(ready).toHaveTextContent('The file holds no secret.');
+    expect(within(ready).getByTestId('kubeconfig-commands')).toHaveTextContent('export KUBECONFIG=~/Downloads/demo.kubeconfig.yaml kubectl get pods --all-namespaces');
+    await user.click(within(ready).getByRole('button', { name: 'Download file' }));
     expect(create).toHaveBeenCalledOnce();
-    expect(storageDump()).not.toContain('apiVersion');
-    await user.click(within(readyBox).getByRole('button', { name: 'Done' }));
-    await user.click(screen.getByRole('button', { name: 'Kubeconfig' }));
-    expect(screen.queryByTestId('kubeconfig-ready')).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('connect-robot')).toHaveTextContent('FC_TOKEN');
+    expect(within(dialog).getByRole('link', { name: 'Open Robots' })).toHaveAttribute('href', '/robots');
+    expect(calls.filter((c) => c.path.includes('/credential'))).toEqual([]);
   });
 
-  it('closes the secret dialog when the page is left', async () => {
+  it('says when the kubeconfig is not ready, and whom a developer asks for a robot', async () => {
+    state.role = 'developer';
+    state.clusters = state.clusters.map((c) => ({ ...c, owner: 'dana@example.com', phase: 'Provisioning' as const }));
+    state.transitionMs = 1e9;
     const { user } = renderApp('/clusters/demo');
-    await user.click(await screen.findByRole('button', { name: 'Kubeconfig' }));
-    act(() => void window.dispatchEvent(new Event('pagehide')));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Connect' }));
+    expect(await screen.findByText(/the kubeconfig is not ready/)).toBeInTheDocument();
+    expect(screen.getByTestId('connect-robot')).toHaveTextContent('A lead of your team creates robots');
   });
 
   it('keeps, where the server shows it, and deletes with a typed name', async () => {
@@ -267,7 +266,7 @@ describe('cluster', () => {
     await waitFor(() => expect(screen.getByTestId('access')).toHaveTextContent('Everybody who may connect in the team payments can connect.'));
     expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/clusters/checkout-tests/owner', body: { kind: 'Team' }, csrf: '1' });
     expect(screen.queryByRole('button', { name: /owner|Hand over/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Kubeconfig' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Other people use this cluster');
   });
@@ -412,6 +411,7 @@ describe('a person who leaves', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'End access' }));
     await waitFor(() => expect(screen.getByTestId('access-left')).toHaveTextContent('No browser session and no active token.'));
 
+    expect(screen.getByRole('button', { name: 'Release name' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Hand over all' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('One cluster has no team and stays with this person. Choose a team for it on its own.');
     await user.click(screen.getByRole('button', { name: 'Change owner' }));
@@ -424,6 +424,10 @@ describe('a person who leaves', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Change owner' }));
     expect(await screen.findByText('This person owns no cluster.')).toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ kind: 'Team' }, { kind: 'User', name: 'kim@example.com' }]);
+    await user.click(screen.getByRole('button', { name: 'Release name' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Release name' }));
+    await waitFor(() => expect(screen.getByTestId('account')).toHaveTextContent('No account holds this name.'));
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/people/sam%40example.com/account')).toBe(true);
   });
 });
 

@@ -17,7 +17,6 @@ export type ErrorCode = S['ErrorCode'];
 export type EventList = S['EventList'];
 export type Info = S['Info'];
 export type Kubeconfig = S['Kubeconfig'];
-export type KubeconfigKind = S['KubeconfigKind'];
 export type LimitedResource = S['LimitedResource'];
 export type Me = S['Me'];
 export type EndedAccess = S['EndedAccess'];

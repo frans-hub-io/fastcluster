@@ -25,7 +25,7 @@ for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
     });
 
-    test('create a cluster, see it ready, download the kubeconfig, delete it', async ({ page, consoleGuard }) => {
+    test('create a cluster, see it ready, take the kubeconfig, delete it', async ({ page, consoleGuard }) => {
       consoleGuard.allow(/status of 404 .*clusters\/web-preview/);
       await visit(page, '/');
       await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
@@ -49,20 +49,16 @@ for (const theme of ['dark', 'light'] as const) {
       await check(page, 'cluster');
       await shot(page, 'cluster-ready');
 
-      await page.getByRole('button', { name: 'Kubeconfig' }).click();
-      await check(page, 'kubeconfig warning');
-      await shot(page, 'kubeconfig-warning');
-      await page.getByRole('button', { name: 'Get temporary kubeconfig' }).click();
-      await expect(page.getByTestId('kubeconfig-ready')).toContainText('It expires');
-      await check(page, 'kubeconfig ready');
-      await shot(page, 'kubeconfig-ready');
+      await page.getByRole('button', { name: 'Connect' }).click();
+      await expect(page.getByTestId('kubeconfig-ready')).toContainText('The file holds no secret.');
+      await check(page, 'connect');
+      await shot(page, 'connect');
       const download = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Download file' }).click();
       const file = await download;
       expect(file.suggestedFilename()).toBe('web-preview.kubeconfig.yaml');
       expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
-      expect(await stored(page)).not.toContain('kind: Config');
-      await page.getByRole('button', { name: 'Done' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
 
       await expect(page.getByRole('button', { name: 'Keep' })).toHaveCount(0);
       await page.getByRole('button', { name: 'Delete' }).click();
@@ -182,7 +178,7 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'hand-over');
       await page.getByRole('button', { name: 'Hand over', exact: true }).click();
       await expect(page.getByTestId('access')).toContainText('Everybody who may connect in the team payments can connect.');
-      await expect(page.getByRole('button', { name: 'Kubeconfig' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Connect' })).toBeVisible();
       await expect(page.locator('.mantine-Notification-root')).toHaveCount(0, { timeout: 10_000 });
       await check(page, 'cluster of the team');
       await shot(page, 'cluster-of-team');
@@ -243,6 +239,13 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'change-owner-admin');
       await page.getByRole('dialog').getByRole('button', { name: 'Change owner' }).click();
       await expect(page.getByText('This person owns no cluster.')).toBeVisible();
+      await expect(page.locator('.mantine-Notification-root')).toHaveCount(0, { timeout: 10_000 });
+      await page.getByRole('button', { name: 'Release name' }).click();
+      await check(page, 'release name');
+      await shot(page, 'release-name');
+      await page.getByRole('dialog').getByRole('button', { name: 'Release name' }).click();
+      await expect(page.getByTestId('account')).toContainText('No account holds this name.');
+      await shot(page, 'person-released');
     });
 
     test('a member sees totals only', async ({ page }) => {
@@ -328,6 +331,9 @@ for (const theme of ['dark', 'light'] as const) {
       await visit(page, '/?loginError=no_access');
       await check(page, 'sign-in error');
       await shot(page, 'signin-error');
+      await visit(page, '/?loginError=name_taken');
+      await check(page, 'name taken');
+      await shot(page, 'signin-name-taken');
       await visit(page, '/?mockRole=anon');
       await expect(page.getByRole('link', { name: 'Sign in with single sign-on' })).toBeVisible();
       await check(page, 'sign-in');
