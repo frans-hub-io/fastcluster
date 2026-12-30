@@ -56,7 +56,6 @@ console:
         pods: 30
       maxAge: 7d
       storageClasses: []
-      volumes: Delete
   limits:
     clustersPerOwner: 3
     totalPerOwner:
@@ -69,6 +68,8 @@ console:
       memory: 40Gi
       storage: 100Gi
     teams: {}
+    requireTeam: false
+  hostCapacity: true
   otlpEndpoint: ""
   httpRoute:
     parentRefs: []

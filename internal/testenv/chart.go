@@ -12,6 +12,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,7 +39,27 @@ func InstallChart(ctx context.Context, api client.Client, root string) error {
 	if err != nil {
 		return fmt.Errorf("helm template: %w", err)
 	}
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+	return create(ctx, api, out, nil)
+}
+
+// InstallConsole applies what limits the console on the host: its role and its admission policy.
+func InstallConsole(ctx context.Context, api client.Client, root string) error {
+	out, err := exec.CommandContext(ctx, "helm", "template", "fastcluster", filepath.Join(root, "charts", "fastcluster"),
+		"--namespace", OperatorNamespace, "--kube-version", "1.37.0", "--show-only", "templates/console.yaml",
+		"--set", "console.enabled=true,console.publicUrl=https://console.example.com,console.database.existingSecret=database",
+		"--set", "console.oidc.issuer=https://idp.example.com,console.oidc.clientId=console,console.oidc.existingSecret=oidc",
+		"--set", "console.access[0].subject=group:dev,console.access[0].role=developer,console.access[0].global=true").Output()
+	if err != nil {
+		return fmt.Errorf("helm template: %w", err)
+	}
+	return create(ctx, api, out, []string{
+		"ClusterRole", "ClusterRoleBinding", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding",
+	})
+}
+
+// create applies the objects of a manifest. Without kinds it applies all of them.
+func create(ctx context.Context, api client.Client, manifest []byte, kinds []string) error {
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	for {
 		obj := &unstructured.Unstructured{}
 		if err := decoder.Decode(&obj.Object); errors.Is(err, io.EOF) {
@@ -46,7 +67,7 @@ func InstallChart(ctx context.Context, api client.Client, root string) error {
 		} else if err != nil {
 			return err
 		}
-		if len(obj.Object) == 0 {
+		if len(obj.Object) == 0 || kinds != nil && !slices.Contains(kinds, obj.GetKind()) {
 			continue
 		}
 		if err := api.Create(ctx, obj); err != nil {

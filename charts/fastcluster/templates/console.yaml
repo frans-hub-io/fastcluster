@@ -20,9 +20,11 @@ rules:
   - apiGroups: ["fastcluster.franshub.io"]
     resources: ["virtualclusters"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  {{- if .Values.console.hostCapacity }}
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["list"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -39,6 +41,53 @@ subjects:
     name: {{ $name }}
     namespace: {{ .Release.Namespace }}
 ---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-scope
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["fastcluster.franshub.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["virtualclusters", "virtualclusters/*"]
+  matchConditions:
+    - name: console
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $name }}'
+  variables:
+    - name: annotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: oldAnnotations
+      expression: oldObject.metadata.?annotations.orValue({})
+  validations:
+    - expression: >-
+        variables.annotations.all(k, k == 'fastcluster.franshub.io/last-activity' || (k in variables.oldAnnotations && variables.annotations[k] == variables.oldAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k == 'fastcluster.franshub.io/last-activity' || k in variables.annotations)
+      message: the console may change only the annotation fastcluster.franshub.io/last-activity
+    - expression: >-
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([])
+      message: the console may not change labels, finalizers or owner references
+    - expression: >-
+        object.spec.all(k, k == 'owner' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == 'owner' || k in object.spec)
+      message: the console may change only the owner of a cluster
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-scope
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-scope
+  validationActions: ["Deny"]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -49,7 +98,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["events"]
-    verbs: ["get", "list"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
