@@ -11,7 +11,9 @@ FransHub products. It uses the shared `franshub-platform` crates for sign-in, to
 when each cluster last had a Pod. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
-It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`).
+It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`). When the
+identity provider has a certificate of a private CA, `console.oidc.caKey` names the key of `console.oidc.existingSecret` that
+holds the CA as PEM.
 
 ## 2. Host rights
 
