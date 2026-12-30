@@ -547,8 +547,8 @@ func TestHostPolicyForSlices(t *testing.T) {
 			}
 		}
 	}
-	bare := service(func(s *corev1.Service) { s.Name, s.Spec.Selector = unselected, nil })
-	if err := syncer.Create(t.Context(), bare, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "has a selector") {
+	alone := service(func(s *corev1.Service) { s.Name, s.Spec.Selector = unselected, nil })
+	if err := syncer.Create(t.Context(), alone, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "has a selector") {
 		t.Errorf("a Service with the prefix and without a selector: %v", err)
 	}
 	w.must(syncer.Delete(t.Context(), live))
