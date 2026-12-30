@@ -909,3 +909,44 @@ async fn a_robot_gets_only_permissions_that_the_creator_of_the_token_has() {
         assert_eq!(app.credential(token, &name).await.status, 200);
     }
 }
+
+#[tokio::test]
+async fn a_cluster_for_another_owner_and_a_token_need_their_audit_record() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann = app.idp.jwt(&unique("ann"), &["dev", "pay", "pay-lead"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    for t in [&ann, &admin] {
+        assert_eq!(app.get("/api/v1/me", t).await.status, 200);
+    }
+    app.robot(&ann, &app.pay, "ci").await;
+    app.break_audit().await;
+    let (shared, foreign) = (unique("s"), unique("f"));
+    let cluster = |name: &str, owner: Value| json!({"name": name, "profile": "small", "team": app.pay, "owner": owner});
+    let robots = format!("/api/v1/robots/{}/ci/tokens", app.pay);
+    let token = json!({"name": "x", "permissions": ["clusters:read"]});
+    for (who, path, body) in [
+        (&ann, "/api/v1/clusters", cluster(&shared, team())),
+        (&admin, "/api/v1/clusters", cluster(&foreign, person("sam"))),
+        (&ann, "/api/v1/tokens", token.clone()),
+        (&ann, robots.as_str(), token),
+    ] {
+        let r = app.post(path, who, body).await;
+        assert_eq!(
+            (r.status, code(&r)),
+            (503, "unavailable"),
+            "{path}: {}",
+            r.text
+        );
+    }
+    for name in [&shared, &foreign] {
+        let r = app.get(&format!("/api/v1/clusters/{name}"), &admin).await;
+        assert_eq!(r.status, 404, "{}", r.text);
+    }
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    let tokens: i64 = sqlx::query_scalar("select count(*) from platform_api_tokens")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+}

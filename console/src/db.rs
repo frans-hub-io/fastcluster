@@ -9,13 +9,14 @@ use uuid::Uuid;
 use crate::model::Sensitive;
 
 const SCHEMA_LOCK: i64 = 0x6661_7374_636c_7501;
-const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
+pub const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
 
 const SCHEMA: &[&str] = &[
     "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
     "create index if not exists console_token_grants_owner on console_token_grants (owner)",
     "create table if not exists console_cluster_activity (uid text primary key, pods_seen timestamptz not null)",
     "create table if not exists console_robots (id uuid primary key, team text not null, name text not null, description text, created_by text not null, created_at timestamptz not null default now(), unique (team, name))",
+    "alter table console_robots add column if not exists epoch bigint not null default 0",
     "alter table console_token_grants add column if not exists robot_id uuid references console_robots (id) on delete cascade",
     "create index if not exists console_token_grants_robot on console_token_grants (robot_id)",
 ];
@@ -48,6 +49,8 @@ pub struct Robot {
     pub description: Option<String>,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
+    /// Counts how often all its tokens were revoked together.
+    pub epoch: i64,
 }
 
 fn robot(r: &sqlx::postgres::PgRow) -> sqlx::Result<Robot> {
@@ -60,6 +63,7 @@ fn robot(r: &sqlx::postgres::PgRow) -> sqlx::Result<Robot> {
         description: r.try_get("description")?,
         created_by: r.try_get("created_by")?,
         created_at: r.try_get("created_at")?,
+        epoch: r.try_get("epoch")?,
     })
 }
 
@@ -147,7 +151,34 @@ impl Db {
         Ok(tx)
     }
 
-    pub async fn insert_grant(&self, g: &Grant) -> sqlx::Result<()> {
+    /// Gives a token its rights. False when the access of its creator has ended, or all tokens of the owner were revoked,
+    /// since the request read them. The locks have the order of every other change: the person, the robot, the grant.
+    pub async fn insert_grant(
+        &self,
+        g: &Grant,
+        (creator, epoch): (Uuid, i64),
+        robot: Option<&Robot>,
+    ) -> sqlx::Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let now: Option<i64> =
+            sqlx::query_scalar("select epoch from console_people where id = $1 for share")
+                .bind(creator)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if now != Some(epoch) {
+            return Ok(false);
+        }
+        if let Some(robot) = robot {
+            let now: Option<i64> =
+                sqlx::query_scalar("select epoch from console_robots where id = $1 for share")
+                    .bind(robot.id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            // A robot that is gone fails below, with its own answer.
+            if now.is_some_and(|now| now != robot.epoch) {
+                return Ok(false);
+            }
+        }
         sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id, person_id) values ($1, $2, $3, $4, $5, $6, $7)")
             .bind(g.token_id)
             .bind(&g.name)
@@ -156,9 +187,10 @@ impl Db {
             .bind(&g.permissions)
             .bind(g.robot_id)
             .bind(g.person_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
@@ -205,7 +237,7 @@ impl Db {
     }
 
     pub async fn robots(&self) -> sqlx::Result<Vec<Robot>> {
-        sqlx::query("select id, team, name, description, created_by, created_at from console_robots order by team, name")
+        sqlx::query("select id, team, name, description, created_by, created_at, epoch from console_robots order by team, name")
             .fetch_all(&self.pool)
             .await?
             .iter()
@@ -214,7 +246,7 @@ impl Db {
     }
 
     pub async fn robot(&self, name: &RobotName) -> sqlx::Result<Option<Robot>> {
-        sqlx::query("select id, team, name, description, created_by, created_at from console_robots where team = $1 and name = $2")
+        sqlx::query("select id, team, name, description, created_by, created_at, epoch from console_robots where team = $1 and name = $2")
             .bind(&name.team)
             .bind(&name.name)
             .fetch_optional(&self.pool)

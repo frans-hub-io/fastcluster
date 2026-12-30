@@ -198,6 +198,7 @@ pub async fn issue(
     req: model::CreateToken,
 ) -> Result<model::CreatedToken, ApiError> {
     let bad = |m: &str| error(ErrorCode::BadRequest, m);
+    let creator = caller.person_id.ok_or_else(ApiError::unauthorized)?;
     let name = req.name.trim().to_string();
     if name.is_empty()
         || name.len() > 64
@@ -304,16 +305,6 @@ pub async fn issue(
             person_id: None,
         },
     };
-    s.db.insert_grant(&grant).await.map_err(|e| {
-        let gone = e
-            .as_database_error()
-            .is_some_and(|d| d.is_foreign_key_violation());
-        match gone {
-            true if grant.robot_id.is_none() => ApiError::unauthorized(),
-            true => not_found("robot"),
-            false => store_error(e),
-        }
-    })?;
     let token = ApiToken {
         id,
         name: id.to_string(),
@@ -330,13 +321,7 @@ pub async fn issue(
         revoked: false,
         parent_id: None,
     };
-    if !svc.store().create(&token, now).await.map_err(store_error)? {
-        return Err(ApiError::internal());
-    }
-    svc.forget(&token.sha256);
-    svc.note_created();
-    let _ = s
-        .audit
+    s.audit
         .record(
             caller,
             "token.create",
@@ -349,7 +334,35 @@ pub async fn issue(
                 "expiresAt": token.expires_at,
             }),
         )
-        .await;
+        .await
+        .map_err(|_| unavailable("the audit log"))?;
+    // The token comes before its grant: it does nothing without one, and whoever finds the grant also finds the token.
+    if !svc.store().create(&token, now).await.map_err(store_error)? {
+        return Err(ApiError::internal());
+    }
+    let robot = match holder {
+        Holder::Robot(robot) => Some(robot),
+        Holder::Person(_) => None,
+    };
+    let creator = (creator, caller.epoch);
+    let granted = s.db.insert_grant(&grant, creator, robot).await;
+    let refusal = match granted {
+        Ok(true) => None,
+        Ok(false) => Some(ApiError::unauthorized()),
+        Err(e) => {
+            let gone = e.as_database_error();
+            Some(match gone.is_some_and(|d| d.is_foreign_key_violation()) {
+                true => not_found("robot"),
+                false => store_error(e),
+            })
+        }
+    };
+    if let Some(e) = refusal {
+        let _ = svc.store().revoke(id, now).await;
+        return Err(e);
+    }
+    svc.forget(&token.sha256);
+    svc.note_created();
     Ok(model::CreatedToken {
         token: Sensitive::new(value.expose().to_string()),
         info: info(&grant, &token),
@@ -431,6 +444,7 @@ async fn revoke_all_inner(
     if !caller.owns(&owner) {
         caller.require(TOKENS_ADMIN)?;
     }
+    s.db.stop_new_tokens(&owner).await.map_err(store_error)?;
     let tokens = owned(s, Some(&owner)).await?;
     let (ids, result) = revoke_active(s, &tokens).await;
     if !ids.is_empty() {

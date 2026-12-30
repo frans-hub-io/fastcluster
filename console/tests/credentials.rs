@@ -269,7 +269,10 @@ async fn the_key_is_read_again_and_a_missing_one_issues_nothing() {
 async fn a_real_api_server_with_the_configuration_of_the_engine_accepts_it() {
     let env = env_or_skip!();
     let app = env.app().await;
-    let (ann, lead) = (unique("ann"), app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]));
+    let (ann, lead) = (
+        unique("ann"),
+        app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]),
+    );
     let ann_t = app.idp.jwt(&ann, &["pay"]);
     app.robot(&lead, &app.pay, "ci").await;
     let robot = app.robot_token(&lead, &app.pay, "ci", CONNECT).await;
@@ -635,4 +638,320 @@ async fn two_replicas_renew_one_lease_and_a_gap_starts_a_new_time() {
     assert_eq!(spec().await, (0, 60));
     lease::renew(&console, &name, at(300)).await.unwrap();
     assert_eq!(spec().await, (300, 300), "after a gap");
+}
+
+async fn end_access(app: &App, admin: &str, name: &str) -> Resp {
+    let path = format!("/api/v1/people/{name}/access");
+    let r = app.call(Method::DELETE, &path, admin, None).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    r
+}
+
+async fn pause() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// The requests wait for the audit log after they were let in. Then the access ends, the tokens are revoked or the
+/// provider refuses the person, and the requests go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_from_before_the_end_creates_no_token() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    for cause in ["end", "revoke", "revoke robot", "refusal"] {
+        let pam = unique("pam");
+        let groups = ["dev", "pay", "pay-lead"];
+        let cookie = app.idp.sign_in(&app, &pam, &groups).await;
+        let bearer = app.idp.jwt(&pam, &groups);
+        assert_eq!(app.get("/api/v1/me", &admin).await.status, 200);
+        let robot = unique("r");
+        app.robot(&bearer, &app.pay, &robot).await;
+
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("lock table platform_audit in access exclusive mode")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let mut creates = Vec::new();
+        for path in [
+            "tokens".to_string(),
+            format!("robots/{}/{robot}/tokens", app.pay),
+        ] {
+            let path = format!("/api/v1/{path}");
+            for headers in [
+                vec![
+                    ("cookie", cookie.clone()),
+                    ("x-franshub-request", "1".into()),
+                ],
+                vec![("authorization", format!("Bearer {bearer}"))],
+            ] {
+                let (app, path) = (app.clone(), path.clone());
+                creates.push(tokio::spawn(async move {
+                    let headers: Vec<(&str, &str)> =
+                        headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                    let body = json!({"name": "late", "permissions": ["clusters:read"]});
+                    app.request(Method::POST, &path, &headers, Some(body)).await
+                }));
+            }
+        }
+        pause().await;
+        let (a, t, p, c) = (app.clone(), admin.clone(), pam.clone(), cookie.clone());
+        let owner = match cause {
+            "revoke" => pam.clone(),
+            _ => format!("robot:{}/{robot}", app.pay),
+        };
+        let end = tokio::spawn(async move {
+            match cause {
+                "end" => drop(end_access(&a, &t, &p).await),
+                "revoke" | "revoke robot" => {
+                    let path = format!("/api/v1/tokens?owner={owner}");
+                    let r = a.call(Method::DELETE, &path, &t, None).await;
+                    assert_eq!(r.status, 200, "{}", r.text);
+                }
+                _ => {
+                    a.idp.change(|d| drop(d.people.remove(&format!("sub-{p}"))));
+                    a.age(&p, 61).await;
+                    assert_eq!(me(&a, &c).await.status, 401);
+                }
+            }
+        });
+        pause().await;
+        held.commit().await.unwrap();
+        end.await.unwrap();
+        for (i, c) in creates.into_iter().enumerate() {
+            let r = c.await.unwrap();
+            // The person is not concerned when the tokens of the robot are revoked.
+            let person = i < 2 && cause == "revoke robot";
+            assert_eq!(
+                r.status,
+                if person { 201 } else { 401 },
+                "{cause}: {}",
+                r.text
+            );
+        }
+        let left: i64 =
+            sqlx::query_scalar("select count(*) from platform_api_tokens where revoked_at is null")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let personal = if cause == "revoke robot" { 2 } else { 0 };
+        assert_eq!(left, personal, "{cause}");
+        app.sql("update platform_api_tokens set revoked_at = now()")
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ending_access_while_tokens_are_created_leaves_none_that_works() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    for round in 0..6u64 {
+        let pam = unique("pam");
+        let groups = ["dev", "pay", "pay-lead"];
+        let cookie = app.idp.sign_in(&app, &pam, &groups).await;
+        let bearer = app.idp.jwt(&pam, &groups);
+        let robot = unique("r");
+        app.robot(&bearer, &app.pay, &robot).await;
+        let creates: Vec<_> = (0..24u64)
+            .map(|i| {
+                let (app, bearer, cookie) = (app.clone(), bearer.clone(), cookie.clone());
+                let path = match i % 3 {
+                    0 => format!("/api/v1/robots/{}/{robot}/tokens", app.pay),
+                    _ => "/api/v1/tokens".to_string(),
+                };
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(i * 2)).await;
+                    let body = json!({"name": "loop", "permissions": ["clusters:read"]});
+                    if round % 2 == 0 {
+                        return (i % 3 == 0, app.post(&path, &bearer, body).await);
+                    }
+                    let headers = [("cookie", cookie.as_str()), ("x-franshub-request", "1")];
+                    let r = app.request(Method::POST, &path, &headers, Some(body)).await;
+                    (i % 3 == 0, r)
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(8 + round * 6)).await;
+        if round < 4 {
+            end_access(&app, &admin, &pam).await;
+        } else {
+            // The end and the release of the name meet too, and neither waits for the other forever.
+            let access = format!("/api/v1/people/{pam}/access");
+            let account = format!("/api/v1/people/{pam}/account");
+            let (end, release) = tokio::join!(
+                app.call(Method::DELETE, &access, &admin, None),
+                app.call(Method::DELETE, &account, &admin, None),
+            );
+            assert!([200, 404].contains(&end.status), "{}", end.text);
+            assert_eq!(release.status, 204, "{}", release.text);
+        }
+        let mut made = Vec::new();
+        for c in creates {
+            let (robot, r) = c.await.unwrap();
+            assert!([201, 401, 429].contains(&r.status), "{}", r.text);
+            if r.status == 201 && !robot {
+                made.push(r.body["token"].as_str().unwrap().to_string());
+            }
+        }
+        for signed_in_again in [false, true] {
+            if signed_in_again {
+                app.idp.sign_in(&app, &pam, &groups).await;
+            }
+            for t in &made {
+                // 429 is for failed authentication only; a token that works always passes.
+                let r = app.get("/api/v1/clusters", t).await;
+                assert!([401, 429].contains(&r.status), "{}", r.text);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bearer_token_does_not_bring_an_ended_confirmation_back() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let sky = unique("sky");
+    let bearer = app.idp.jwt(&sky, &["dev"]);
+    assert_eq!(app.get("/api/v1/me", &bearer).await.status, 200);
+    assert_eq!(app.get("/api/v1/me", &admin).await.status, 200);
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("select 1 from console_people where name = $1 for update")
+        .bind(&sky)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    // The end is first in the queue for the row, and the bearer token still sees the state before it.
+    let (a, t, name) = (app.clone(), admin.clone(), sky.clone());
+    let end = tokio::spawn(async move { end_access(&a, &t, &name).await });
+    pause().await;
+    let (a, t) = (app.clone(), app.idp.jwt(&sky, &["dev", "view"]));
+    let late = tokio::spawn(async move { a.get("/api/v1/me", &t).await });
+    pause().await;
+    held.commit().await.unwrap();
+    end.await.unwrap();
+    assert_eq!(late.await.unwrap().status, 401);
+    let confirmed: bool =
+        sqlx::query_scalar("select confirmed_at is not null from console_people where name = $1")
+            .bind(&sky)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!confirmed);
+}
+
+#[tokio::test]
+async fn an_end_of_access_reaches_bearer_tokens_of_a_provider_with_a_fast_clock() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let sky = unique("sky");
+    let now = chrono::Utc::now().timestamp();
+    let claims = json!({"iat": now + 30, "exp": now + 630, "groups": ["dev"]});
+    let bearer = app.idp.jwt_with(&sky, claims);
+    assert_eq!(app.get("/api/v1/me", &bearer).await.status, 200);
+    end_access(&app, &admin, &sky).await;
+    assert_eq!(app.get("/api/v1/me", &bearer).await.status, 401);
+    // A token from after the end counts once the clocks cannot be the reason any more.
+    app.sql("update console_access_ended set at = at - interval '2 minutes'")
+        .await;
+    let next = app.idp.jwt(&sky, &["dev"]);
+    assert_eq!(app.get("/api/v1/me", &next).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_refused_bearer_token_does_not_take_a_released_name_back() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ray = unique("ray");
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let old = app.idp.jwt(&ray, &["dev"]);
+    assert_eq!(app.get("/api/v1/me", &old).await.status, 200);
+    end_access(&app, &admin, &ray).await;
+    let path = format!("/api/v1/people/{ray}/account");
+    let r = app.call(Method::DELETE, &path, &admin, None).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    assert_eq!(app.get("/api/v1/me", &old).await.status, 401);
+    let r = app.idp.callback(&app, "sub-next", &ray, &["dev"]).await;
+    let to = r.headers[header::LOCATION].to_str().unwrap();
+    assert!(!to.contains("loginError"), "{to}");
+}
+
+/// Both requests wait for the lock, and the release is first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_released_name_owns_no_cluster() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let name = unique("old");
+    let old = app.idp.jwt(&name, &["dev"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    for t in [&old, &admin] {
+        assert_eq!(app.get("/api/v1/me", t).await.status, 200);
+    }
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(fastcluster_console::db::CREATE_LOCK)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/people/{name}/account");
+    let a = app.clone();
+    let release = tokio::spawn(async move { a.call(Method::DELETE, &path, &admin, None).await });
+    pause().await;
+    let (a, late) = (app.clone(), unique("c"));
+    let wanted = late.clone();
+    let create = tokio::spawn(async move { a.create(&old, &wanted).await });
+    pause().await;
+    held.commit().await.unwrap();
+    assert_eq!(release.await.unwrap().status, 204);
+    let r = create.await.unwrap();
+    assert_eq!(r.status, 401, "{}", r.text);
+    let api: Api<VirtualCluster> = Api::all(app.admin.clone());
+    assert!(api.get_opt(&late).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_account_gets_its_name_only_from_a_credential_that_says_it() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let eve = unique("eve");
+    let bare = json!({"preferred_username": null, "groups": ["dev"]});
+    let bare = app.idp.jwt_with(&eve, bare);
+    let r = app.get("/api/v1/me", &bare).await;
+    assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+    let cookie = app.idp.sign_in(&app, &eve, &["dev"]).await;
+    assert_eq!(me(&app, &cookie).await.body["owner"], eve);
+    let r = app.get("/api/v1/me", &bare).await;
+    assert_eq!(r.body["owner"], eve, "the account is known now: {}", r.text);
+}
+
+#[tokio::test]
+async fn the_audit_log_says_which_account_took_a_name() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let (kim, lee) = (unique("kim"), unique("lee"));
+    for _ in 0..2 {
+        app.idp.sign_in(&app, &kim, &["dev"]).await;
+        let bearer = app.idp.jwt(&lee, &["dev"]);
+        assert_eq!(app.get("/api/v1/me", &bearer).await.status, 200);
+    }
+    let taken = app.audit_events("auth.account").await;
+    let seen: Vec<_> = taken
+        .iter()
+        .map(|e| (&e["principal"], &e["detail"]["sub"], &e["detail"]["auth"]))
+        .collect();
+    let (kim_sub, lee_sub) = (json!(format!("sub-{kim}")), json!(format!("sub-{lee}")));
+    let (kim, lee) = (json!(kim), json!(lee));
+    let (browser, bearer) = (json!("browser"), json!("bearer"));
+    assert_eq!(
+        seen,
+        [(&kim, &kim_sub, &browser), (&lee, &lee_sub, &bearer)]
+    );
+    let logins = app.audit_events("auth.login").await;
+    assert_eq!(logins.len(), 2);
+    assert!(logins.iter().all(|e| e["detail"]["sub"] == kim_sub));
 }

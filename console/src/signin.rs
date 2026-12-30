@@ -175,7 +175,7 @@ async fn sign_in(
     };
     let person = s.db.sign_in(&who, tokens.refresh.as_ref()).await;
     let person = person.map_err(|e| unavailable("storing a person", e))?;
-    let person = person.ok_or_else(|| {
+    let (person, first) = person.ok_or_else(|| {
         let reason = "the user name belongs to another account of the identity provider";
         Failed::person("name_taken", "name_taken", &name, reason)
     })?;
@@ -188,7 +188,10 @@ async fn sign_in(
         let _ = rt.sessions().delete(&session).await;
         return Err(unavailable("storing a session", e));
     }
-    let detail = json!({"groups": groups});
+    if first {
+        identity::note_account(s, &who, "browser").await;
+    }
+    let detail = json!({"groups": groups, "sub": subject});
     let event = AuditEvent::new(&principal, "auth.login", None, detail);
     let _ = s.audit.append(&event).await;
     Ok((session, pending.return_to))

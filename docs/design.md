@@ -809,6 +809,15 @@ of a token of a person, not only a request for a credential, needs a confirmatio
 - A provider that gives no refresh token confirms a person only at a sign-in. Sessions and tokens then work for one hour
   after each sign-in in the browser. Many providers give one only for the scope `offline_access`.
 - A bearer token of the provider itself is a confirmation at its `iat` and counts for an hour, whatever its `exp` says.
+  Its first use gives the account its name, so a token without the claim of the user name is refused until the account is
+  known.
+- "End access" and a refusal by the provider also hold for requests that are under way. Each one raises a number, the
+  epoch, in the row of the person. A new token, of the person or of a robot, is created under a lock on the row of its
+  creator, and only with the epoch that the request was let in with; a bearer token confirms nobody across a change of it.
+  Revoking all tokens of a person raises it too, and a robot has one of its own for the same purpose. A bearer token
+  counts again when its `iat` is more than a minute after the end, which leaves room for different clocks.
+- Every change locks the row of the person first, then the robot, tokens, the mark of the end, and sessions.
+- A cluster is created only while the account still has its name, checked under the lock of a creation.
 - A refresh token is deleted when the person has neither a session nor an active token.
 
 A robot has no such check; a lead or an administrator removes it. Unattended work therefore belongs to robots, not to

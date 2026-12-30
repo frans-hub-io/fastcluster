@@ -101,7 +101,9 @@ hour, without an administrator. The page **People** of an administrator shows wh
 cluster. The page of a person
 
 - ends their access at once: sessions, tokens, and bearer tokens that the identity provider issued before. A credential for a
-  cluster ends within ten minutes. The tokens of robots stay, because a robot belongs to its team;
+  cluster ends within ten minutes. The tokens of robots stay, because a robot belongs to its team. After a new sign-in in the
+  browser the person is back at once; a bearer token of the identity provider counts again when it was issued more than a
+  minute after the end;
 - hands their clusters to the teams or to another person;
 - releases the user name when they own no cluster any more. Until then another account with the same name cannot sign in.
 
@@ -181,10 +183,13 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in and refusal, cluster create, update, change of owner and delete, new credentials, token
-  create and revoke, robot create and delete, end of access, release of a name, a person whom the provider refuses, each
-  with time, principal, how it authenticated (browser, token, MCP), client address and target. They go to standard output as JSON,
-  to OTLP when configured, and to PostgreSQL, where the **Audit** page searches them. `audit.retentionDays` limits their age.
+- **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create,
+  update, change of owner and delete, new credentials, token create and revoke, robot create and delete, end of access,
+  release of a name, a person whom the provider refuses, each with time, principal, how it authenticated (browser, token,
+  MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
+  **Audit** page searches them. `audit.retentionDays` limits their age.
+  The record comes before the change for a new token, for a cluster that is created for another owner, and for every change
+  to a cluster of somebody else. Without the record nothing happens.
 - **Virtual API events**: the API server of each virtual cluster writes Kubernetes audit events at level `Metadata` to standard output,
   so the host log pipeline collects who did what inside. Request bodies are never recorded, because they can hold Secrets.
 

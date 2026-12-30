@@ -142,6 +142,7 @@ async fn create_inner(
     }
     let clusters = s.clusters.cached_list()?;
     let robot = Robot {
+        epoch: 0,
         id: Uuid::now_v7(),
         name: RobotName {
             team: req.team,

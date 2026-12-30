@@ -450,9 +450,29 @@ async fn create_inner(
         },
         status: None,
     };
+    let mut detail = json!({
+        "owner": owner.name,
+        "ownerKind": owner.kind,
+        "team": vc.spec.team,
+        "profile": profile.name,
+        "maxAge": profile.max_age,
+    });
+    // As for every change to a cluster of somebody else, the record comes first, and nothing happens without it.
+    let foreign = own.as_ref() != Some(&owner);
+    if foreign {
+        detail["createdBy"] = json!(caller.principal.name);
+    }
     let created = {
         let _local = s.create_lock.lock().await;
         let lock = ownership_lock(s).await?;
+        // The name may have been released while this request waited, and then somebody else can have it.
+        if let Some(id) = caller.person_id {
+            let person = s.db.person_by_id(id).await.map_err(|e| {
+                tracing::error!(error = %e, "reading a person failed");
+                unavailable("authentication")
+            })?;
+            person.ok_or_else(ApiError::unauthorized)?;
+        }
         let all = s.clusters.live_list().await?;
         if let Some(e) = all
             .iter()
@@ -462,6 +482,12 @@ async fn create_inner(
             return Err(e);
         }
         within_limits(s, &all, None, &vc)?;
+        if foreign {
+            s.audit
+                .record(caller, "cluster.create", Some(name), detail.clone())
+                .await
+                .map_err(|_| unavailable("the audit log"))?;
+        }
         let created = match s.clusters.create(&vc).await {
             Ok(created) => Ok(created),
             Err(e) => after_failed_create(s, caller, &vc, e).await,
@@ -469,21 +495,13 @@ async fn create_inner(
         let _ = lock.commit().await;
         created?
     };
-    let mut detail = json!({
-        "owner": owner.name,
-        "ownerKind": owner.kind,
-        "team": vc.spec.team,
-        "profile": profile.name,
-        "maxAge": profile.max_age,
-        "uid": uid_of(&created),
-    });
-    if own.as_ref() != Some(&owner) {
-        detail["createdBy"] = json!(caller.principal.name);
+    if !foreign {
+        detail["uid"] = json!(uid_of(&created));
+        let _ = s
+            .audit
+            .record(caller, "cluster.create", Some(name), detail)
+            .await;
     }
-    let _ = s
-        .audit
-        .record(caller, "cluster.create", Some(name), detail)
-        .await;
     Ok(view(s, caller, &created))
 }
 
