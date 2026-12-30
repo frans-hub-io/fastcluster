@@ -129,8 +129,20 @@ Other host refusals are shown as "refused by a host policy", with the detail in 
 The finalizer is written only through the `status` subresource, which a developer's webhook on Pods does not see. A dead
 webhook therefore cannot stop Pods from starting or ending.
 
-After creation only these changes flow down [4]: labels, container images, `activeDeadlineSeconds` and ephemeral containers.
-In-place resize is refused.
+After creation only these changes flow down: labels, the annotations behind downward API references, container images,
+`activeDeadlineSeconds` and ephemeral containers. The rest of the translation is not compared, so a new version of the
+translator never touches a running Pod. An ephemeral container that is not allowed is left out and reported with the reason
+`EphemeralContainerRejected`; the Pod keeps running. `kubectl debug` needs `--profile=baseline` or `restricted`, because its
+default profile adds the capability `SYS_PTRACE`. In-place resize is refused, and operators create the Pod again.
+
+A Pod that the developer bound to another node than the host chose gets an Event and no status. Its host Pod goes when the
+virtual Pod is deleted.
+
+### Events
+
+Host Events about the Pods and volumes of a cluster are copied to the virtual objects. The object must match by host UID and
+virtual UID. Host names are replaced by virtual ones, and text in braces, which describes the taints of the nodes, is
+removed. A failure of a storage driver is replaced by a general message, because its text describes the host.
 
 ### Field handling
 
@@ -251,8 +263,8 @@ creates the host Service first, receives the host-allocated IP and sets it on th
 - The reconciler compares the addresses, since a developer's own webhook can change the result. A difference is reported as
   `ServiceAddressConflict`.
 
-The same mechanism loads two policies: one keeps built-in API groups from being redirected to an aggregated API server, one
-refuses to remove our finalizer from an object that is being deleted.
+The same mechanism loads three policies: one keeps built-in API groups from being redirected to an aggregated API server, one
+refuses to remove our finalizer from an object that is being deleted, one refuses `pods/resize`.
 
 Rejected alternatives: requesting the virtual IP on the host (separate allocators collide), recreating the virtual
 Service after sync (changes the UID and breaks owner references), an API proxy in front of the API server (a new
@@ -262,7 +274,7 @@ critical path for every request).
 |---|---|
 | Selector | Translated labels plus the virtual namespace label; the host computes endpoints |
 | Headless | Not created on the host; DNS only |
-| No selector | Virtual EndpointSlices are copied, but only addresses of this cluster's own Pods [4] |
+| No selector | The host Service gets a selector that matches no Pod, so that the host removes the endpoints of an earlier selector. Virtual EndpointSlices are copied, but only addresses that a running Pod of this cluster has now. Checked again when a Pod changes. Others are left out and reported as `EndpointRejected` |
 | `NodePort`, `LoadBalancer` | Host Service stays `ClusterIP`; an Event explains it. Host quota sets both counts to 0 |
 | `externalIPs`, `externalName` on the host | Never copied |
 | `default/kubernetes` | Its virtual ClusterIP is the first address of the CIDR, which on the host is the host API. DNS returns the virtual API Service IP instead, and NetworkPolicy closes the host address |
@@ -291,6 +303,9 @@ architecture, OS, kubelet version, allocatable (capped by the budget), and the l
 
 `NotReady` is prevented by not running the node lifecycle controller. The `TaintNodesByCondition` admission plugin is
 also off; it adds a `not-ready` taint to each new Node that only that controller removes.
+
+On a cordoned node a DaemonSet still creates its Pod, because tolerations are not copied. That Pod stays `Pending` until the
+node is uncordoned.
 
 **Streaming.** kube-apiserver asks the kubelet at the Node's address and `daemonEndpoints` port. Every virtual Node
 points to the syncer Service. The syncer serves the kubelet paths `/containerLogs`, `/exec`, `/attach` and
@@ -357,13 +372,33 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 | CoreDNS | Virtual API, port 53 of the resolvers |
 | Syncer | Virtual API, host API |
 
+**Virtual NetworkPolicies.** Host policies add up, so a copy alone could never close anything. The open rules of the host
+isolation therefore select only Pods without the labels `isolated-ingress` and `isolated-egress`. The syncer sets a label
+when a virtual policy selects the Pod for that direction. From then on only the translated policies allow traffic, and each
+of them allows at most what the open rules did:
+
+| Virtual peer | Host |
+|---|---|
+| `podSelector`, `namespaceSelector` | Translated labels, the label of this cluster and the matching virtual namespaces. Followed when namespace labels change |
+| No peers | All Pods of this cluster, its API server and DNS server, and for egress the internet without the closed ranges |
+| `ipBlock` in egress | The same block without the closed ranges. A block inside a closed range is refused |
+| `ipBlock` in ingress | Refused, because nothing outside the cluster reaches its Pods |
+| A block with the address of the virtual API server | The API server Pods |
+| `k8s-app: kube-dns` in `kube-system` | The DNS server Pods |
+
+A virtual policy covers traffic with the Pods and servers of its own cluster and with addresses outside. It does not
+cover what the host itself opens to a Pod: probes of the kubelet, and any other source that the administrator allows.
+
+A refused peer allows nothing, the Pods stay closed for it, and the policy gets an Event `NetworkPolicyRejected`. Nothing
+falls back to open.
+
 **Syncer permissions.** The chart installs three ClusterRoles. The operator binds the first two with RoleBindings, so they
 apply only in the two namespaces of the cluster.
 
 | Scope | Rule | Reason |
 |---|---|---|
-| `vc-<name>` | Pods, Secrets, ConfigMaps, Services, PVCs: get, list, watch, create, patch, delete. EndpointSlices [4] | Synchronization |
-| `vc-<name>` | `pods/log` get; `pods/exec`, `pods/attach`, `pods/portforward` create and get; `pods/ephemeralcontainers` patch [4] | Streaming and `kubectl debug` |
+| `vc-<name>` | Pods, Secrets, ConfigMaps, Services, PVCs, EndpointSlices, NetworkPolicies: get, list, watch, create, patch, delete | Synchronization |
+| `vc-<name>` | `pods/log` get; `pods/exec`, `pods/attach`, `pods/portforward` create and get; `pods/ephemeralcontainers` patch | Streaming and `kubectl debug` |
 | `vc-<name>` | Events, ResourceQuotas: read | Scheduling and quota messages |
 | `vc-<name>-system` | Lease `syncer` and ConfigMap `syncer-state`, by name: get, update | Leader election, state record. Certificates are mounted, not read |
 | Cluster | Nodes, StorageClasses: get, list, watch | Virtual nodes and copies of allowed classes. No namespaced alternative |
@@ -375,11 +410,14 @@ chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds
 the other kinds it manages there, so it cannot read Secrets anywhere else. A `ValidatingAdmissionPolicy` limits its writes to
 its own namespace and to namespaces with a cluster UID label.
 
-**Host admission policies.** Two more policies hold for every user in workload namespaces: Pods need the `workload`
+**Host admission policies.** Two more policies hold for every user in workload namespaces, and a third for the syncers: Pods need the `workload`
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
 volume type outside the list; Secrets cannot have the type `kubernetes.io/service-account-token`; Services have the type
 `ClusterIP` and no external addresses; PVCs ask for a new and empty volume. They repeat the most
 important rules of the translator independently of it.
+
+The policy for PVCs also keeps a syncer from choosing the volume later. The policy for syncers lets them write only
+translated NetworkPolicies, with the peers from the table in section 10.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -438,6 +476,13 @@ length. Conditions follow within two minutes. While paused, the record also has 
 the UIDs of the held objects. To resume after a restore, the administrator puts this token into an annotation on the
 `VirtualCluster` [5]. The approval removes held Pods and Services, never a PVC.
 
+**Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
+exception: the syncer deletes them when a live read shows that the virtual object is gone and the database is the known one.
+
+**Metrics.** Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
+with the host and the age of the oldest, refused Pods by field, the remaining life of the ServiceAccount token that ends
+first, and the duration of the Service webhook. No label has a name from the virtual cluster as its value.
+
 **Unused copies.** Copies of Secrets and ConfigMaps are not deleted with their source, because a running Pod needs them for a
 restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
 
@@ -471,6 +516,11 @@ Found during design, and visible to developers:
 | Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail | 1, 3 |
 | Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
 | Crash safety | The process ends after the n-th write, for every n, during create and delete | 2 |
+| Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host | 4 |
+| Operators cope | A changed resource request replaces the Pods; a cordon moves the primary | 4 |
+| Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files | 4 |
+| NetworkPolicy only narrows | Every translated rule is checked against the isolation; the host refuses wide policies of a syncer | 4 |
+| EndpointSlices | An address of another cluster is reported and gets no traffic | 4 |
 | Developer webhooks | A webhook that cannot be reached does not stop Pods | 2 |
 
 ## 16. Open questions

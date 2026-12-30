@@ -23,7 +23,7 @@ jobs:
       - run: make lint-chart
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
@@ -39,6 +39,7 @@ jobs:
       - run: test/e2e/stage1.sh
       - run: test/e2e/stage2.sh
       - run: test/e2e/stage3.sh
+      - run: test/e2e/stage4.sh
       - name: Diagnostics
         if: failure()
         run: |
