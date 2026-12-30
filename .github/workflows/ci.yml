@@ -20,10 +20,11 @@ jobs:
       - run: make vet
       - run: make generate && git diff --exit-code
       - run: make test
+      - run: make load
       - run: make lint-chart
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
@@ -45,6 +46,8 @@ jobs:
       - run: test/e2e/warnings.sh
       - run: test/e2e/credentials.sh
       - run: test/e2e/routes.sh
+      - run: test/e2e/identities.sh
+      - run: test/e2e/failures.sh
       - name: Diagnostics
         if: failure()
         run: |
