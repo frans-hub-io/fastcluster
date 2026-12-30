@@ -124,7 +124,7 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, addresses Ad
 	return &appsv1.Deployment{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentSyncer, names.ComponentSyncer),
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: new(int32(1)), MinReadySeconds: minReadySeconds,
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{

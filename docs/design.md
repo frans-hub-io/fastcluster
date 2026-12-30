@@ -638,6 +638,7 @@ display and for the annotation on a retained namespace.
 | `team` | The caller's choice among the teams in which the caller may create clusters. For a robot, its team |
 | `budget`, `storageClasses`, `nodeSelector`, `isolation`, `egress`, `routing`, `lifetime`, `deletionPolicy`, `kubernetesVersion` | The profile, which the administrator writes. A caller chooses a profile, never a value |
 | Annotation `fastcluster.franshub.io/last-activity` | The console alone (section 22) |
+| Annotation `fastcluster.franshub.io/release-update-place` | An administrator of the host (section 23). The console never writes it |
 
 **Rules of the console.** "Member" is somebody with the named permission in the team of the cluster.
 
@@ -1145,7 +1146,7 @@ revision of a cluster is a hash over the Pod templates of its four workloads.
 |---|---|
 | absent | A new control plane has not been ready yet |
 | `True`, `Current` | The workloads have the revision that the operator wants, and all of them have been ready with it |
-| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place |
+| `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place. The message says when updates are stopped |
 | `False`, `Updating` | The new templates are written and not all ready yet |
 | `False`, `Stalled` | Not ready ten minutes after the update |
 
@@ -1154,16 +1155,26 @@ The transition time of this condition changes with the reason too, because the t
 1. A new cluster needs no place, and neither does one that has never been ready or has lost its API server workload. Any
    other lost workload is created again at once, also while the cluster waits.
 2. A change that comes from the cluster itself is written at once and takes a place: a change of its `spec` that reaches
-   the workloads, or a new address of one of its Services.
+   the workloads, or a new address of one of its Services. While updates are stopped (rule 5), it waits too if a revision of
+   the operator may be pending for the cluster, because it would bring that revision with it. The message of the condition
+   says so.
 3. Every other change waits until fewer clusters than the limit are `Updating` or `Stalled`, counted together. A bad
    image therefore stops after as many clusters as the limit, and the rest keep running the old one.
-4. `Updating` ends when every replica of the four workloads is ready on the new revision, or after ten minutes as
-   `Stalled`. A stalled cluster keeps its place and becomes current when it is ready. Because it holds a place, the next
+4. `Updating` ends when every replica of the four workloads is available on the new revision, that is, ready for 30 seconds
+   (`minReadySeconds`), or after ten minutes as `Stalled`. An image that starts and then crashes so stalls too. A stalled
+   cluster keeps its place and becomes current when it is available. Because it holds a place, the next
    revision is written to it at once; otherwise a corrected image could never reach the clusters that need it. A cluster
-   that was not ready before its update says so in the message, and gives its place back when it stalls, so clusters that
-   are broken for another reason cannot stop the update of the others.
-5. Clusters go in the order of their names, as far as they have asked. There are no maintenance windows.
-6. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
+   that was not ready, or was stalled, before its update says so in the message, and gives its place back when it stalls
+   again. So clusters that are broken for another reason cannot keep a correction from the others, and every bad revision
+   still stops after as many healthy clusters as the limit.
+5. When stalled clusters hold every place, updates are stopped until one of them recovers, a new revision comes or an
+   administrator acts. The metric `fastcluster_updates_stopped` is 1 then, and the operator records the Event
+   `UpdatesStopped` with the number of stalled clusters on its ServiceAccount, again every 30 minutes. The metrics
+   `fastcluster_updates_running`, `_stalled` and `_waiting` count the clusters.
+6. Clusters go in the order of their names, as far as they have asked. The first ones in the queue ask every 15 seconds, the
+   others every minute, and while updates are stopped all of them every two minutes, as often as the operator looks at any
+   cluster. There are no maintenance windows.
+7. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
    written before the templates, so a restart of the operator loses nothing. A cluster that is being deleted does not
    count.
 
@@ -1174,13 +1185,29 @@ Only the four workloads wait. NetworkPolicies, quota, Secrets and the authentica
 API server reads that file without a restart. Certificates are renewed at two thirds of 90 days, so waiting for a
 place cannot let one expire.
 
-Kubernetes sets one limit that this does not remove: a control plane with one API server on a volume that one node
-mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
+**When updates are stopped.** For administrators of the host:
+
+1. `kubectl get virtualclusters -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type == "ControlPlaneCurrent" and .reason != "Current") | [$c.metadata.name, .reason, .message] | @tsv'`
+   lists the clusters that are not current.
+2. Look at the Pods and Events in `vc-<name>-system` of the stalled ones. If the image or a flag is the reason, correct it in
+   the values of the chart. The stalled clusters get the correction first and the others follow, also when some of the
+   stalled ones do not recover.
+3. If a cluster is stalled for a reason of its own, release its place:
+   `kubectl annotate virtualcluster <name> fastcluster.franshub.io/release-update-place=true`. The next cluster goes on within
+   a few minutes. The annotation works only while the cluster is stalled, and it stays until it is removed. Remove it when the
+   cluster is current again, because otherwise the cluster does not count when a later revision breaks it.
+4. Do not raise `--max-concurrent-updates` to get past stalled clusters before the reason is known. It lets the same revision
+   reach more clusters.
+
+**Availability during an update.** Kubernetes sets one limit that this does not remove: a control plane with one API
+server on a volume that one node mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
 that is not in version 1.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep
-the old template; a corrected image then reaches the stalled clusters first; a change of `spec` is not delayed; the limit
+the old template; a corrected image then reaches the stalled clusters first, and the others also when the stalled ones
+never recover; a second bad image stops at the limit too; an image that gets ready and then crashes stops there; a change of
+`spec` is not delayed, but waits while updates are stopped; a place that an administrator releases is used; the limit
 holds across a restart of the operator; a new cluster is created during an update; a deleted cluster gives its place back.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.

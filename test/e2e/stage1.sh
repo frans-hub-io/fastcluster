@@ -99,7 +99,7 @@ check "a virtual namespace has a default ServiceAccount" bash -c "for i in \$(se
 check "a virtual namespace does not exist on the host" missing ns shop
 
 echo "== idempotence"
-kubectl -n "vc-$A-system" rollout status deploy/coredns --timeout=120s > /dev/null
+kubectl wait vc "$A" --for=condition=ControlPlaneCurrent --timeout=240s > /dev/null
 versions > "$WORK/before"
 kubectl annotate vc "$A" e2e/poke=1 --overwrite > /dev/null
 kubectl -n "${OPERATOR_NAMESPACE:-fastcluster}" rollout restart deploy -l app.kubernetes.io/name=fastcluster-operator > /dev/null

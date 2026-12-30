@@ -37,6 +37,9 @@ const (
 	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
 	// admission policy for NetworkPolicies reads it.
 	AnnotationEgress = Prefix + "egress"
+	// AnnotationReleasePlace on a VirtualCluster, with the value true, frees the place that the cluster holds while it is
+	// stalled after an update. An administrator writes it.
+	AnnotationReleasePlace = Prefix + "release-update-place"
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 

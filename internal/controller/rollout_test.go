@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -62,7 +65,7 @@ func (h *harness) restarted() *harness {
 	return next
 }
 
-// round reconciles all clusters in a random order, four at a time, five seconds after the last round.
+// round reconciles all clusters in a random order, four at a time, one queuePeriod after the last round.
 func (h *harness) round(clusters []string) {
 	h.t.Helper()
 	h.now = h.now.Add(queuePeriod)
@@ -404,7 +407,7 @@ func TestBrokenClusterDoesNotStopTheOthers(t *testing.T) {
 	h := fleet(t, 1, all...)
 	dns := &appsv1.Deployment{}
 	h.get(dns, names.SystemNamespace("sick-a"), names.ComponentDNS)
-	dns.Status.ReadyReplicas = 0
+	dns.Status.ReadyReplicas, dns.Status.AvailableReplicas = 0, 0
 	if err := api.Status().Update(t.Context(), dns); err != nil {
 		t.Fatal(err)
 	}
@@ -431,12 +434,312 @@ func TestOldReplicasDoNotEndAnUpdate(t *testing.T) {
 	h.controlPlaneUp("rolling")
 	dns := &appsv1.Deployment{}
 	h.get(dns, names.SystemNamespace("rolling"), names.ComponentDNS)
-	dns.Status = appsv1.DeploymentStatus{ObservedGeneration: dns.Generation, Replicas: 3, UpdatedReplicas: 2, ReadyReplicas: 2}
+	dns.Status = appsv1.DeploymentStatus{ObservedGeneration: dns.Generation, Replicas: 3, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
 	if err := api.Status().Update(t.Context(), dns); err != nil {
 		t.Fatal(err)
 	}
 	h.mustReconcile("rolling")
 	h.want(updateUpdating, "rolling")
+}
+
+// notUp has a syncer that never gets ready again, as when a developer takes its rights away in the virtual cluster.
+func (h *harness) notUp(name string) {
+	h.t.Helper()
+	h.controlPlaneUp(name)
+	d := &appsv1.Deployment{}
+	h.get(d, names.SystemNamespace(name), names.ComponentSyncer)
+	d.Status.ReadyReplicas, d.Status.AvailableReplicas = 0, 0
+	if err := api.Status().Update(h.t.Context(), d); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// rounds reconciles all clusters several times. Those with a new image get ready, except the broken ones.
+func (h *harness) rounds(count int, image string, all, broken []string) {
+	h.t.Helper()
+	for range count {
+		h.round(all)
+		for _, name := range h.with(image, all) {
+			if slices.Contains(broken, name) {
+				h.notUp(name)
+			} else {
+				h.controlPlaneUp(name)
+			}
+		}
+	}
+	h.round(all)
+}
+
+func (h *harness) metrics() map[string]float64 {
+	h.t.Helper()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(updateMetrics{h.Reconciler})
+	families, err := registry.Gather()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := map[string]float64{}
+	for _, f := range families {
+		out[strings.TrimPrefix(f.GetName(), "fastcluster_updates_")] = f.GetMetric()[0].GetGauge().GetValue()
+	}
+	return out
+}
+
+func (h *harness) stoppedEvents() (out []string) {
+	for len(h.events.Events) > 0 {
+		if e := <-h.events.Events; strings.Contains(e, " UpdatesStopped ") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (h *harness) message(name string) string {
+	h.t.Helper()
+	vc := &v1alpha1.VirtualCluster{}
+	h.get(vc, "", name)
+	return meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent).Message
+}
+
+// TestCorrectionPassesStalledClusters has as many clusters as the limit that never get ready again, whatever the image.
+func TestCorrectionPassesStalledClusters(t *testing.T) {
+	all := numbered("ten", 6)
+	h := fleet(t, 2, all...)
+	broken, others := all[:2], all[2:]
+	h.Images.APIServer = "first"
+	h.rounds(3, "first", all, broken)
+	if m := h.metrics(); !maps.Equal(m, map[string]float64{"running": 2, "stalled": 0, "waiting": 4, "stopped": 0}) {
+		t.Errorf("metrics %v", m)
+	}
+	if e := h.stoppedEvents(); len(e) != 0 || h.message(others[0]) != "" {
+		t.Errorf("stopped too early: %q", e)
+	}
+	h.now = h.now.Add(stallAfter)
+	h.rounds(4, "first", all, broken)
+	h.now = h.now.Add(7 * day)
+	h.rounds(2, "first", all, broken)
+	h.want(updateStalled, broken...)
+	h.want(updateWaiting, others...)
+	if m := h.metrics(); !maps.Equal(m, map[string]float64{"running": 0, "stalled": 2, "waiting": 4, "stopped": 1}) {
+		t.Errorf("metrics %v", m)
+	}
+	if h.message(others[0]) != updatesStopped {
+		t.Errorf("message %q", h.message(others[0]))
+	}
+	if e := h.stoppedEvents(); len(e) != 2 || !strings.Contains(e[0], "2 virtual clusters are stalled") {
+		t.Errorf("events %q", e)
+	}
+
+	h.Images.APIServer = "second"
+	h.rounds(3, "second", all, broken)
+	h.want(updateUpdating, broken...)
+	h.want(updateWaiting, others...)
+	h.now = h.now.Add(stallAfter)
+	h.rounds(2, "second", all, broken)
+	h = h.restarted() // The condition alone says that these places are free.
+	h.rounds(8, "second", all, broken)
+	h.want(updateStalled, broken...)
+	h.want(updateCurrent, others...)
+	if m := h.metrics(); m["stopped"] != 0 || m["stalled"] != 0 {
+		t.Errorf("metrics %v", m)
+	}
+}
+
+// TestEachBadRevisionStopsAtTheLimit has two bad images, one after the other.
+func TestEachBadRevisionStopsAtTheLimit(t *testing.T) {
+	all := numbered("worse", 6)
+	h := fleet(t, 2, all...)
+	h.Images.APIServer = "bad"
+	h.rounds(3, "bad", all, all)
+	h.now = h.now.Add(stallAfter)
+	h.rounds(3, "bad", all, all)
+	if got := h.with("bad", all); !slices.Equal(got, all[:2]) {
+		t.Fatalf("%q have the first image", got)
+	}
+	h.Images.APIServer = "worse"
+	for range 4 {
+		h.rounds(3, "worse", all, all)
+		h.now = h.now.Add(stallAfter)
+	}
+	got := h.with("worse", all) // The clock jumps, so the queue does not always go by name.
+	if len(got) != 4 || !slices.Equal(got[:2], all[:2]) {
+		t.Errorf("%q have the second image, want the two stalled ones and as many as the limit", got)
+	}
+	for _, name := range all {
+		if !slices.Contains(got, name) {
+			h.want(updateWaiting, name)
+		}
+	}
+}
+
+func TestAdministratorReleasesAPlace(t *testing.T) {
+	all := []string{"free-a", "free-b"}
+	h := fleet(t, 1, all...)
+	h.Images.APIServer = "new"
+	h.rounds(3, "new", all, all[:1])
+	annotate := func(value string) {
+		t.Helper()
+		body := `{"metadata":{"annotations":{"` + names.AnnotationReleasePlace + `":` + value + `}}}`
+		if err := api.Patch(t.Context(), cluster("free-a"), client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	annotate(`"true"`)
+	h.rounds(3, "new", all, all[:1])
+	h.want(updateUpdating, "free-a")
+	h.want(updateWaiting, "free-b") // An update that still runs keeps its place.
+	annotate(`"no"`)
+	h.now = h.now.Add(stallAfter)
+	h.rounds(3, "new", all, all[:1])
+	h.want(updateStalled, "free-a")
+	h.want(updateWaiting, "free-b")
+	annotate(`"true"`)
+	h.rounds(3, "new", all, all[:1])
+	h.want(updateStalled, "free-a")
+	h.want(updateCurrent, "free-b")
+}
+
+// TestOwnChangeWaitsWhileUpdatesAreStopped must not let a change of a cluster bring the bad revision with it.
+func TestOwnChangeWaitsWhileUpdatesAreStopped(t *testing.T) {
+	all := []string{"own-a", "own-b", "own-c"}
+	h := fleet(t, 1, all...)
+	h.Images.APIServer = "bad"
+	h.rounds(3, "bad", all, all)
+	h.now = h.now.Add(stallAfter)
+	h.rounds(2, "bad", all, all)
+	h.want(updateStalled, "own-a")
+	change := func(name, pool string) {
+		t.Helper()
+		if err := api.Patch(t.Context(), cluster(name), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"nodeSelector":{"pool":"`+pool+`"}}}`))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("own-b", "dev")
+	h.rounds(3, "bad", all, all)
+	h.want(updateWaiting, "own-b")
+	if h.image("own-b") == "bad" || h.message("own-b") != updatesStopped+ownChangeWaits {
+		t.Errorf("image %q, message %q", h.image("own-b"), h.message("own-b"))
+	}
+	if h.message("own-c") != updatesStopped {
+		t.Errorf("message %q", h.message("own-c"))
+	}
+
+	// The restarted operator cannot tell a change of its flags from none before it has seen the cluster.
+	h = h.restarted()
+	h.mustReconcile("own-b")
+	h.want(updateWaiting, "own-b")
+
+	h.create(cluster("own-new"))
+	h.mustReconcile("own-new")
+	if h.image("own-new") != "bad" {
+		t.Error("a new cluster waits")
+	}
+	h.controlPlaneUp("own-new")
+	h.mustReconcile("own-new")
+	h.want(updateCurrent, "own-new")
+	change("own-new", "dev") // Its revision is the present one already.
+	h.mustReconcile("own-new")
+	h.want(updateUpdating, "own-new")
+	h.controlPlaneUp("own-new")
+	h.mustReconcile("own-new")
+
+	h.Images.APIServer = "good"
+	h.rounds(6, "good", append(all, "own-new"), nil)
+	h.want(updateCurrent, all...)
+}
+
+// TestCrashAfterReadyIsNotCurrent has an image whose Pods get ready and then crash.
+func TestCrashAfterReadyIsNotCurrent(t *testing.T) {
+	all := []string{"crashing-a", "crashing-b"}
+	h := fleet(t, 1, all...)
+	h.Images.APIServer = "new"
+	h.round(all)
+	h.round(all)
+	h.controlPlaneUp("crashing-a")
+	sts := &appsv1.StatefulSet{}
+	h.get(sts, names.SystemNamespace("crashing-a"), names.ComponentAPIServer)
+	sts.Status.AvailableReplicas = 0
+	if err := api.Status().Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
+	}
+	h.round(all)
+	h.want(updateUpdating, "crashing-a")
+	h.want(updateWaiting, "crashing-b")
+	h.now = h.now.Add(stallAfter)
+	h.round(all)
+	h.want(updateStalled, "crashing-a")
+
+	// Its Pods look ready at the next revision, but it was stalled, so it frees its place all the same.
+	h.Images.APIServer = "next"
+	crash := func() {
+		t.Helper()
+		h.controlPlaneUp("crashing-a")
+		h.get(sts, names.SystemNamespace("crashing-a"), names.ComponentAPIServer)
+		sts.Status.AvailableReplicas = 0
+		if err := api.Status().Update(t.Context(), sts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.round(all)
+	crash()
+	h.now = h.now.Add(stallAfter)
+	h.round(all)
+	h.round(all)
+	h.want(updateStalled, "crashing-a")
+	h.want(updateUpdating, "crashing-b")
+
+	for _, name := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
+		d := &appsv1.Deployment{}
+		h.get(d, sts.Namespace, name)
+		if d.Spec.MinReadySeconds < 10 {
+			t.Errorf("%s: minReadySeconds %d", name, d.Spec.MinReadySeconds)
+		}
+		// A control plane of an earlier release has none.
+		d.Spec.MinReadySeconds = 0
+		if err := api.Update(t.Context(), d); err != nil {
+			t.Fatal(err)
+		}
+		h.mustReconcile("crashing-a")
+		if h.get(d, sts.Namespace, name); d.Spec.MinReadySeconds < 10 {
+			t.Errorf("%s: minReadySeconds did not come back", name)
+		}
+	}
+	if sts.Spec.MinReadySeconds < 10 {
+		t.Errorf("API server: minReadySeconds %d", sts.Spec.MinReadySeconds)
+	}
+}
+
+func TestWaitingClustersAskLessOften(t *testing.T) {
+	all := numbered("poll", 5)
+	h := fleet(t, 1, all...)
+	h.Images.APIServer = "bad"
+	h.round(all)
+	h.round(all)
+	h.round(all)
+	after := func(name string) time.Duration {
+		t.Helper()
+		result, err := h.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.RequeueAfter
+	}
+	if first, last := after(all[1]), after(all[4]); first != queuePeriod || last != backPeriod {
+		t.Errorf("the first one asks after %s, the last one after %s", first, last)
+	}
+	h.now = h.now.Add(stallAfter)
+	h.round(all)
+	h.round(all)
+	for _, name := range all[1:] {
+		if got := after(name); got != resyncPeriod {
+			t.Errorf("%s asks after %s while updates are stopped", name, got)
+		}
+	}
+	h.writes.Store(0)
+	h.round(all)
+	if n := h.writes.Load(); n != 0 {
+		t.Errorf("%d writes while updates are stopped", n)
+	}
 }
 
 func TestOwnChange(t *testing.T) {

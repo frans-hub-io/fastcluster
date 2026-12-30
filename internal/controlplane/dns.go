@@ -126,7 +126,7 @@ func DNS(vc *v1alpha1.VirtualCluster, images Images, secretHash string) *appsv1.
 	return &appsv1.Deployment{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentDNS, names.ComponentDNS),
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(2)),
+			Replicas: new(int32(2)), MinReadySeconds: minReadySeconds,
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{
 				MaxUnavailable: new(intstr.FromInt32(1)), MaxSurge: new(intstr.FromInt32(1)),
 			}},

@@ -204,13 +204,13 @@ func (h *harness) controlPlaneUp(name string) {
 	sts := &appsv1.StatefulSet{}
 	h.get(sts, ns, names.ComponentAPIServer)
 	n := *sts.Spec.Replicas
-	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
+	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
 	objects := []client.Object{sts}
 	for _, component := range []string{names.ComponentControllerManager, names.ComponentSyncer, names.ComponentDNS} {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, ns, component)
 		n := *deploy.Spec.Replicas
-		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n}
+		deploy.Status = appsv1.DeploymentStatus{ObservedGeneration: deploy.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
 		objects = append(objects, deploy)
 	}
 	for _, obj := range objects {

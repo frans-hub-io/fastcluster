@@ -25,6 +25,9 @@ const (
 	apiPort       = 6443
 	managerPort   = 10257
 	nonRoot       = 65532
+	// minReadySeconds is how long a Pod of the control plane must be ready before it counts as updated. A Pod that crashes
+	// soon after its start never does.
+	minReadySeconds = 30
 )
 
 // Images are the container images of the control plane.
@@ -228,7 +231,7 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 	return &appsv1.StatefulSet{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentAPIServer, names.ComponentAPIServer),
 		Spec: appsv1.StatefulSetSpec{
-			Replicas:    new(int32(1)),
+			Replicas: new(int32(1)), MinReadySeconds: minReadySeconds,
 			ServiceName: names.APIService,
 			Selector:    &metav1.LabelSelector{MatchLabels: labels},
 			// With the default the controller waits for a broken Pod forever, even after the template is corrected.
@@ -270,7 +273,7 @@ func ControllerManager(vc *v1alpha1.VirtualCluster, images Images, pkiHash strin
 	return &appsv1.Deployment{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentControllerManager, names.ComponentControllerManager),
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: new(int32(1)), MinReadySeconds: minReadySeconds,
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{

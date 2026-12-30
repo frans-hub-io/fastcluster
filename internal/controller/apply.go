@@ -123,10 +123,10 @@ func copySpec(desired, target client.Object) {
 	switch d := desired.(type) {
 	case *appsv1.StatefulSet:
 		t := target.(*appsv1.StatefulSet)
-		t.Spec.Replicas, t.Spec.Template = d.Spec.Replicas, d.Spec.Template
+		t.Spec.Replicas, t.Spec.Template, t.Spec.MinReadySeconds = d.Spec.Replicas, d.Spec.Template, d.Spec.MinReadySeconds
 	case *appsv1.Deployment:
 		t := target.(*appsv1.Deployment)
-		t.Spec.Replicas, t.Spec.Template, t.Spec.Strategy = d.Spec.Replicas, d.Spec.Template, d.Spec.Strategy
+		t.Spec.Replicas, t.Spec.Template, t.Spec.MinReadySeconds, t.Spec.Strategy = d.Spec.Replicas, d.Spec.Template, d.Spec.MinReadySeconds, d.Spec.Strategy
 	case *corev1.Service:
 		t := target.(*corev1.Service)
 		t.Spec.Type, t.Spec.Selector, t.Spec.Ports = d.Spec.Type, d.Spec.Selector, d.Spec.Ports
