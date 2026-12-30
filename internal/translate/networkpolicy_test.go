@@ -170,6 +170,7 @@ func TestNetworkPolicy(t *testing.T) {
 		"from all namespaces":        {ingress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: all, PodSelector: app}}, nil), "from pods:all/app", ""},
 		"from no namespace":          {ingress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: team("none")}}, nil), "", ""},
 		"from outside":               {ingress(block("203.0.113.0/24"), nil), "", "spec.ingress[0].from[0].ipBlock"},
+		"from everywhere":            {ingress(block("0.0.0.0/0"), nil), "from apiserver", "spec.ingress[0].from[0].ipBlock"},
 		"from the API address":       {ingress(block("198.51.100.1/32"), nil), "from apiserver", ""},
 		"to anywhere":                {egress(nil, nil), "to pods:all, to 0.0.0.0/0, to ::/0, to apiserver, to coredns", ""},
 		"to anywhere on 80":          {egress(nil, port("TCP", 80)), "to pods:all, to 0.0.0.0/0, to ::/0", ""},

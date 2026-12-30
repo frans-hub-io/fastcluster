@@ -133,8 +133,8 @@ func (t *policyTranslator) rule(path *field.Path, in []networkingv1.NetworkPolic
 			toAPI := contains(*peer.IPBlock, t.opts.APIAddress)
 			api = api || toAPI
 			if ingress {
-				if !toAPI {
-					t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "address blocks outside the cluster cannot be opened as a source"))
+				if !toAPI || !single(peer.IPBlock.CIDR) {
+					t.refused = append(t.refused, field.Forbidden(p.Child("ipBlock"), "address blocks outside the cluster cannot be opened as a source; select Pods by label"))
 				}
 				continue
 			}
