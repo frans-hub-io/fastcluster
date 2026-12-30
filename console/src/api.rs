@@ -120,15 +120,15 @@ pub async fn list_clusters(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters", tag = "clusters",
-    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create.",
+    description = "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create.",
     request_body = CreateCluster,
     responses(
         (status = 201, body = Cluster),
-        (status = 400, description = "bad_request, unknown_profile, owner_name_not_supported", body = ErrorBody),
+        (status = 400, description = "bad_request, unknown_profile, team_required, owner_name_not_supported", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, description = "forbidden, owner_not_allowed, no_owner", body = ErrorBody),
         (status = 404, description = "not_found: the team", body = ErrorBody),
-        (status = 409, description = "name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)", body = ErrorBody),
+        (status = 409, description = "name_taken, already_yours (you have a cluster with this name, for example from a request that timed out), limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)", body = ErrorBody),
         (status = 413, body = ErrorBody),
         (status = 415, body = ErrorBody),
         (status = 503, description = "busy, unavailable, timeout", body = ErrorBody),
@@ -155,7 +155,7 @@ pub async fn get_cluster(
 }
 
 #[utoipa::path(post, path = "/api/v1/clusters/{name}/keep", tag = "clusters",
-    description = "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update.",
+    description = "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
     params(("name" = String, Path)),
     responses(
         (status = 200, body = Cluster),
@@ -163,6 +163,7 @@ pub async fn get_cluster(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, description = "conflict: the cluster is being deleted", body = ErrorBody),
+        (status = 503, body = ErrorBody),
     ))]
 pub async fn keep_cluster(
     State(s): State<AppState>,
@@ -173,7 +174,7 @@ pub async fn keep_cluster(
 }
 
 #[utoipa::path(delete, path = "/api/v1/clusters/{name}", tag = "clusters",
-    description = "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete.",
+    description = "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete.",
     params(("name" = String, Path)),
     responses((status = 202, description = "Deletion started"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
 pub async fn delete_cluster(

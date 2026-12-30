@@ -231,7 +231,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create.",
+        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create.",
         "operationId": "create_cluster",
         "requestBody": {
           "content": {
@@ -254,7 +254,7 @@
             }
           },
           "400": {
-            "description": "bad_request, unknown_profile, owner_name_not_supported",
+            "description": "bad_request, unknown_profile, team_required, owner_name_not_supported",
             "content": {
               "application/json": {
                 "schema": {
@@ -293,7 +293,7 @@
             }
           },
           "409": {
-            "description": "name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)",
+            "description": "name_taken, already_yours (you have a cluster with this name, for example from a request that timed out), limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)",
             "content": {
               "application/json": {
                 "schema": {
@@ -393,7 +393,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete.",
+        "description": "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete.",
         "operationId": "delete_cluster",
         "parameters": [
           {
@@ -510,7 +510,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update.",
+        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
         "operationId": "keep_cluster",
         "parameters": [
           {
@@ -561,6 +561,15 @@
           },
           "409": {
             "description": "conflict: the cluster is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1530,9 +1539,11 @@
           "method_not_allowed",
           "conflict",
           "name_taken",
+          "already_yours",
           "limit_exceeded",
           "token_limit",
           "unknown_profile",
+          "team_required",
           "kubeconfig_not_ready",
           "kubeconfig_kind_unavailable",
           "payload_too_large",
@@ -1917,6 +1928,7 @@
         "type": "object",
         "required": [
           "items",
+          "requireTeam",
           "limits",
           "used",
           "remaining"
@@ -1933,6 +1945,10 @@
           },
           "remaining": {
             "$ref": "#/components/schemas/Totals"
+          },
+          "requireTeam": {
+            "type": "boolean",
+            "description": "A cluster without a team is refused."
           },
           "used": {
             "$ref": "#/components/schemas/Totals"

@@ -912,3 +912,32 @@ async fn no_token_reaches_beyond_the_clusters_of_its_owner() {
         assert_eq!(app.get(all, t).await.status, 200);
     }
 }
+
+#[tokio::test]
+async fn a_change_to_a_foreign_cluster_needs_its_audit_record() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let rita = app.idp.jwt(&unique("rita"), &["dev", "pay"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let (name, second) = (unique("aud"), unique("aud"));
+    for n in [&name, &second] {
+        assert_eq!(app.create_in(&rita, n, &app.pay).await.status, 201);
+    }
+    assert_eq!(app.delete(&lead, &second).await.status, 202);
+    assert_eq!(app.audit_events("cluster.delete").await.len(), 1);
+    app.break_audit().await;
+    let path = format!("/api/v1/clusters/{name}");
+    for t in [&admin, &lead, STATIC_ADMIN] {
+        for r in [
+            app.delete(t, &name).await,
+            app.post(&format!("{path}/keep"), t, json!({})).await,
+        ] {
+            assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
+        }
+    }
+    let r = app.get(&path, &rita).await;
+    assert_eq!(r.body["deleting"], false, "{}", r.text);
+    assert_eq!(r.body["lastActivity"], Value::Null, "{}", r.text);
+    assert_eq!(app.delete(&rita, &name).await.status, 202, "their own");
+}

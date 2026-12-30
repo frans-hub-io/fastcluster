@@ -214,8 +214,11 @@ pub struct Totals {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ProfileList {
     pub items: Vec<Profile>,
+    /// A cluster without a team is refused.
+    pub require_team: bool,
     pub limits: Totals,
     pub used: Totals,
     pub remaining: Totals,
