@@ -775,3 +775,26 @@ func TestTemplateFields(t *testing.T) {
 		}
 	}
 }
+
+// TestStoppedUpdatesAreReportedWithoutAQueue has as many stalled clusters as the limit, and nobody waits.
+func TestStoppedUpdatesAreReportedWithoutAQueue(t *testing.T) {
+	all := []string{"quiet-a", "quiet-b"}
+	h := fleet(t, 2, all...)
+	h.stoppedEvents()
+	h.Images.APIServer = "new"
+	h.rounds(3, "new", all, all)
+	if e := h.stoppedEvents(); len(e) != 0 {
+		t.Errorf("reported too early: %q", e)
+	}
+	h.now = h.now.Add(stallAfter)
+	h.rounds(3, "new", all, all)
+	h.want(updateStalled, all...)
+	if e := h.stoppedEvents(); len(e) != 1 || !strings.Contains(e[0], "2 virtual clusters are stalled") {
+		t.Errorf("events %q", e)
+	}
+	h.now = h.now.Add(stoppedPeriod)
+	h.rounds(2, "new", all, all)
+	if e := h.stoppedEvents(); len(e) != 1 {
+		t.Errorf("events after a while %q", e)
+	}
+}

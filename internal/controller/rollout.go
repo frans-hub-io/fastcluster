@@ -160,8 +160,15 @@ func (r *Reconciler) rollout(ctx context.Context, vc *v1alpha1.VirtualCluster, a
 	case state.Reason == updateUpdating && now.Sub(state.LastTransitionTime.Time) >= stallAfter:
 		state = newState(updateStalled, state.Message, now)
 	}
+	before := r.updateState(vc).Reason
 	r.keepUpdateState(vc, state)
 	setUpdateState(vc, state)
+	if state.Reason == updateStalled || state.Reason != before {
+		// Updates can stop while no cluster waits, and then nobody else reports it.
+		if err := r.reportUpdates(ctx); err != nil {
+			return 0, err
+		}
+	}
 	if state.Reason == updateUpdating {
 		return retryPeriod * 6, nil
 	}
@@ -254,6 +261,18 @@ func (r *Reconciler) takePlace(ctx context.Context, vc *v1alpha1.VirtualCluster,
 	u.set(vc.UID, waiting)
 	r.reportStopped(p, stopped, now)
 	return false, wait, nil
+}
+
+func (r *Reconciler) reportUpdates(ctx context.Context) error {
+	all := &v1alpha1.VirtualClusterList{}
+	if err := r.List(ctx, all); err != nil {
+		return err
+	}
+	r.updates.mu.Lock()
+	defer r.updates.mu.Unlock()
+	p := r.count(all.Items, nil)
+	r.reportStopped(p, p.stopped(r.MaxConcurrentUpdates), r.Now())
+	return nil
 }
 
 // reportStopped records an Event of the operator when updates stop, when another number of clusters is stalled, and from
