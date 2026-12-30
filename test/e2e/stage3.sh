@@ -118,40 +118,41 @@ YAML
 write_data() { local i; for i in 0 1; do va -n shop exec "web-$i" -- sh -c "echo data-$i > /usr/share/nginx/html/index.html" || return 1; done; }
 check "a StatefulSet with volumes becomes ready" va -n shop rollout status sts/web --timeout=240s
 va -n shop wait pod/tools --for=condition=Ready --timeout=180s > /dev/null
-check "the claims are bound" value_is "Bound Bound" va -n shop get pvc -o jsonpath='{.items[*].status.phase}'
-check "exec writes to the volumes" write_data
+check "the claims are bound" eventually value_is "Bound Bound" va -n shop get pvc -o jsonpath='{.items[*].status.phase}'
+check "exec writes to the volumes" eventually write_data
 fetch() { va -n shop exec tools -- curl -s -m 5 "$1"; }
-check "a Pod answers under its own name" value_is data-0 fetch http://web-0.web.shop.svc.cluster.local/
-check "the short name works too" value_is data-1 fetch http://web-1.web/
-check "the ClusterIP Service answers" value_has data- fetch http://front/
-IP=$(va -n shop get svc front -o jsonpath='{.spec.clusterIP}')
-check "the Service has the address of the host" value_is "$IP" kubectl -n "vc-$A" get svc -o jsonpath='{.items[0].spec.clusterIP}'
-va -n shop delete pod web-0 web-1 > /dev/null
+check "a Pod answers under its own name" eventually value_is data-0 fetch http://web-0.web.shop.svc.cluster.local/
+check "the short name works too" eventually value_is data-1 fetch http://web-1.web/
+check "the ClusterIP Service answers" eventually value_has data- fetch http://front/
+IP=$(kubectl -n "vc-$A" get svc -o jsonpath='{.items[0].spec.clusterIP}')
+check "the Service has the address of the host" eventually value_is "$IP" va -n shop get svc front -o jsonpath='{.spec.clusterIP}'
+eventually va -n shop delete pod web-0 web-1 --ignore-not-found > /dev/null
 va -n shop rollout status sts/web --timeout=180s > /dev/null
 check "the data survives a restart" eventually value_is data-0 fetch http://web-0.web.shop.svc.cluster.local/
 
 echo "== DNS"
 lookup() { va -n shop exec tools -- dig +short +time=3 "$@"; }
+no_name() { local got; got=$(lookup "$@") || return 1; echo "  got '$got'"; [[ -z "$got" ]]; }
 API=$(kubectl -n "vc-$A-system" get svc kube-apiserver -o jsonpath='{.spec.clusterIP}')
-check "kubernetes.default is the virtual API server" value_is "$API" lookup kubernetes.default.svc.cluster.local
-check "a client in a Pod trusts the virtual API server" value_has '"major"' va -n shop exec tools -- sh -c \
+check "kubernetes.default is the virtual API server" eventually value_is "$API" lookup kubernetes.default.svc.cluster.local
+check "a client in a Pod trusts the virtual API server" eventually value_has '"major"' va -n shop exec tools -- sh -c \
   'curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" "https://$KUBERNETES_SERVICE_HOST/version"'
-check "names of the host cluster do not exist" value_is "" lookup fastcluster-operator.fastcluster.svc.cluster.local
-check "an unknown name inside the domain is not forwarded" value_has NXDOMAIN va -n shop exec tools -- dig +time=3 absent.shop.svc.cluster.local
-check "a private address has no name of the host" value_is "" lookup -x "$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')"
+check "names of the host cluster do not exist" eventually no_name fastcluster-operator.fastcluster.svc.cluster.local
+check "an unknown name inside the domain is not forwarded" eventually value_has NXDOMAIN va -n shop exec tools -- dig +time=3 absent.shop.svc.cluster.local
+check "a private address has no name of the host" eventually no_name -x "$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')"
 if [[ -z "${OFFLINE:-}" ]]; then
   check "a public name is resolved" eventually value_has . lookup kubernetes.io
 fi
 
 echo "== streaming"
-check "logs" va -n shop logs web-0 --tail=5
+check "logs" eventually va -n shop logs web-0 --tail=5
 exit_code() { local code=0; echo hello | va -n shop exec -i tools -- sh -c 'read x; [ "$x" = hello ] && exit 7' || code=$?; [[ "$code" == 7 ]]; }
 follow_logs() { timeout 30 kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18447 --tls-server-name localhost -n shop logs -f talk > "$WORK/talk" & eventually grep second "$WORK/talk"; }
 va -n shop run talk --image="$TOOLS" --restart=Never --command -- sh -c 'echo first; sleep 5; echo second; sleep 600' > /dev/null
 va -n shop wait pod/talk --for=condition=Ready --timeout=120s > /dev/null
 check "logs follow" follow_logs
-check "exec passes the input and the exit code" exit_code
-check "an error names the virtual Pod" value_has web-0 va -n shop logs web-0 --previous
+check "exec passes the input and the exit code" eventually exit_code
+check "an error names the virtual Pod" eventually value_has web-0 va -n shop logs web-0 --previous
 check "the error does not name the host namespace" refute value_has "vc-$A" va -n shop logs web-0 --previous
 va -n shop port-forward pod/web-1 18449:80 > "$WORK/forward" 2>&1 < /dev/null &
 PF_PIDS+=($!)
