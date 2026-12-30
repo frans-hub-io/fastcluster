@@ -171,7 +171,7 @@ SERVER=$(va -n net get pod server -o jsonpath='{.status.podIP}')
 FOREIGN=$(vb -n net get pod server -o jsonpath='{.status.podIP}')
 reach() { local cluster=$1 pod=$2 to=$3; "$cluster" -n net exec "$pod" -- /agnhost connect --timeout=3s "$to"; }
 blocked() { value_has TIMEOUT reach "$@"; }
-no_endpoint() { value_has REFUSED reach "$@" || value_has TIMEOUT reach "$@"; }
+no_endpoint() { value_has REFUSED reach "$@" || value_has "no route to host" reach "$@" || value_has TIMEOUT reach "$@"; }
 check "without a policy every Pod of the cluster connects" reach va stranger "$SERVER:8080"
 va -n net apply -f - > /dev/null <<YAML
 apiVersion: networking.k8s.io/v1
@@ -270,6 +270,9 @@ check "the virtual cluster lists nothing" eventually value_is "" virtual_address
 check "and the host names nothing" eventually value_is "" host_addresses ""
 check "and it gets no traffic" eventually no_endpoint va friend loses.net.svc.cluster.local:8080
 
+operator() { kubectl -n fastcluster scale deploy --all --replicas="$1" > /dev/null; }
+operator 0
+check "no operator runs" eventually count_is 0 kubectl -n fastcluster get pods
 check "the syncer stops" kubectl -n "vc-$A-system" scale deploy/syncer --replicas=0
 no_syncer() { count_is 0 kubectl -n "vc-$A-system" get pods -l fastcluster.franshub.io/component=syncer; }
 check "no syncer runs" long_wait no_syncer
@@ -281,6 +284,8 @@ check "the slice names a Pod of the other cluster" stale "$FOREIGN"
 check "the other cluster does not let the traffic in" eventually blocked va friend manual.net.svc.cluster.local:8080
 check "the syncer starts" kubectl -n "vc-$A-system" scale deploy/syncer --replicas=1
 check "the syncer is ready" kubectl -n "vc-$A-system" rollout status deploy/syncer --timeout=240s
+operator 1
+check "the operator is ready" kubectl -n fastcluster rollout status deploy --timeout=240s
 stale_addresses() { kubectl -n "vc-$A" get endpointslice "$STALE" -o jsonpath='{.endpoints[*].addresses[*]}'; }
 check "it removes the foreign address" eventually value_is "" stale_addresses
 
@@ -324,6 +329,7 @@ check "glibc resolves the API server" value_has "$API" va -n data exec "$(primar
 check "Go resolves the API server" reach va friend kubernetes.default.svc:443
 
 echo "== metrics"
+va -n net create service clusterip measured --tcp=80 > /dev/null
 ( kubectl -n "vc-$A-system" port-forward deploy/syncer 18451:8080 > "$WORK/metrics.pf" 2>&1 < /dev/null ) &
 PF_PIDS+=($!)
 eventually grep -q Forwarding "$WORK/metrics.pf"
