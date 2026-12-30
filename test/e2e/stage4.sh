@@ -265,7 +265,7 @@ debug() { va -n net debug server --image="$TOOLS" --target=main --profile="$2" -
 debugging() { [[ -n "$(va -n net get pod server -o jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="look")].state.running}')" ]]; }
 check "kubectl debug is accepted" debug look baseline
 check "the debug container runs" long_wait debugging
-debug root sysadmin > /dev/null 2>&1 || true
+check "kubectl debug sends a privileged container" debug root sysadmin
 check "a privileged debug container is reported" eventually event_has va 'ephemeral container "root"'
 check "and is not on the host" refute value_has root kubectl -n "vc-$A" get pods -o jsonpath='{.items[*].spec.ephemeralContainers[*].name}'
 

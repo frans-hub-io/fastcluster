@@ -97,16 +97,16 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	guard := &Guard{Cluster: c, Host: hostSide, Virtual: virtualSide}
 	pods := &PodReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
 	syncState.watchTokens(&pods.renew)
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 
 	services := &ServiceReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
-	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: mgr.GetEventRecorder("fastcluster")}
+	claims := &ClaimReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}}
 	classes := &ClassReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
 	webhook := &Server{
 		Address: servers.WebhookAddress, Dir: servers.Dir, ClientCA: "webhook-client-ca.crt", ClientName: controlplane.WebhookClient,
@@ -189,7 +189,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	}
 
 	policies := &NetworkPolicyReconciler{
-		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).Named("networkpolicy").
 		For(&networkingv1.NetworkPolicy{}).
@@ -206,7 +206,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	}
 
 	endpoints := &EndpointSliceReconciler{
-		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: mgr.GetEventRecorder("fastcluster"), Now: time.Now,
+		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard, Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
 	}
 	if err := errors.Join(
 		host.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, indexPodIP, podAddresses),

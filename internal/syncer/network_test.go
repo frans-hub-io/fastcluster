@@ -176,6 +176,7 @@ func TestEndpointSlices(t *testing.T) {
 	w.must(w.virtual.Delete(t.Context(), w.virtualPod("db")))
 	w.kubeletStop("db")
 	w.eventually("the address of a deleted Pod is removed", func() bool { return w.onHost("ext-1", host) && len(host.Endpoints) == 0 })
+	w.eventually("the new reason is reported although the slice is the same", func() bool { return w.hasEvent(reasonEndpoint, "198.51.100.77") })
 
 	w.must(w.virtual.Delete(t.Context(), slice))
 	w.eventually("the slice is gone", func() bool { return !w.onHost("ext-1", &discoveryv1.EndpointSlice{}) })
