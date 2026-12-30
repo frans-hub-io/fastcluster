@@ -51,6 +51,8 @@ check "the second cluster is current" long_wait reason "$B" Current
 GOOD=$(kubectl -n "vc-$A-system" get statefulset apiserver -o jsonpath='{.spec.template.spec.containers[0].image}')
 BAD=registry.k8s.io/kube-apiserver:v0.0.0
 UID_B=$(pod_uid "$B")
+CORRECTED=$(kubectl -n "vc-$A-system" get pod apiserver-0 -o json | jq -r --arg image "$GOOD" '([.spec.containers[] | select(.image == $image) | .name][0]) as $name | .status.containerStatuses[] | select(.name == $name) | .imageID')
+check "the image has a digest" test "${CORRECTED#*@sha256:}" != "$CORRECTED"
 operator --set controlPlane.images.apiServer="$BAD"
 check "the first cluster gets it" long_wait image "$A" "$BAD"
 check "its update is not over" eventually reason "$A" Updating
@@ -61,12 +63,18 @@ check "it stays ready" ready "$B"
 check "it still waits" reason "$B" Waiting
 
 echo "== the correction"
-operator --set controlPlane.images.apiServer="$GOOD"
+check "the second cluster never restarted" value_is "$UID_B" pod_uid "$B"
+operator --set controlPlane.images.apiServer="$CORRECTED"
+check "the first cluster gets it at once" eventually image "$A" "$CORRECTED"
+check "the second cluster still waits" image "$B" "$GOOD"
 check "the first cluster recovers" long_wait reason "$A" Current
 check "it is ready" long_wait ready "$A"
-check "the second cluster is current" eventually reason "$B" Current
-check "its API server never restarted" value_is "$UID_B" pod_uid "$B"
+check "the second cluster is updated when the place is free" long_wait image "$B" "$CORRECTED"
+check "it is current" long_wait reason "$B" Current
+check "it is ready" long_wait ready "$B"
+replaced() { [[ "$(pod_uid "$B")" != "$UID_B" ]]; }
+check "its API server is a new Pod" replaced
 
-operator --set maxConcurrentUpdates=5
+operator --set maxConcurrentUpdates=5 --set controlPlane.images.apiServer="$GOOD"
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 exit "$FAILED"
