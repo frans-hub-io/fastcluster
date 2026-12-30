@@ -109,6 +109,7 @@ check "the address answers and knows nobody" eventually value_is 401 call "$A" "
 echo "== credentials"
 BEFORE_A=$(restarts "$A")
 BEFORE_B=$(restarts "$B")
+check "the API server and the syncer of the first cluster are watched" value_is 2 grep -c " 0" <<< "$BEFORE_A"
 check "the operator gets a console" upgrade --set console.enabled=true,console.publicUrl="$CONSOLE" \
   --set console.database.existingSecret=absent,console.oidc.existingSecret=absent,console.oidc.issuer=https://idp.example.com,console.oidc.clientId=x \
   --set-json 'console.access=[{"subject":"group:nobody","role":"viewer","global":true}]'
