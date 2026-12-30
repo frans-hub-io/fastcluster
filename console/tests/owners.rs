@@ -260,6 +260,17 @@ async fn only_who_has_the_right_on_both_sides_changes_the_owner() {
         let r = app.give(admin, &name, body).await;
         assert_eq!((r.status, code(&r)), (status, reason), "{}", r.text);
     }
+    // A robot or a person with the name of the team is not the team.
+    app.robot(cast.token("lead"), &app.pay, &app.pay).await;
+    for to in [robot(&app.pay), person(&app.pay)] {
+        let r = app.give(cast.token("ann"), &name, to).await;
+        assert_eq!(
+            (r.status, code(&r)),
+            (403, "owner_not_allowed"),
+            "{}",
+            r.text
+        );
+    }
     let left = app.idp.jwt(&cast.ann, &["dev"]);
     let r = app.give(&left, &name, team()).await;
     assert_eq!(
