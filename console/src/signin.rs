@@ -173,12 +173,20 @@ async fn sign_in(
         name: &name,
         groups: &groups,
     };
-    let person = s.db.sign_in(&who, tokens.refresh.as_ref()).await;
-    let person = person.map_err(|e| unavailable("storing a person", e))?;
-    let (person, first) = person.ok_or_else(|| {
+    let taken = || {
         let reason = "the user name belongs to another account of the identity provider";
         Failed::person("name_taken", "name_taken", &name, reason)
-    })?;
+    };
+    let known = s.db.known(&who).await;
+    let known = known.map_err(|e| unavailable("storing a person", e))?;
+    let (person, first) = known.ok_or_else(taken)?;
+    if first {
+        identity::note_account(s, &who, "browser").await;
+    }
+    let person = s.db.sign_in(person.id, &groups, tokens.refresh.as_ref());
+    let person = person.await;
+    let person = person.map_err(|e| unavailable("storing a person", e))?;
+    let person = person.ok_or_else(taken)?;
     let session = rt
         .sessions()
         .create(&person.name, groups.clone(), Some(id_token))
@@ -187,9 +195,6 @@ async fn sign_in(
     if let Err(e) = s.db.bind_session(&session, person.id).await {
         let _ = rt.sessions().delete(&session).await;
         return Err(unavailable("storing a session", e));
-    }
-    if first {
-        identity::note_account(s, &who, "browser").await;
     }
     let detail = json!({"groups": groups, "sub": subject});
     let event = AuditEvent::new(&principal, "auth.login", None, detail);

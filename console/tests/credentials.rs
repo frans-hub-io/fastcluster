@@ -1021,6 +1021,30 @@ async fn the_audit_log_says_which_account_took_a_name() {
     assert!(logins.iter().all(|e| e["detail"]["sub"] == kim_sub));
 }
 
+#[tokio::test]
+async fn an_account_is_recorded_even_when_its_first_sign_in_does_not_finish() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let kim = unique("kim");
+    let sub = format!("sub-{kim}");
+    app.sql("alter table platform_sessions add constraint full_disk check (false) not valid")
+        .await;
+    let r = app.idp.callback(&app, &sub, &kim, &["dev"]).await;
+    let to = r.headers[header::LOCATION].to_str().unwrap();
+    assert!(to.ends_with("?loginError=unavailable"), "{to}");
+    assert!(app.audit_events("auth.login").await.is_empty());
+    app.sql("alter table platform_sessions drop constraint full_disk")
+        .await;
+    app.idp.sign_in(&app, &kim, &["dev"]).await;
+    let taken = app.audit_events("auth.account").await;
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    assert_eq!(
+        (&taken[0]["principal"], &taken[0]["detail"]["sub"]),
+        (&json!(kim), &json!(sub))
+    );
+    assert_eq!(app.audit_events("auth.login").await.len(), 1);
+}
+
 /// The creation has checked everything and waits to write. An end that comes now waits for it and revokes its token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_end_waits_for_a_token_that_is_being_written() {

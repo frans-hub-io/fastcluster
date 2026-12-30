@@ -161,7 +161,7 @@ impl Db {
 
     /// The first `sub` that comes with a name keeps it. `None` when the name belongs to somebody else. The second value
     /// says whether the account took its name just now.
-    async fn known(&self, who: &SignedIn<'_>) -> sqlx::Result<Option<(Person, bool)>> {
+    pub async fn known(&self, who: &SignedIn<'_>) -> sqlx::Result<Option<(Person, bool)>> {
         if let Some(p) = self.person_by_subject(who.issuer, who.subject).await? {
             return Ok(Some((p, false)));
         }
@@ -178,25 +178,23 @@ impl Db {
         Ok(person.map(|p| (p, first)))
     }
 
-    /// Records a sign-in in the browser. `None` when the name belongs to somebody else.
+    /// Records a sign-in in the browser. `None` when the name was released a moment ago.
     pub async fn sign_in(
         &self,
-        who: &SignedIn<'_>,
+        person: Uuid,
+        groups: &[String],
         refresh: Option<&Sensitive>,
-    ) -> sqlx::Result<Option<(Person, bool)>> {
-        let Some((p, first)) = self.known(who).await? else {
-            return Ok(None);
-        };
+    ) -> sqlx::Result<Option<Person>> {
         let mut tx = self.pool().begin().await?;
         sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false where id = $1")
-            .bind(p.id)
-            .bind(who.groups)
+            .bind(person)
+            .bind(groups)
             .bind(refresh.map(Sensitive::expose))
             .execute(&mut *tx)
             .await?;
-        narrow(&mut tx, p.id, who.groups).await?;
+        narrow(&mut tx, person, groups).await?;
         tx.commit().await?;
-        Ok(self.person_by_id(p.id).await?.map(|p| (p, first)))
+        self.person_by_id(person).await
     }
 
     pub async fn bind_session(&self, session: &str, person: Uuid) -> sqlx::Result<()> {
