@@ -90,6 +90,17 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// The API server enforces new admission policies only after a moment.
+	for range 200 {
+		account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "probe"}}
+		if err = asOperator.Create(context.Background(), account, client.DryRunAll); err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err == nil {
+		panic("the admission policies of the chart do not work")
+	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
