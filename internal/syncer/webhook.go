@@ -253,6 +253,16 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 		case !w.Cluster.owns(current):
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "%s: the name is taken on the host", reasonConflict))
 		case owner != "" && (uid == "" || owner != uid):
+			if uid == "" {
+				// Another request may have stored the Service, and the reconciler confirmed it, since the caller looked.
+				exists, err := live(ctx, w.Virtual.Live, virtual.Namespace, virtual.Name, &corev1.Service{})
+				if err != nil {
+					return refuse(w.failed(ctx, err))
+				}
+				if exists {
+					return refuse(alreadyExists(virtual.Name))
+				}
+			}
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "the host keeps a Service of this name from an earlier state of the cluster; an administrator must release it"))
 		case !current.DeletionTimestamp.IsZero():
 			return refuse(deny(http.StatusConflict, metav1.StatusReasonConflict, "the previous Service of this name is still being removed; try again"))

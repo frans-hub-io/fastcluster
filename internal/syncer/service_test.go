@@ -25,10 +25,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
+	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/testenv"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
@@ -178,6 +182,46 @@ func TestParallelServices(t *testing.T) {
 	}
 }
 
+// lateReader answers the first read of a Service and only then lets another request finish.
+type lateReader struct {
+	client.Reader
+	once   sync.Once
+	finish func()
+}
+
+func (r *lateReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*corev1.Service); ok {
+		r.once.Do(r.finish)
+	}
+	return err
+}
+
+// TestServiceStoredDuringTheReview is the order in which the slower of two requests reads the virtual API before the
+// first Service is stored, and the host after that Service is confirmed.
+func TestServiceStoredDuringTheReview(t *testing.T) {
+	w := newWorld(t)
+	w.serve()
+	host := mustClient(testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer))
+	reader := &lateReader{Reader: mustClient(asSyncer(virtualConfig)), finish: func() {
+		w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
+		w.confirmed("web")
+	}}
+	guard := &Guard{Cluster: w.Cluster}
+	guard.checked.Store(true)
+	guard.healthy.Store(true)
+	hook := &ServiceWebhook{Cluster: w.Cluster, Host: Side{Client: host, Live: host}, Virtual: Side{Live: reader}, Guard: guard, Now: time.Now}
+	raw, err := json.Marshal(w.service("web", nil))
+	w.must(err)
+	response := hook.Handle(t.Context(), admission.Request{AdmissionRequest: reviewv1.AdmissionRequest{
+		Resource: metav1.GroupVersionResource{Version: "v1", Resource: "services"}, Operation: reviewv1.Create,
+		Namespace: w.namespace, Name: "web", Object: runtime.RawExtension{Raw: raw},
+	}})
+	if response.Allowed || response.Result.Reason != metav1.StatusReasonAlreadyExists {
+		t.Errorf("want AlreadyExists, got %+v", response.Result)
+	}
+}
+
 func TestAddressChangedByAnotherWebhookAndLostHostService(t *testing.T) {
 	w := newWorld(t)
 	w.serve()
@@ -236,7 +280,9 @@ func TestStaticPolicies(t *testing.T) {
 	}
 	w.must(redirect("metrics.example.com"))
 
-	cpu := func(value string) corev1.ResourceList { return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(value)} }
+	cpu := func(value string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(value)}
+	}
 	resized := w.pod("web", func(p *corev1.Pod) { p.Spec.Containers[0].Resources.Requests = cpu("1") })
 	resized.Spec.Containers[0].Resources.Requests = cpu("2")
 	if err := w.virtual.SubResource("resize").Update(t.Context(), resized); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "resources of a running Pod") {
