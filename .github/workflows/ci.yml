@@ -40,6 +40,7 @@ jobs:
       - run: test/e2e/stage2.sh
       - run: test/e2e/stage3.sh
       - run: test/e2e/stage4.sh
+      - run: test/e2e/credentials.sh
       - name: Diagnostics
         if: failure()
         run: |
