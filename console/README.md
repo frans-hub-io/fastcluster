@@ -59,7 +59,8 @@ uses the console; create a new token after gaining rights. A token of a robot ac
 | Cluster, unless `hostCapacity` is `false` | `nodes` | list |
 | Each `vc-<name>-system` | `secrets`, `resourceNames: [kubeconfig]` | get |
 
-The admission policy of the chart limits `patch` to the annotation `fastcluster.franshub.io/last-activity` and `spec.owner`.
+The admission policy of the chart limits `patch` to the annotation `fastcluster.franshub.io/last-activity`, `spec.owner`, and
+`spec.team` where it is missing.
 
 ## Test
 

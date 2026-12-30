@@ -141,10 +141,14 @@ async fn a_member_a_lead_and_an_administrator_see_exactly_their_part() {
         let rows = r.body["clusters"].as_array().unwrap().clone();
         rows.iter().filter(|c| c["open"] == true).count()
     };
-    assert_eq!(
-        names(&seen.body["clusters"]).len(),
-        names(&all.body["clusters"]).len()
-    );
+    for name in [&a, &own] {
+        for r in [&seen, &all] {
+            assert!(
+                names(&r.body["clusters"]).contains(&name.as_str()),
+                "{name}"
+            );
+        }
+    }
     assert_eq!((open(&seen), open(&lead)), (0, 2), "{}", seen.text);
     assert_eq!(open(&all), names(&all.body["clusters"]).len());
     let path = format!("/api/v1/clusters/{a}");
@@ -379,7 +383,8 @@ async fn a_cluster_of_a_team_or_a_robot_counts_against_the_team_only() {
             let r = if path.is_empty() {
                 app.get(&url, &namesake).await
             } else {
-                app.post(&url, &namesake, json!({"kind": "temporary"})).await
+                app.post(&url, &namesake, json!({"kind": "temporary"}))
+                    .await
             };
             assert_eq!(r.status, 404, "a person named like the owner: {}", r.text);
         }

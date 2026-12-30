@@ -72,15 +72,18 @@ func TestConsoleChangesOnlyTheActivityAndTheOwner(t *testing.T) {
 		`{"metadata":{"annotations":{"fastcluster.franshub.io/last-activity":"2026-01-02T03:04:05Z"}}}`,
 		`{"metadata":{"annotations":{"fastcluster.franshub.io/last-activity":"2026-01-03T03:04:05Z"}}}`,
 		`{"spec":{"owner":{"kind":"User","name":"next@example.com"}}}`,
+		`{"metadata":{"annotations":{"fastcluster.franshub.io/last-activity":"2026-01-04T03:04:05Z"}},"spec":{"owner":{"kind":"Team","name":"payments"},"team":"payments"}}`,
+		`{"spec":{"owner":{"kind":"Robot","name":"ci"}}}`,
 	} {
 		if err := patch(body); err != nil {
 			t.Errorf("%s: %v", body, err)
 		}
 	}
 	for body, reason := range map[string]string{
-		fewerPods:                          "only the owner",
-		`{"spec":{"team":"payments"}}`:     "only the owner",
-		`{"spec":{"budget":{"cpu":"64"}}}`: "only the owner",
+		fewerPods:                      "only the owner",
+		`{"spec":{"team":"shipping"}}`: "cannot change once it is set",
+		`{"spec":{"owner":{"kind":"User","name":"next@example.com"},"team":null}}`:                       "cannot change once it is set",
+		`{"spec":{"budget":{"cpu":"64"}}}`:                                                               "only the owner",
 		`{"metadata":{"annotations":{"example.com/note":"changed"}}}`:                                    "only the annotation",
 		`{"metadata":{"annotations":{"example.com/note":null}}}`:                                         "only the annotation",
 		`{"metadata":{"annotations":{"example.com/new":"x"}}}`:                                           "only the annotation",

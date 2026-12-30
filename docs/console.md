@@ -25,7 +25,8 @@ holds the CA as PEM.
 | `secrets`: get, only the name `kubeconfig`, by a RoleBinding that the operator creates in each `vc-<name>-system` | The temporary kubeconfig |
 
 Kubernetes cannot limit `patch` to some fields, so the chart brings the admission policy `<console>-scope`. At a change of a
-`VirtualCluster` by the console it allows only the annotation `fastcluster.franshub.io/last-activity` and `spec.owner`.
+`VirtualCluster` by the console it allows only the annotation `fastcluster.franshub.io/last-activity`, `spec.owner`, and
+`spec.team` on a cluster that has none.
 
 The console cannot read any other Secret, in particular no CA key, and has no rights in workload namespaces. It never
 connects to a virtual API server.
@@ -64,12 +65,13 @@ virtual cluster it gives no rights: the kubeconfig belongs to the group `fastclu
 
 | From | Who | To |
 |---|---|---|
-| A person | That person, with `clusters:create` in the team of the cluster | The team of the cluster |
+| A person | That person, with `clusters:create` in the team that receives it | The team of the cluster, or any such team when it has none |
 | Anybody | A lead of the team | The team, or a robot of the team |
 | Anybody | A signed-in administrator | The team, a robot of the team, or any person |
 
-The team of a cluster never changes, so a cluster without a team can go only to another person. A person who receives a
-cluster needs room in their own limit; the check runs under the lock of a creation. A kubeconfig that was downloaded before
+A cluster without a team stays in the first one that receives it; after that its team never changes. A person or a team
+that receives a cluster needs room in its limit; the check runs under the lock of a creation. A change of owner also
+records activity, in the same write. A kubeconfig that was downloaded before
 works until it expires. `actions.owner` of a cluster lists the kinds of owner that the caller may choose.
 
 ### Robots
@@ -152,7 +154,7 @@ valid credential from the same address keeps working.
 | `list_teams` | no | a sign-in or token; shows the teams of the caller |
 | `create_cluster` (name, profile, team) | yes | `clusters:create` |
 | `keep_cluster` (name) | yes | `clusters:update` |
-| `hand_over_cluster` (name, and the name again as confirmation), to the team of the cluster | yes | `clusters:update`, `clusters:create` in the team |
+| `hand_over_cluster` (name, team if it has none, and the name again as confirmation) | yes | `clusters:update`, `clusters:create` in the team |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (temporary kind) | no | `clusters:connect` |
 
@@ -184,7 +186,7 @@ Playwright and axe.
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
 | `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use |
-| `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
+| `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, with a name when the cluster has no team, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `POST /api/v1/clusters/{name}/kubeconfig` | `{"kind": "signin"}` or `{"kind": "temporary"}`. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |

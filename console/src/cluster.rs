@@ -17,7 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::dns_label;
 use crate::crd::{
-    ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, Owner, VirtualCluster, system_namespace,
+    ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, VirtualCluster, VirtualClusterSpec,
+    system_namespace,
 };
 use crate::error::{ErrorCode, error, unavailable};
 
@@ -329,12 +330,13 @@ impl Clusters {
         call(self.api().create(&PostParams::default(), vc)).await
     }
 
-    /// Records that the cluster is in use and, when given, its new owner. Only for the object that `vc` was read from.
+    /// Records that the cluster is in use and, when given, its new owner and team. That is one write: a new owner must not
+    /// get a cluster that is about to end for idleness. Only for the object that `vc` was read from.
     pub async fn update(
         &self,
         vc: &VirtualCluster,
         at: &str,
-        owner: Option<&Owner>,
+        new: Option<&VirtualClusterSpec>,
     ) -> Result<VirtualCluster, KubeError> {
         let name = vc.metadata.name.as_deref().unwrap_or_default();
         let mut patch = json!({
@@ -344,8 +346,11 @@ impl Clusters {
                 "annotations": {ANNOTATION_LAST_ACTIVITY: at},
             },
         });
-        if let Some(owner) = owner {
-            patch["spec"] = json!({"owner": owner});
+        if let Some(new) = new {
+            patch["spec"] = json!({"owner": new.owner});
+            if let Some(team) = &new.team {
+                patch["spec"]["team"] = json!(team);
+            }
         }
         call(
             self.api()

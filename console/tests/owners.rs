@@ -2,6 +2,9 @@ mod common;
 
 use axum::http::Method;
 use common::*;
+use fastcluster_console::crd::VirtualCluster;
+use futures::StreamExt;
+use kube::api::{Api, WatchEvent, WatchParams};
 use serde_json::{Value, json};
 
 const ALL: &[&str] = &[
@@ -257,12 +260,6 @@ async fn only_who_has_the_right_on_both_sides_changes_the_owner() {
         let r = app.give(admin, &name, body).await;
         assert_eq!((r.status, code(&r)), (status, reason), "{}", r.text);
     }
-    let own = unique("own");
-    assert_eq!(app.create(cast.token("ann"), &own).await.status, 201);
-    for token in [cast.token("ann"), admin] {
-        let r = app.give(token, &own, team()).await;
-        assert_eq!((r.status, code(&r)), (400, "team_required"), "{}", r.text);
-    }
     let left = app.idp.jwt(&cast.ann, &["dev"]);
     let r = app.give(&left, &name, team()).await;
     assert_eq!(
@@ -271,6 +268,73 @@ async fn only_who_has_the_right_on_both_sides_changes_the_owner() {
         "{}",
         r.text
     );
+}
+
+#[tokio::test]
+async fn a_cluster_without_a_team_goes_to_a_team_once_and_in_one_write() {
+    let env = env_or_skip!();
+    let cast = Cast::new(&env).await;
+    let app = &cast.app;
+    let (ann, admin) = (cast.token("ann"), cast.token("admin"));
+    let name = unique("loose");
+    let created = app.create(ann, &name).await;
+    assert_eq!(
+        created.body["actions"]["owner"],
+        json!(["Team"]),
+        "{}",
+        created.text
+    );
+    let team = |t: &str| json!({"kind": "Team", "name": t});
+    for (who, owner, status, reason) in [
+        ("ann", json!({"kind": "Team"}), 400, "team_required"),
+        ("ann", team(&app.ship), 403, "owner_not_allowed"),
+        ("ann", team("no-such-team"), 403, "owner_not_allowed"),
+        ("admin", team("no-such-team"), 404, "not_found"),
+        ("admin", robot("ci"), 400, "team_required"),
+        ("lead", team(&app.pay), 404, "not_found"),
+        ("member", team(&app.pay), 404, "not_found"),
+    ] {
+        let r = app.give(cast.token(who), &name, owner).await;
+        assert_eq!((r.status, code(&r)), (status, reason), "{who}: {}", r.text);
+    }
+
+    let api: Api<VirtualCluster> = Api::all(app.admin.clone());
+    let version = api.get(&name).await.unwrap().metadata.resource_version;
+    let only = WatchParams::default().fields(&format!("metadata.name={name}"));
+    let mut writes = api.watch(&only, &version.unwrap()).await.unwrap().boxed();
+    let r = app.give(ann, &name, team(&app.pay)).await;
+    assert_eq!(
+        (r.status, &r.body["team"]),
+        (200, &json!(app.pay)),
+        "{}",
+        r.text
+    );
+    let Some(Ok(WatchEvent::Modified(first))) = writes.next().await else {
+        panic!("no write");
+    };
+    assert_eq!(first.spec.owner.name, app.pay);
+    assert_eq!(first.spec.team.as_ref(), Some(&app.pay));
+    let annotations = first.metadata.annotations.unwrap();
+    assert!(annotations.contains_key("fastcluster.franshub.io/last-activity"));
+    let changes = app.audit_events("cluster.owner").await;
+    assert_eq!(changes[0]["detail"]["newTeam"], app.pay);
+    let r = app.give(admin, &name, team(&app.ship)).await;
+    assert_eq!((r.status, code(&r)), (400, "bad_request"), "{}", r.text);
+
+    // The team that receives it needs room, although the person had it.
+    let ship = cast.token("other lead");
+    for _ in 0..2 {
+        assert_eq!(
+            app.create_in(ship, &unique("s"), &app.ship).await.status,
+            201
+        );
+    }
+    let over = unique("over");
+    assert_eq!(app.create(ship, &over).await.status, 201);
+    let r = app.give(ship, &over, team(&app.ship)).await;
+    assert_eq!((r.status, code(&r)), (409, "limit_exceeded"), "{}", r.text);
+    assert_eq!(r.body["details"]["of"], format!("team:{}", app.ship));
+    assert_eq!(app.owner(&over).await.0, "User");
 }
 
 #[tokio::test]

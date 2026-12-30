@@ -197,15 +197,15 @@ pub async fn delete_cluster(
 }
 
 #[utoipa::path(put, path = "/api/v1/clusters/{name}/owner", tag = "clusters",
-    description = "Gives the cluster to another owner. Its team never changes. The owner can hand it over to its team, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person, whose limits it must fit. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update.",
+    description = "Gives the cluster to another owner. A cluster without a team can be given to one by name and then stays in it for good; otherwise the team never changes. The owner can hand it over to its team, or to one of theirs when it has none, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person. It must fit the limits of a person or team that it did not count against before. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update.",
     params(("name" = String, Path)),
     request_body = OwnerRef,
     responses(
         (status = 200, body = Cluster),
-        (status = 400, description = "bad_request, team_required (the cluster has no team), owner_name_not_supported", body = ErrorBody),
+        (status = 400, description = "bad_request, team_required (the cluster has no team and none is named), owner_name_not_supported", body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, description = "forbidden, owner_not_allowed", body = ErrorBody),
-        (status = 404, description = "not_found: the cluster or the robot", body = ErrorBody),
+        (status = 404, description = "not_found: the cluster, the team or the robot", body = ErrorBody),
         (status = 409, description = "limit_exceeded, conflict", body = ErrorBody),
         (status = 503, body = ErrorBody),
     ))]

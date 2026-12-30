@@ -181,13 +181,11 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
             keep: !deleting && allowed(Action::Keep),
             delete: !deleting && allowed(Action::Delete),
             kubeconfig: !deleting && allowed(Action::Connect),
-            owner: [OwnerKind::Team, OwnerKind::Robot, OwnerKind::User]
-                .into_iter()
-                .filter(|_| !deleting)
-                .filter(|to| *to == OwnerKind::User || vc.spec.team.is_some())
-                .filter(|to| *to != OwnerKind::Team || vc.spec.owner.kind != OwnerKind::Team)
-                .filter(|to| caller.decide_owner(Some(&vc.spec), *to).is_ok())
-                .collect(),
+            owner: if deleting {
+                Vec::new()
+            } else {
+                new_owners(s, caller, vc)
+            },
         },
     }
 }
@@ -691,7 +689,7 @@ async fn keep_inner(s: &AppState, caller: &Caller, name: &str) -> Result<model::
     Err(ApiError::internal())
 }
 
-/// Gives a cluster to another owner. Its team stays, so only a person who receives it has a new limit to respect.
+/// Gives a cluster to another owner. Its team stays, or is set for good when it has none.
 pub async fn change_owner(
     s: AppState,
     caller: Caller,
@@ -705,6 +703,26 @@ pub async fn change_owner(
     .await
 }
 
+/// The kinds of owner that the caller may give the cluster to.
+fn new_owners(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> Vec<OwnerKind> {
+    let may = |to: Owner| caller.decide_owner(Some(&vc.spec), &to).is_ok();
+    let mut kinds = Vec::new();
+    let to_team = match vc.spec.team.as_deref() {
+        Some(team) => vc.spec.owner.kind != OwnerKind::Team && may(Owner::team(team)),
+        None => s.teams.iter().any(|t| may(Owner::team(t))),
+    };
+    if to_team {
+        kinds.push(OwnerKind::Team);
+    }
+    if vc.spec.team.is_some() && may(Owner::robot("")) {
+        kinds.push(OwnerKind::Robot);
+    }
+    if may(Owner::user("")) {
+        kinds.push(OwnerKind::User);
+    }
+    kinds
+}
+
 /// The new owner, after every check that needs no lock.
 async fn new_owner(
     s: &AppState,
@@ -713,10 +731,17 @@ async fn new_owner(
     request: &model::OwnerRef,
 ) -> Result<Owner, ApiError> {
     caller.decide(Action::ChangeOwner, Some(&vc.spec))?;
-    let team = vc.spec.team.as_deref();
+    let chosen = request
+        .name
+        .as_deref()
+        .filter(|_| request.kind == OwnerKind::Team);
+    let team = vc.spec.team.as_deref().or(chosen);
     let owner = request.clone().resolve(team)?;
     if owner != vc.spec.owner {
-        caller.decide_owner(Some(&vc.spec), owner.kind)?;
+        caller.decide_owner(Some(&vc.spec), &owner)?;
+        if vc.spec.team.is_none() && team.is_some_and(|t| !s.teams.contains(t)) {
+            return Err(not_found("team"));
+        }
         receiver(s, &owner, team).await?;
         if vc.metadata.deletion_timestamp.is_some() {
             return Err(error(ErrorCode::Conflict, "the cluster is being deleted"));
@@ -763,14 +788,18 @@ async fn give(
             return Ok(view(s, caller, vc));
         }
         let mut after = vc.clone();
+        if owner.kind == OwnerKind::Team {
+            after.spec.team = Some(owner.name.clone());
+        }
         after.spec.owner = owner.clone();
         within_limits(s, &all, Some(vc), &after)?;
         let mut detail = change_detail(vc);
         detail["newOwner"] = json!(owner.name);
         detail["newOwnerKind"] = json!(owner.kind);
+        detail["newTeam"] = json!(after.spec.team);
         trail.first(s, caller, vc, detail).await?;
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        match s.clusters.update(vc, &at, Some(&owner)).await {
+        match s.clusters.update(vc, &at, Some(&after.spec)).await {
             Ok(updated) => return Ok(view(s, caller, &updated)),
             Err(KubeError::Conflict) if attempt < ATTEMPTS => {}
             Err(e) => return Err(e.into()),

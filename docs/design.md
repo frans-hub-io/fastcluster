@@ -646,7 +646,7 @@ display and for the annotation on a retained namespace.
 |---|---|---|---|
 | Read, keep, delete | The owner; a lead of the team; an administrator | Members; an administrator | The robot; members; an administrator |
 | Connect (`clusters:connect`) | The owner only | Members | The robot; members |
-| Change the owner | The owner, to the team of the cluster when they may create clusters there; a lead, to the team or one of its robots; an administrator | A lead, to a robot of the team; an administrator | A lead, to the team or another of its robots; an administrator |
+| Change the owner | The owner, to the team of the cluster, or to one of theirs when it has none, when they may create clusters there; a lead, to the team or one of its robots; an administrator | A lead, to a robot of the team; an administrator | A lead, to the team or another of its robots; an administrator |
 
 - A token of a robot acts only on clusters that the robot owns, whatever permissions the token has in the team. A
   pipeline or an agent with such a token cannot delete the shared cluster of its team.
@@ -655,8 +655,9 @@ display and for the annotation on a retained namespace.
 - Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while
   they use it, so it cannot tell a lead who belongs to the team; and a lead who could choose a person could choose
   themselves and connect. A lead who needs access to a personal cluster hands it over to the team, where everybody sees it.
-- `team` does not change with the owner, and the console may not set it later. A cluster without a team can therefore
-  go only to another person.
+- A cluster without a team can be handed to one, and `team` is then set with the owner, for good. That needs the right
+  to create clusters in that team. The owner, the team and the activity (section 22) are one write, so the new owner does
+  not get a cluster that is about to end for idleness.
 - A change of owner is checked against the limits that the receiver did not have before, under the lock of a creation.
   It is recorded with both owners before it happens, whoever asks for it, and fails when that is not possible. So is every
   change to a cluster of somebody else, which for a person includes the clusters of teams and robots.

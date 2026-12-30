@@ -70,6 +70,15 @@ struct ConfirmArgs {
     confirm: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandOverArgs {
+    name: String,
+    /// Only for a cluster without a team.
+    team: Option<String>,
+    confirm: String,
+}
+
 struct ToolSpec {
     name: &'static str,
     description: &'static str,
@@ -134,8 +143,8 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "hand_over_cluster",
-        description: "Hands your own cluster over to its team. Everybody who may connect in the team can then use and delete it, and it counts against the team only. You cannot take it back: only a lead or an administrator changes the owner again, and the cluster never leaves the team. confirm must repeat the name. A cluster without a team cannot be handed over.",
-        schema: schema::<ConfirmArgs>,
+        description: "Hands your own cluster over to its team, or to the given one of list_teams when it has none. Everybody who may connect in the team can then use and delete it, and it counts against the team only. You cannot take it back: only a lead or an administrator changes the owner again, and the cluster never leaves the team. confirm must repeat the name.",
+        schema: schema::<HandOverArgs>,
         read_only: false,
         destructive: true,
     },
@@ -285,11 +294,11 @@ impl McpServer {
                 value(without_messages(service::keep(s, caller, x.name).await?).0)
             }
             "hand_over_cluster" => {
-                let x: ConfirmArgs = self.mutation_args(&caller, "cluster.owner", a).await?;
+                let x: HandOverArgs = self.mutation_args(&caller, "cluster.owner", a).await?;
                 let request = match x.confirm == x.name {
                     true => Ok(model::OwnerRef {
                         kind: OwnerKind::Team,
-                        name: None,
+                        name: x.team,
                     }),
                     false => Err(service::not_confirmed()),
                 };

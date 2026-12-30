@@ -86,8 +86,8 @@ pub struct Actions {
     pub owner: Vec<OwnerKind>,
 }
 
-/// The owner of a cluster. A team is always the team of the cluster, so its name can be left out; a robot is one of the
-/// robots of that team.
+/// The owner of a cluster. A team is always the team of the cluster, so its name is needed only for a cluster that has no
+/// team yet; a robot is one of the robots of that team.
 #[derive(Clone, Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerRef {
@@ -100,7 +100,7 @@ impl OwnerRef {
         if self.kind != OwnerKind::User && team.is_none() {
             return Err(error(
                 ErrorCode::TeamRequired,
-                "a cluster without a team cannot belong to a team or a robot",
+                "the cluster has no team: name one, and give it to a robot only after that",
             ));
         }
         match (self.kind, self.name) {

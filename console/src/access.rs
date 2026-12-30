@@ -338,29 +338,32 @@ impl Caller {
         }
     }
 
-    /// Whether the caller may give the cluster to an owner of this kind. A team is always the team of the cluster, and a
-    /// robot one of its robots. Only an administrator chooses another person, because the console cannot tell who else
-    /// belongs to a team.
+    /// Whether the caller may give the cluster to this owner. A cluster without a team gets the one it is given to, for
+    /// good, so that needs the right to create clusters there. Only an administrator chooses another person, because the
+    /// console cannot tell who else belongs to a team.
     pub fn decide_owner(
         &self,
         cluster: Option<&VirtualClusterSpec>,
-        to: OwnerKind,
+        to: &Owner,
     ) -> Result<(), ApiError> {
         self.decide(Action::ChangeOwner, cluster)?;
         let spec = cluster.ok_or_else(|| not_found("cluster"))?;
-        let in_team = |p: &str| spec.team.as_deref().is_some_and(|t| self.in_team(p, t));
         let admin = self.signed_in() && self.has(CLUSTERS_ADMIN);
-        let lead = in_team(TEAMS_LEAD) && to != OwnerKind::User;
+        let lead = to.kind != OwnerKind::User
+            && spec
+                .team
+                .as_deref()
+                .is_some_and(|t| self.in_team(TEAMS_LEAD, t));
         let owner = self.robot.is_none()
             && self.is_owner(spec)
-            && to == OwnerKind::Team
-            && in_team(CLUSTERS_CREATE);
+            && to.kind == OwnerKind::Team
+            && self.in_team(CLUSTERS_CREATE, &to.name);
         if admin || lead || owner {
             return Ok(());
         }
         Err(error(
             ErrorCode::OwnerNotAllowed,
-            "you may not give the cluster to this owner: its owner can hand it over to their team, a lead to the team or one of its robots, and a signed-in administrator to anybody",
+            "you may not give the cluster to this owner: its owner can hand it over to a team of theirs, a lead to the team or one of its robots, and a signed-in administrator to anybody",
         ))
     }
 }
