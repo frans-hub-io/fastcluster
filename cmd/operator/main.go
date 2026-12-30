@@ -100,6 +100,9 @@ func run() error {
 	if settings.AppGateway, err = controlplane.ParseGateway(appGateway.listener, appGateway.domain, appGateway.pods); err != nil {
 		return fmt.Errorf("--app-gateway: %w", err)
 	}
+	if err := controlplane.SeparateDomains(settings.APIGateway, settings.AppGateway); err != nil {
+		return fmt.Errorf("--api-domain and --app-domain: %w", err)
+	}
 	namespace, serviceAccount := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_SERVICE_ACCOUNT")
 	if namespace == "" || serviceAccount == "" {
 		return errors.New("POD_NAMESPACE and POD_SERVICE_ACCOUNT are required")
