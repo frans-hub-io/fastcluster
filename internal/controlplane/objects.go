@@ -186,6 +186,8 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 			"--proxy-client-cert-file=" + pkiDir + "/front-proxy-client.crt",
 			"--proxy-client-key-file=" + pkiDir + "/front-proxy-client.key",
 			"--service-account-issuer=https://kubernetes.default.svc." + ClusterDomain,
+			// The default is the address of the Pod, which is not in the certificate.
+			"--service-account-jwks-uri=https://kubernetes.default.svc." + ClusterDomain + "/openid/v1/jwks",
 			"--service-account-key-file=" + pkiDir + "/sa.pub",
 			"--service-account-signing-key-file=" + pkiDir + "/sa.key",
 			"--service-cluster-ip-range=" + strings.Join(serviceCIDRs, ","),

@@ -69,12 +69,12 @@ identities than the same workload in a namespace of the host. Measured with Cili
 | A Deployment of 3 with 5 revisions | 5 | 1 |
 | A StatefulSet of 5 | 5 | 1 |
 | 3 Jobs | 3 | 3 |
-| 10 changes of a label of one Pod, 12 seconds apart | 10 | 10 |
+| 10 changes of a label of one Pod, 12 seconds apart | 3 to 4 | 3 to 5 |
 
-Cilium waits five seconds before it takes a changed set of labels, so quicker changes of the same Pod share one identity.
+Cilium takes several changes of one Pod together, so the last row varies from run to run and is below the number of changes.
 
-Plan with one identity for each Pod, and add those of the last 45 minutes: one for each revision of a workload, each Job and each change of a
-label. Set an alert at half of the limit, for example on `cilium_identity`. `test/e2e/identities.sh` repeats the measurement.
+Plan with one identity for each Pod, and add those of the last 45 minutes: one for each revision of a workload, each Job, and at most one for each
+change of a label. Set an alert at half of the limit, for example on `cilium_identity`. `test/e2e/identities.sh` repeats the measurement.
 
 **Address blocks.** The value `hostCIDRs` of the chart has the Pod range and the node range of the host, further
 `ServiceCIDR` objects, and every other address that belongs to the platform and not to the internet:

@@ -73,6 +73,7 @@ until ended; do
   kubectl -n fastcluster logs conformance -c tests --tail=400 2> /dev/null | grep -aoE '^(ok|\[FAILED\]|•).*|Ran [0-9]+ of.*' | tail -1 || true
 done
 kubectl -n fastcluster exec conformance -c results -- sh -c 'cd /tmp/results && tar cf - *.xml e2e.log' | tar xf - -C "$OUT"
+grep -a -A 4 "waiting for the following pods" "$OUT/e2e.log" || true
 kubectl -n fastcluster delete pod conformance --now > /dev/null
 kubectl -n fastcluster delete secret conformance > /dev/null
 kubectl delete vc "$A" --wait=false > /dev/null
