@@ -2,7 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { calls, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
-import { SCOPES } from '../mocks/fixtures';
+import { NAMES, SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
 
@@ -370,6 +370,7 @@ describe('robots', () => {
     const { user } = renderApp('/robots');
     expect(await screen.findByRole('link', { name: 'checkout-tests' })).toBeInTheDocument();
     expect(rows('robot')).toHaveLength(1);
+    expect(screen.getByTestId('robot-token')).toHaveTextContent(`created by ${NAMES.lead}`);
     await user.click(screen.getByRole('button', { name: 'Create robot' }));
     await user.type(screen.getByRole('textbox', { name: /^Name/ }), 'nightly');
     await user.click(screen.getByRole('button', { name: 'Create' }));
@@ -418,6 +419,18 @@ describe('robots', () => {
 });
 
 describe('a person who leaves', () => {
+  it('loses the tokens that they created for robots', async () => {
+    const { user } = renderApp(`/people/${encodeURIComponent(NAMES.lead)}`);
+    expect(await screen.findByTestId('access-left')).toHaveTextContent('Also 1 active token of robots that this person created.');
+    await user.click(screen.getByRole('button', { name: 'End access' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('1 token of robots ends too');
+    await user.click(within(dialog).getByRole('button', { name: 'End access' }));
+    await waitFor(() => expect(screen.getByTestId('access-left')).toHaveTextContent('No browser session and no active token.'));
+    expect(await screen.findByText('These robots lost a token: payments/ci')).toBeInTheDocument();
+    expect(state.robots.find((r) => r.name === 'ci')?.tokens.map((t) => t.status)).toEqual(['revoked']);
+  });
+
   it('loses access and hands over every cluster from one page', async () => {
     const [demo] = state.clusters;
     if (demo) state.clusters.push({ ...demo, name: 'notes', owner: 'sam@example.com' });

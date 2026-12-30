@@ -33,7 +33,7 @@ function CreateRobotDialog({ teams, onClose }: { teams: string[]; onClose: () =>
     <Dialog title="Create a robot" onClose={onClose}>
       <form onSubmit={submit} noValidate>
         <Stack gap="sm">
-          <Text size="sm">For a pipeline or an agent of a team. A robot does not sign in: it works with tokens that you create for it, and it does not stop when a person leaves.</Text>
+          <Text size="sm">For a pipeline or an agent of a team. A robot does not sign in: it works with tokens that people create for it. It stays when a person leaves, but a token ends when the access of the person who created it is ended.</Text>
           <Select label="Team" placeholder="Choose" data={teams} value={team} onChange={setTeam} allowDeselect={false} searchable required />
           <TextInput label="Name" description="Unique in the team." placeholder="ci" value={name} onChange={(e) => (setName(e.currentTarget.value), create.reset())} error={name && nameProblem} autoComplete="off" autoCapitalize="none" spellCheck={false} required />
           <TextInput label="Description" description="Optional" value={description} onChange={(e) => setDescription(e.currentTarget.value)} error={descriptionProblem} autoComplete="off" />
@@ -163,7 +163,7 @@ function RobotCard({ robot, onToken, onRevoke, onDelete }: { robot: Robot; onTok
                   </Badge>
                 )}
                 <Text size="xs" c="dimmed">
-                  {t.permissions.join(', ')} · expires {formatDateTime(t.expiresAt)} · {t.lastUsedAt ? `used ${formatRelative(t.lastUsedAt)}` : 'never used'}
+                  {t.permissions.join(', ')} · expires {formatDateTime(t.expiresAt)} · {t.lastUsedAt ? `used ${formatRelative(t.lastUsedAt)}` : 'never used'} · created by {t.createdBy}
                 </Text>
               </div>
               {t.status === 'active' && (
@@ -206,7 +206,7 @@ export default function RobotsPage() {
         <QueryState query={robots}>
           {() =>
             items.length === 0 ? (
-              <EmptyState icon={<IconRobot size={26} />} title="No robots" description="Create one for a pipeline, so that it does not depend on the account of a person." />
+              <EmptyState icon={<IconRobot size={26} />} title="No robots" description="Create one for a pipeline, so that its clusters do not depend on the account of a person." />
             ) : (
               <Stack gap="sm" component="ul" className="fc-cards" aria-label="Robots">
                 {items.map((r) => (

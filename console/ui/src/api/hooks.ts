@@ -177,7 +177,7 @@ export function useEndAccess() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (name: string) => request<EndedAccess>(`${API}/people/${encodeURIComponent(name)}/access`, { method: 'DELETE' }),
-    onSettled: () => Promise.all([qk.people, qk.tokens].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+    onSettled: () => Promise.all([qk.people, qk.tokens, qk.robots].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
 }
 

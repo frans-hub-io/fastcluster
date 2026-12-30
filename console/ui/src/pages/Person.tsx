@@ -1,10 +1,11 @@
 import { EmptyState, useMe } from '@franshub/ui-shell';
 import { Alert, Anchor, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { errorMessage } from '../api/client';
 import { useClusters, useEndAccess, usePeople, useReleaseName } from '../api/hooks';
-import type { Cluster } from '../api/types';
+import type { Cluster, EndedAccess } from '../api/types';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
@@ -13,14 +14,24 @@ import { managesPeople } from '../lib/access';
 
 const count = (n: number, one: string) => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
-function EndAccessDialog({ name, onClose }: { name: string; onClose: () => void }) {
+function EndAccessDialog({ name, robotTokens, onClose }: { name: string; robotTokens: number; onClose: () => void }) {
   const end = useEndAccess();
+  const ended = ({ robotTokens: revoked }: EndedAccess) => {
+    const robots = [...new Set(revoked.map((t) => `${t.robot.team}/${t.robot.name}`))];
+    if (robots.length) notifications.show({ color: 'yellow', autoClose: false, message: `These robots lost a token: ${robots.join(', ')}` });
+    onClose();
+  };
   return (
     <Dialog title="End the access" onClose={onClose}>
       <Stack gap="sm">
         <Text size="sm" className="fc-break">
-          <b>{name}</b> is signed out of every browser, and all their tokens are revoked. A connection to a cluster that is in use now ends within ten minutes. Their clusters and the tokens of robots stay.
+          <b>{name}</b> is signed out of every browser, and all their tokens are revoked. A connection to a cluster that is in use now ends within ten minutes. Their clusters and the robots stay.
         </Text>
+        {robotTokens > 0 && (
+          <Alert color="yellow" title={`${count(robotTokens, 'token')} of robots ${robotTokens === 1 ? 'ends' : 'end'} too`}>
+            This person created {robotTokens === 1 ? 'it' : 'them'} and can know the value. A pipeline that uses one stops until somebody creates a new token on the page Robots.
+          </Alert>
+        )}
         <Alert color="yellow">A person who is not disabled at the identity provider can sign in again at once.</Alert>
         {end.isError && (
           <Alert color="red" title="The access has not ended completely" role="alert">
@@ -31,7 +42,7 @@ function EndAccessDialog({ name, onClose }: { name: string; onClose: () => void 
           <Button variant="default" onClick={onClose}>
             Cancel
           </Button>
-          <Button color="red" loading={end.isPending} onClick={() => end.mutate(name, { onSuccess: onClose })}>
+          <Button color="red" loading={end.isPending} onClick={() => end.mutate(name, { onSuccess: ended })}>
             End access
           </Button>
         </Group>
@@ -91,6 +102,8 @@ function Steps({ name }: { name: string }) {
   const person = people.data?.items.find((p) => p.name === name);
   const sessions = person?.sessions ?? 0;
   const tokens = person?.tokens ?? 0;
+  const robotTokens = person?.robotTokens ?? 0;
+  const access = sessions + tokens + robotTokens > 0;
   const owned = clusters.data?.items.filter((c) => c.ownerKind === 'User' && c.owner === name && !c.deleting) ?? [];
   return (
     <Stack gap="md">
@@ -103,7 +116,7 @@ function Steps({ name }: { name: string }) {
           <Step
             title="2. Sessions and tokens"
             action={
-              sessions + tokens > 0 && (
+              access && (
                 <Button color="red" variant="light" onClick={() => setEnding(true)}>
                   End access
                 </Button>
@@ -111,7 +124,8 @@ function Steps({ name }: { name: string }) {
             }
           >
             <Text size="sm" data-testid="access-left">
-              {sessions + tokens > 0 ? `${count(sessions, 'browser session')} and ${count(tokens, 'active token')}.` : 'No browser session and no active token.'}
+              {access ? `${count(sessions, 'browser session')} and ${count(tokens, 'active token')}.` : 'No browser session and no active token.'}
+              {robotTokens > 0 && ` Also ${count(robotTokens, 'active token')} of robots that this person created.`}
             </Text>
           </Step>
         )}
@@ -170,7 +184,7 @@ function Steps({ name }: { name: string }) {
         )}
       </QueryState>
       {releasing && <ReleaseDialog name={name} onClose={() => setReleasing(false)} />}
-      {ending && <EndAccessDialog name={name} onClose={() => setEnding(false)} />}
+      {ending && <EndAccessDialog name={name} robotTokens={robotTokens} onClose={() => setEnding(false)} />}
       {giving && <OwnerDialog clusters={giving} onClose={() => setGiving(null)} />}
     </Stack>
   );

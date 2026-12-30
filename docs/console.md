@@ -89,6 +89,10 @@ in, and creates its tokens. A robot never signs in. Its name is a DNS label, uni
 - Whoever creates the token gives only permissions that they have in the team themselves, or everything as an
   administrator. The role `team-lead` has no `create` and no `connect`, so a lead who gives them is a `developer` of the team
   too. The interface offers only what the caller can give and names the rest. A token cannot be changed or renewed later.
+- A token of a robot is not compared with the rights of its creator when it is used. It keeps its permissions when the
+  creator leaves the team or loses a right, until it expires or somebody revokes it. It ends when an administrator ends the
+  access of its creator. The page **Robots** and `createdBy` in the API say who created each token; `tokens.maxDays`
+  limits how long one lasts.
 - What it creates belongs to it, is in its team and counts against the team. The members of the team can use it as well.
 - Deleting the robot ends its tokens at the next request on every replica. Its clusters stay. A new robot of the same name
   owns them; the old tokens stay dead.
@@ -97,13 +101,15 @@ in, and creates its tokens. A robot never signs in. Its name is a DNS label, uni
 ### When a person leaves
 
 A person who is disabled at the identity provider, or taken out of a group there, loses the rights in the console within an
-hour, without an administrator. The page **People** of an administrator shows who has an account, an active token or a
-cluster. The page of a person
+hour, without an administrator. The page **People** of an administrator shows who has an account, an active token, a
+cluster, or created an active token of a robot. The page of a person
 
 - ends their access at once: sessions, tokens, and bearer tokens that the identity provider issued before. A credential for a
-  cluster ends within ten minutes. The tokens of robots stay, because a robot belongs to its team. After a new sign-in in the
-  browser the person is back at once; a bearer token of the identity provider counts again when it was issued more than a
-  minute after the end;
+  cluster ends within ten minutes. The active tokens that the person created for robots are revoked too, because whoever
+  creates a token knows its value; the page says so before, and the answer and the audit log name each token and its robot.
+  The robots stay with their teams, and so do their tokens from other people. A pipeline that used a revoked one needs a new
+  token. After a new sign-in in the browser the person is back at once; a bearer token of the identity provider counts again
+  when it was issued more than a minute after the end;
 - hands their clusters to the teams or to another person;
 - releases the user name when they own no cluster any more. Until then another account with the same name cannot sign in.
   Sessions and tokens of the person end with it, and so do bearer tokens that the identity provider issued before. The next
@@ -224,7 +230,7 @@ Playwright and axe.
 | `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>`. `kind=User` or `kind=Robot` says which one when a person has such a name |
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
-| `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens |
+| `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens, with those that the person created for robots |
 | `DELETE /api/v1/people/{name}/account` | Release a user name |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |

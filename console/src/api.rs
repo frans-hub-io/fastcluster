@@ -80,10 +80,7 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
         owner_supported: caller.robot.is_some()
             || caller.person.as_deref().is_some_and(owner_name_supported),
         owner: caller.person.clone(),
-        robot: caller.robot.clone().map(|r| RobotRef {
-            team: r.team,
-            name: r.name,
-        }),
+        robot: caller.robot.clone().map(RobotRef::from),
         roles: caller.principal.roles.clone(),
         permissions: MePermissions {
             global: access::global_permissions(s.platform.policy(), &caller.principal)
@@ -399,7 +396,7 @@ pub async fn list_people(
 }
 
 #[utoipa::path(delete, path = "/api/v1/people/{name}/access", tag = "people",
-    description = "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Their clusters and the tokens of robots stay. Needs tokens:admin.",
+    description = "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
     params(("name" = String, Path)),
     responses((status = 200, body = EndedAccess), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn end_access(

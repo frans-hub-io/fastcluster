@@ -1,5 +1,5 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, OwnerKind, OwnerRef, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
 import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
@@ -137,6 +137,7 @@ function quota(list: StoredCluster[], limit: Totals, configured = false): Quota 
 }
 
 const ownedBy = (name: string) => state.clusters.filter((c) => c.ownerKind === 'User' && c.owner === name);
+const robotTokensOf = (name: string) => state.robots.flatMap((robot) => robot.tokens.filter((t) => t.createdBy === name && t.status === 'active').map((token) => ({ token, robot })));
 const inTeam = (name: string) => state.clusters.filter((c) => c.team === name);
 const teamQuota = (name: string) => quota(inTeam(name), TEAMS[name]?.limit ?? LIMITS, TEAMS[name]?.configured);
 const holds = (perm: string, team: string) => me().permissions.global.includes('clusters:admin') || (me().permissions.scopes[team]?.includes(perm) ?? false);
@@ -186,6 +187,7 @@ function newToken(body: CreateToken, owner: string, n: number): Token {
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     name: body.name,
     owner,
+    createdBy: me().name,
     permissions: body.permissions,
     description: body.description ?? null,
     createdAt: new Date().toISOString(),
@@ -357,8 +359,8 @@ export const handlers = [
   http.get(`${API}/people`, () => {
     if (!admin()) return fail(403, 'forbidden', 'requires permission tokens:admin');
     const active = state.tokens.filter((t) => t.status === 'active');
-    const names = [...new Set([...state.accounts, ...active.map((t) => t.owner), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
-    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) }));
+    const names = [...new Set([...state.accounts, ...active.map((t) => t.owner), ...state.robots.flatMap((r) => r.tokens.filter((t) => t.status === 'active').map((t) => t.createdBy)), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
+    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, robotTokens: robotTokensOf(name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) }));
     return HttpResponse.json({ items });
   }),
   http.delete(`${API}/people/:name/access`, ({ params }) => {
@@ -367,8 +369,11 @@ export const handlers = [
     const active = state.tokens.filter((t) => t.owner === name && t.status === 'active');
     for (const t of active) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
     state.sessions = Object.fromEntries(Object.entries(state.sessions).filter(([k]) => k !== name));
+    const ofRobots = robotTokensOf(name);
+    for (const { token } of ofRobots) Object.assign(token, { status: 'revoked', revokedAt: new Date().toISOString() });
     record('access.end', null);
-    return HttpResponse.json({ sessions, tokens: active.length });
+    const robotTokens = ofRobots.map(({ token, robot }) => ({ id: token.id, name: token.name, robot: { team: robot.team, name: robot.name } }));
+    return HttpResponse.json({ sessions, tokens: active.length, robotTokens } satisfies EndedAccess);
   }),
   http.delete(`${API}/people/:name/account`, ({ params }) => {
     const name = String(params.name);

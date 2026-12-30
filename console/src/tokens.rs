@@ -78,6 +78,7 @@ pub fn info(grant: &Grant, t: &ApiToken) -> model::Token {
         id: t.id,
         name: grant.name.clone(),
         owner: grant.owner.clone(),
+        created_by: t.created_by.clone(),
         permissions: grant
             .permissions
             .iter()
@@ -98,7 +99,7 @@ pub fn info(grant: &Grant, t: &ApiToken) -> model::Token {
 }
 
 /// Every active token of a person, without those of robots.
-pub async fn active_of(s: &AppState, person: &str) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
+async fn active_of(s: &AppState, person: &str) -> Result<Vec<(Grant, ApiToken)>, ApiError> {
     let mut held =
         s.db.active_tokens(Some(person))
             .await

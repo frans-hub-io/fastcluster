@@ -126,15 +126,15 @@ export function initialClusters(): StoredCluster[] {
 
 export function initialTokens(): Token[] {
   return [
-    { id: '00000000-0000-4000-8000-000000000001', name: 'ci pipeline', owner: NAMES.admin, permissions: ['clusters:create', 'clusters:read'], description: 'Preview environments', createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-2 * HOUR), revokedAt: null, status: 'active' },
-    { id: '00000000-0000-4000-8000-000000000002', name: 'old laptop', owner: 'sam@example.com', permissions: ['clusters:read'], description: null, createdAt: iso(-900 * HOUR), expiresAt: iso(-100 * HOUR), lastUsedAt: null, revokedAt: null, status: 'expired' },
+    { id: '00000000-0000-4000-8000-000000000001', name: 'ci pipeline', owner: NAMES.admin, createdBy: NAMES.admin, permissions: ['clusters:create', 'clusters:read'], description: 'Preview environments', createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-2 * HOUR), revokedAt: null, status: 'active' },
+    { id: '00000000-0000-4000-8000-000000000002', name: 'old laptop', owner: 'sam@example.com', createdBy: 'sam@example.com', permissions: ['clusters:read'], description: null, createdAt: iso(-900 * HOUR), expiresAt: iso(-100 * HOUR), lastUsedAt: null, revokedAt: null, status: 'expired' },
   ];
 }
 
 export type StoredRobot = Omit<Robot, 'clusters' | 'known' | 'grantable'>;
 
 export function initialRobots(): StoredRobot[] {
-  const token: Token = { id: '00000000-0000-4000-8000-000000000101', name: 'main pipeline', owner: 'robot:payments/ci', permissions: ['clusters:create', 'clusters:delete', 'clusters:read'], description: null, createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-HOUR), revokedAt: null, status: 'active' };
+  const token: Token = { id: '00000000-0000-4000-8000-000000000101', name: 'main pipeline', owner: 'robot:payments/ci', createdBy: NAMES.lead, permissions: ['clusters:create', 'clusters:delete', 'clusters:read'], description: null, createdAt: iso(-200 * HOUR), expiresAt: iso(500 * HOUR), lastUsedAt: iso(-HOUR), revokedAt: null, status: 'active' };
   return [
     { team: 'payments', name: 'ci', description: 'Preview environments of merge requests', createdBy: NAMES.lead, createdAt: iso(-300 * HOUR), tokens: [token] },
     { team: 'search', name: 'nightly', description: null, createdBy: NAMES.admin, createdAt: iso(-90 * HOUR), tokens: [] },

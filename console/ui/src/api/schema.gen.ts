@@ -220,7 +220,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Their clusters and the tokens of robots stay. Needs tokens:admin. */
+        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin. */
         delete: operations["end_access"];
         options?: never;
         head?: never;
@@ -513,7 +513,9 @@ export interface components {
             expiresAt: string;
             token: string;
         };
+        /** @description tokens counts those of the person; robotTokens are those that the person created for robots. */
         EndedAccess: {
+            robotTokens: components["schemas"]["RevokedRobotToken"][];
             /** Format: int64 */
             sessions: number;
             /** Format: int64 */
@@ -618,13 +620,18 @@ export interface components {
             description: string;
             name: string;
         };
-        /** @description What the console knows about a person: live browser sessions, active tokens, the clusters they own. */
+        /**
+         * @description What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,
+         *     the clusters they own.
+         */
         Person: {
             /** @description Whether an account of the identity provider holds the name. */
             account: boolean;
             /** Format: int64 */
             clusters: number;
             name: string;
+            /** Format: int64 */
+            robotTokens: number;
             /** Format: int64 */
             sessions: number;
             /** Format: int64 */
@@ -669,6 +676,12 @@ export interface components {
             cpu: string;
             memory: string;
             storage: string;
+        };
+        RevokedRobotToken: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            robot: components["schemas"]["RobotRef"];
         };
         RevokedTokens: {
             revoked: number;
@@ -725,6 +738,8 @@ export interface components {
         Token: {
             /** Format: date-time */
             createdAt: string;
+            /** @description The person who created it. A robot has tokens of several people. */
+            createdBy: string;
             description?: string | null;
             /** Format: date-time */
             expiresAt: string;

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
 
 #[derive(Serialize, ToSchema)]
@@ -351,6 +352,8 @@ pub struct Token {
     pub id: Uuid,
     pub name: String,
     pub owner: String,
+    /// The person who created it. A robot has tokens of several people.
+    pub created_by: String,
     pub permissions: Vec<String>,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -371,6 +374,12 @@ pub struct CreatedToken {
 pub struct RobotRef {
     pub team: String,
     pub name: String,
+}
+
+impl From<RobotName> for RobotRef {
+    fn from(RobotName { team, name }: RobotName) -> Self {
+        Self { team, name }
+    }
 }
 
 /// clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
@@ -405,12 +414,15 @@ pub struct CreateRobot {
     pub description: Option<String>,
 }
 
-/// What the console knows about a person: live browser sessions, active tokens, the clusters they own.
+/// What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,
+/// the clusters they own.
 #[derive(Debug, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Person {
     pub name: String,
     pub sessions: u64,
     pub tokens: u64,
+    pub robot_tokens: u64,
     pub clusters: u64,
     /// Whether an account of the identity provider holds the name.
     pub account: bool,
@@ -421,10 +433,20 @@ pub struct PersonList {
     pub items: Vec<Person>,
 }
 
+/// tokens counts those of the person; robotTokens are those that the person created for robots.
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct EndedAccess {
     pub sessions: u64,
     pub tokens: u64,
+    pub robot_tokens: Vec<RevokedRobotToken>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevokedRobotToken {
+    pub id: Uuid,
+    pub name: String,
+    pub robot: RobotRef,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

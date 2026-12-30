@@ -632,8 +632,8 @@ Differences of sections 18 to 25 from the direction they implement:
 | `Robot` | A robot of the team | Required | The robot, and everybody who may connect in that team | The team |
 
 A robot is a named principal of a team that is not a person. A team lead or an administrator creates it in the console,
-and it holds tokens as a person does. It lives as long as the team, not as long as the account of whoever made it, so
-a pipeline does not stop when a person leaves. It never signs in and has no session. Its name is unique in the team.
+and it holds tokens as a person does. It lives as long as the team, not as long as the account of whoever made it, and
+keeps its clusters when a person leaves. It never signs in and has no session. Its name is unique in the team.
 Deleting it ends its tokens at the next request; its clusters stay with the team, and a new robot of the same name owns
 them again, but the old tokens stay dead.
 
@@ -679,6 +679,12 @@ display and for the annotation on a retained namespace.
 - Whoever creates a token of a robot can use it. So it carries only permissions that its creator has in the team of the
   robot at that moment; an administrator gives any of the five. A lead who is also a member with `clusters:connect` can
   give that one, a lead who is not cannot. A token cannot be extended or changed, only replaced under the same rule.
+- At use, a token of a robot is not compared with the rights of its creator. The console sees the groups of somebody only
+  while they use it, so such a check would rest on old groups, and a pipeline would stop when a colleague changes teams.
+  The token shows who created it (`createdBy`) and ends at its expiry, when it is revoked, or with its robot.
+- "End access" of a person also revokes the active tokens that they created for robots, because they know the values. The
+  answer and the audit record name each token and its robot. The robot stays, with its clusters and the tokens that other
+  people created for it. A release of the user name alone leaves the tokens of robots.
 - A person and a robot are told apart by their kind, never by the text of the name. A user name can read like
   `robot:<team>/<name>`; it gives no right over that robot. All tokens of a robot are revoked by whoever manages it and
   by `tokens:admin`.
@@ -709,9 +715,10 @@ display and for the annotation on a retained namespace.
 | A lead reads what runs in a personal cluster | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 
 Tests: every CEL rule with one accepted and one refused object; a robot token gets `404` for a cluster of its team that
-it does not own; a lead is refused a credential for a personal cluster; after a change of owner the old owner is
-refused and the new one connects, with no write to the virtual cluster; a create with a foreign owner in the body is
-refused; a lead without `clusters:connect` cannot give it to a robot.
+it does not own; the end of access of a person revokes the robot tokens that they created and no others; a lead is
+refused a credential for a personal cluster; after a change of owner the old owner is refused and the new one connects,
+with no write to the virtual cluster; a create with a foreign owner in the body is refused; a lead without
+`clusters:connect` cannot give it to a robot.
 
 Left out: lists of members with roles other than administrator on one cluster; moving a cluster between teams;
 sign-in of a pipeline with the identity token of its CI system; access for support staff through the console.

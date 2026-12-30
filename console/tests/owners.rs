@@ -829,11 +829,12 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
     let row = row.iter().find(|p| p["name"] == pat).unwrap();
     assert_eq!(
         *row,
-        json!({"name": pat, "sessions": 2, "tokens": 1, "clusters": 1, "account": true})
+        json!({"name": pat, "sessions": 2, "tokens": 1, "robotTokens": 0, "clusters": 1, "account": true})
     );
 
     let r = b.call(Method::DELETE, &path, &admin, None).await;
-    assert_eq!(r.body, json!({"sessions": 2, "tokens": 1}), "{}", r.text);
+    let gone = json!({"sessions": 2, "tokens": 1, "robotTokens": []});
+    assert_eq!(r.body, gone, "{}", r.text);
     for app in [&a, &b] {
         assert_eq!(me(app, &pat_cookie).await, 401);
         assert_eq!(me(app, &pat_second).await, 401);
@@ -846,6 +847,66 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
         (1, &json!(pat))
     );
     assert_eq!(b.give(&admin, &name, team()).await.status, 200);
+}
+
+/// The value of a token is known to whoever created it, so the token of a robot ends with the access of its creator.
+#[tokio::test]
+async fn the_robot_tokens_that_a_person_created_end_with_their_access() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let (lea, lou) = (unique("lea"), unique("lou"));
+    let lea_t = app.idp.jwt(&lea, &["pay", "pay-lead"]);
+    let lou_t = app.idp.jwt(&lou, &["pay", "pay-lead"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    app.robot(&lea_t, &app.pay, "ci").await;
+    let first = app.robot_token(&lea_t, &app.pay, "ci", ALL).await;
+    let other = app.robot_token(&lou_t, &app.pay, "ci", ALL).await;
+
+    let robots = async || {
+        let list = app.get("/api/v1/robots", &lou_t).await;
+        list.body["items"][0].clone()
+    };
+    let listed = robots().await;
+    let token = async |creator: &str| {
+        let robot = robots().await;
+        let tokens = robot["tokens"].as_array().unwrap();
+        let found = tokens.iter().find(|t| t["createdBy"] == creator);
+        found.unwrap().clone()
+    };
+    assert_eq!(listed["createdBy"], lea);
+    let (of_lea, of_lou) = (token(&lea).await, token(&lou).await);
+    assert_eq!(
+        (&of_lea["status"], &of_lou["status"]),
+        (&json!("active"), &json!("active"))
+    );
+    let people = app.get("/api/v1/people", &admin).await;
+    let row = people.body["items"].as_array().unwrap();
+    let row = row.iter().find(|p| p["name"] == lea).unwrap();
+    assert_eq!(
+        (&row["tokens"], &row["robotTokens"]),
+        (&json!(0), &json!(1))
+    );
+
+    let path = format!("/api/v1/people/{lea}/access");
+    let r = app.call(Method::DELETE, &path, &admin, None).await;
+    let gone =
+        json!([{"id": of_lea["id"], "name": "pipeline", "robot": {"team": app.pay, "name": "ci"}}]);
+    assert_eq!(
+        r.body,
+        json!({"sessions": 0, "tokens": 0, "robotTokens": gone}),
+        "{}",
+        r.text
+    );
+    let ended = app.audit_events("access.end").await;
+    assert_eq!(ended[0]["detail"]["robotTokens"], gone);
+    assert_eq!(app.get("/api/v1/clusters", &first).await.status, 401);
+    assert_eq!(
+        app.get("/api/v1/clusters", &other).await.status,
+        200,
+        "the robot goes on"
+    );
+    assert_eq!(token(&lea).await["status"], "revoked");
+    assert_eq!(token(&lou).await["status"], "active");
 }
 
 #[tokio::test]

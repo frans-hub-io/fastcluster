@@ -980,7 +980,7 @@
         "tags": [
           "people"
         ],
-        "description": "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Their clusters and the tokens of robots stay. Needs tokens:admin.",
+        "description": "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
         "operationId": "end_access",
         "parameters": [
           {
@@ -2267,11 +2267,19 @@
       },
       "EndedAccess": {
         "type": "object",
+        "description": "tokens counts those of the person; robotTokens are those that the person created for robots.",
         "required": [
           "sessions",
-          "tokens"
+          "tokens",
+          "robotTokens"
         ],
         "properties": {
+          "robotTokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevokedRobotToken"
+            }
+          },
           "sessions": {
             "type": "integer",
             "format": "int64",
@@ -2672,11 +2680,12 @@
       },
       "Person": {
         "type": "object",
-        "description": "What the console knows about a person: live browser sessions, active tokens, the clusters they own.",
+        "description": "What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,\nthe clusters they own.",
         "required": [
           "name",
           "sessions",
           "tokens",
+          "robotTokens",
           "clusters",
           "account"
         ],
@@ -2692,6 +2701,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "robotTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "sessions": {
             "type": "integer",
@@ -2854,6 +2868,26 @@
           },
           "storage": {
             "type": "string"
+          }
+        }
+      },
+      "RevokedRobotToken": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "robot"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "robot": {
+            "$ref": "#/components/schemas/RobotRef"
           }
         }
       },
@@ -3060,6 +3094,7 @@
           "id",
           "name",
           "owner",
+          "createdBy",
           "permissions",
           "createdAt",
           "expiresAt",
@@ -3069,6 +3104,10 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "The person who created it. A robot has tokens of several people."
           },
           "description": {
             "type": [

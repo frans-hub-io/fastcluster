@@ -549,13 +549,17 @@ async fn ending_access_ends_every_kind_of_credential_on_every_replica() {
     let bearer = a.idp.jwt(&pam, &["dev", "pay", "pay-lead"]);
     let (token, id) = a.api_token(&bearer, CONNECT).await;
     let (second, _) = a.api_token(&bearer, CONNECT).await;
+    let lead = a.idp.jwt(&unique("lea"), &["pay", "pay-lead"]);
     a.robot(&bearer, &a.pay, "ci").await;
-    let robot = a.robot_token(&bearer, &a.pay, "ci", CONNECT).await;
+    let robot = a.robot_token(&lead, &a.pay, "ci", CONNECT).await;
+    let created = a.robot_token(&bearer, &a.pay, "ci", CONNECT).await;
     let name = cluster(&a, &bearer).await;
     for t in [&bearer, &token, &second] {
         assert_eq!(b.credential(t, &name).await.status, 200);
     }
-    assert_eq!(b.get("/api/v1/clusters", &robot).await.status, 200);
+    for t in [&robot, &created] {
+        assert_eq!(b.get("/api/v1/clusters", t).await.status, 200);
+    }
 
     // Replica b knows the token already and must not trust that.
     let path = format!("/api/v1/tokens/{id}");
@@ -571,11 +575,11 @@ async fn ending_access_ends_every_kind_of_credential_on_every_replica() {
         assert_eq!(app.credential(&second, &name).await.status, 401);
         assert_eq!(app.credential(&bearer, &name).await.status, 401);
         assert_eq!(me(app, &cookie).await.status, 401);
+        assert_eq!(app.get("/api/v1/clusters", &created).await.status, 401);
         let r = app.get("/api/v1/clusters", &robot).await;
         assert_eq!(r.status, 200, "a robot belongs to its team: {}", r.text);
     }
     let robots = format!("/api/v1/robots/{}/ci", a.pay);
-    let lead = a.idp.jwt(&unique("lea"), &["pay-lead"]);
     assert_eq!(
         a.call(Method::DELETE, &robots, &lead, None).await.status,
         204
@@ -1097,7 +1101,10 @@ async fn every_active_token_counts_however_many_have_ended() {
     let people = app.get("/api/v1/people", &admin).await;
     let row = people.body["items"].as_array().unwrap();
     let row = row.iter().find(|p| p["name"] == pam).unwrap();
-    assert_eq!(row["tokens"], 1);
+    assert_eq!(
+        (&row["tokens"], &row["robotTokens"]),
+        (&json!(1), &json!(1))
+    );
 
     let revoke = async |owner: &str| {
         let path = format!("/api/v1/tokens?owner={owner}");
@@ -1124,8 +1131,9 @@ async fn every_active_token_counts_however_many_have_ended() {
     }
     let r = end_access(&app, &admin, &pam).await;
     assert_eq!(r.body["tokens"], 50, "{}", r.text);
+    assert_eq!(r.body["robotTokens"].as_array().unwrap().len(), 50);
     app.idp.sign_in(&app, &pam, &["dev"]).await;
-    for t in [&made[0], &made[49]] {
+    for t in [&made[0], &made[49], &made[50], &made[99]] {
         assert_eq!(app.get("/api/v1/clusters", t).await.status, 401);
     }
 }
