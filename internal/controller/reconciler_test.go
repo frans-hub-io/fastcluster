@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -84,9 +85,21 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if err := policiesActive(); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
+}
+
+// policiesActive waits until the API server enforces the policies of the chart, which it loads after they are stored.
+func policiesActive() error {
+	return wait.PollUntilContextTimeout(context.Background(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		probe := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "probe"}}
+		err := asOperator.Create(ctx, probe, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "does not belong to a virtual cluster"), nil
+	})
 }
 
 type harness struct {
