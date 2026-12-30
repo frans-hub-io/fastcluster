@@ -18,6 +18,8 @@ const (
 	LabelComponent = Prefix + "component"
 	// LabelWorkload marks the namespaces that the host admission policies guard.
 	LabelWorkload = Prefix + "workload"
+	// LabelSystem marks the namespaces from which the Gateway for API addresses accepts routes.
+	LabelSystem = Prefix + "system"
 	// LabelRetained marks a namespace kept for its volumes.
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
@@ -50,6 +52,8 @@ const (
 	StatePVC = "state"
 	// PKISecret holds the CA keys. No Pod mounts it.
 	PKISecret = "pki"
+	// CredentialKeySecret holds the key that signs credentials, in the namespace of the operator. The console mounts it.
+	CredentialKeySecret = "fastcluster-credential-key"
 	// KubeconfigSecret holds the developer kubeconfig.
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.

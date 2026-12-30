@@ -99,6 +99,9 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	if len(pods.Items) > 0 {
 		return false, nil
 	}
+	if err := r.removeAPIRoute(ctx, vc); err != nil {
+		return false, err
+	}
 	for _, obj := range []client.Object{&corev1.Service{}, &corev1.Secret{}, &corev1.ConfigMap{}, &rbacv1.RoleBinding{}} {
 		if err := r.DeleteAllOf(ctx, obj, in); err != nil {
 			return false, err

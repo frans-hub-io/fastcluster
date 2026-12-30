@@ -37,7 +37,7 @@ var BuiltinGroups = []string{
 	"rbac.authorization.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "storage.k8s.io", "storagemigration.k8s.io",
 }
 
-// SyncerService gives the syncer the address that the virtual API server uses for webhooks and as every node.
+// SyncerService gives the syncer the address that the virtual API server uses for webhooks, keys and as every node.
 func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 	port := func(name string, number int32) corev1.ServicePort {
 		return corev1.ServicePort{Name: name, Protocol: corev1.ProtocolTCP, Port: number, TargetPort: intstr.FromInt32(number)}
@@ -47,7 +47,7 @@ func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: Labels(vc, names.ComponentSyncer),
-			Ports:    []corev1.ServicePort{port("webhook", WebhookPort), port("streaming", StreamingPort)},
+			Ports:    []corev1.ServicePort{port("webhook", WebhookPort), port("streaming", StreamingPort), port("keys", KeysPort)},
 		},
 	}
 }

@@ -88,7 +88,9 @@ func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.I
 	workload.Annotations = map[string]string{}
 	maps.Copy(workload.Annotations, egressAnnotations(vc, egress))
 	maps.Copy(workload.Annotations, routingAnnotations(vc, s))
-	return []*corev1.Namespace{build(names.SystemNamespace(vc.Name), "restricted"), workload}
+	system := build(names.SystemNamespace(vc.Name), "restricted")
+	system.Labels[names.LabelSystem] = "true"
+	return []*corev1.Namespace{system, workload}
 }
 
 // Secret returns a labelled Secret in the system namespace.

@@ -4,7 +4,12 @@
 package controlplane
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
+	"math/big"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +57,55 @@ func TestParseCIDRs(t *testing.T) {
 		if got, err := ParseCIDRs(text); err == nil {
 			t.Errorf("%s: %q", text, got)
 		}
+	}
+}
+
+func TestParseConsoleURL(t *testing.T) {
+	for text, want := range map[string]string{
+		"":                                 "",
+		"https://console.example.com":      "https://console.example.com",
+		"https://console.example.com/":     "https://console.example.com",
+		"https://Console.example.com:443":  "https://console.example.com",
+		"https://console.example.com:8443": "https://console.example.com:8443",
+		"https://198.51.100.1":             "https://198.51.100.1",
+		"https://[2001:DB8:0::1]:8443":     "https://[2001:db8::1]:8443",
+	} {
+		if got, err := ParseConsoleURL(text); err != nil || got != want {
+			t.Errorf("%q: %q %v", text, got, err)
+		}
+	}
+	for _, text := range []string{
+		"http://console.example.com", "http://localhost:8080", "console.example.com", "https://", "https://console.example.com/path",
+		"https://user@console.example.com", "https://console.example.com?a=b", "https://console.example.com#a", "https://con sole.example.com", "https://a_b.example.com",
+	} {
+		if got, err := ParseConsoleURL(text); err == nil {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+	if _, err := ParseConsoleURL("http://localhost:8080"); err == nil || !strings.Contains(err.Error(), "only from an https issuer") {
+		t.Errorf("the refusal of http does not say why: %v", err)
+	}
+}
+
+func TestKeyID(t *testing.T) {
+	// The example of RFC 7515, appendix A.3. Its thumbprint was computed with another program.
+	decode := func(text string) *big.Int {
+		data, err := base64.RawURLEncoding.DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return new(big.Int).SetBytes(data)
+	}
+	x, y := decode("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"), decode("x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0")
+	point := make([]byte, 65)
+	point[0] = 4
+	x.FillBytes(point[1:33])
+	y.FillBytes(point[33:])
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := KeyID(key); err != nil || id != "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U" {
+		t.Errorf("%s %v", id, err)
 	}
 }
