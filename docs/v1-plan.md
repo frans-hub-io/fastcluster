@@ -88,7 +88,7 @@ needs another result; it does not need the functions of the others.
 | `Egress`, `egressPolicies`, `egressAnnotations`, `egressArgs` in `internal/controlplane/egress.go`; `Cluster.Egress` in the syncer; `Settings.HostCIDRs` | P3 |
 | `lifetime` in `internal/controller/lifetime.go`; `Reconciler.ConsoleLease` | P4 |
 | `rollout` in `internal/controller/rollout.go`, which alone writes the four workloads; `Reconciler.MaxConcurrentUpdates` | P5 |
-| `credentials` in `internal/controller/credentials.go`; `authenticationConfig`, `credentialPolicies` in `internal/controlplane/credentials.go`; `Settings.APIGateway`, `Settings.ConsoleURL`; `Servers.KeysAddress` in the syncer | P6 |
+| `credentials` in `internal/controller/credentials.go`; `authenticationConfig`, `apiGatewayPeers` in `internal/controlplane/credentials.go`; `Settings.APIGateway`, `Settings.ConsoleURL`; `Servers.KeysAddress` in the syncer | P6 |
 | `routing` in `internal/controller/routing.go`; `routingPolicies`, `routingAnnotations`, `routingArgs` in `internal/controlplane/routing.go`; `Settings.AppGateway`; `Cluster.AppGateway`, `Cluster.AppDomain` in the syncer; `staticFiles` | P7 |
 
 **P2. Warnings.** Exit: the tests of section 24. The handler calls the translators; it does not copy their rules.
@@ -133,7 +133,9 @@ package changes.
 - **C2** signs with a key from a mounted file and reads the file again when it changes. It removes the right on the
   Secret `kubeconfig` from the chart and the operator. Exit: the console tests of section 19; a revoked token gets no
   credential at the next request; a person whom the identity provider no longer confirms gets none after an hour; the
-  kubeconfig contains no secret; `get_kubeconfig` over MCP returns the same file.
+  kubeconfig contains no secret; `get_kubeconfig` over MCP returns the same file;
+  the Lease follows the contract of section 22: a gap of more than three minutes gives a new `acquireTime`, a shorter one
+  does not, and no leader election uses this Lease.
 - **C3**: `login`, `logout`, `kubeconfig`, `credential`, `keep`, `create --wait`, `delete`. Exit: on a clean machine,
   `fastcluster login`, `fastcluster kubeconfig demo` and `kubectl get nodes` work, and no file but the credential
   cache holds a secret; the same with only `FC_TOKEN` set.

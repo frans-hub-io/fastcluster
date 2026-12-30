@@ -122,14 +122,15 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []str
 		"front-proxy-client.key": proxy.Key,
 		"sa.key":                 root["sa.key"],
 		"sa.pub":                 root["sa.pub"],
-		"authentication.yaml":    authenticationConfig(vc, s),
+		authenticationFile:       authenticationConfig(vc, s, addresses, root["serving-ca.crt"]),
 	}
 	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook, Routed(vc, s)))
 	return data, nil
 }
 
-// SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its two servers.
-func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+// SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its servers. issuer is the
+// result of IssuerFiles, or nothing without a console.
+func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, issuer, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -144,11 +145,13 @@ func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, root, curren
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{
+	data := map[string][]byte{
 		"client.crt": pair.Cert, "client.key": pair.Key, "kubeconfig": kubeconfig,
 		"tls.crt": serving.Cert, "tls.key": serving.Key,
 		"webhook-client-ca.crt": root["webhook-client-ca.crt"], "streaming-client-ca.crt": root["streaming-client-ca.crt"],
-	}, nil
+	}
+	maps.Copy(data, issuer)
+	return data, nil
 }
 
 // ControllerManagerSecret returns the files of the controller manager.
@@ -172,13 +175,13 @@ func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[stri
 }
 
 // DeveloperSecret returns the administrator kubeconfig. Nothing in it names the owner.
-func DeveloperSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func DeveloperSecret(vc *v1alpha1.VirtualCluster, s Settings, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: KubeconfigUser, Organization: []string{AdminGroup}, Validity: KubeconfigValidity}, now)
 	if err != nil {
 		return nil, err
 	}
-	kubeconfig, err := kubeconfig(vc.Name, Endpoint(vc), root["serving-ca.crt"], pair)
+	kubeconfig, err := kubeconfig(vc.Name, Endpoint(vc, s), root["serving-ca.crt"], pair)
 	if err != nil {
 		return nil, err
 	}
@@ -195,9 +198,9 @@ func OperatorCert(root map[string][]byte, now time.Time) (pki.KeyPair, error) {
 }
 
 // Endpoint is the URL that developers use.
-func Endpoint(vc *v1alpha1.VirtualCluster) string {
-	if vc.Spec.Access.Hostname != "" {
-		return "https://" + vc.Spec.Access.Hostname
+func Endpoint(vc *v1alpha1.VirtualCluster, s Settings) string {
+	if hostname := apiHostname(vc, s); hostname != "" {
+		return "https://" + hostname
 	}
 	return "https://" + names.APIHost(vc.Name)
 }
@@ -219,7 +222,7 @@ func NextRenewal(secrets ...map[string][]byte) time.Time {
 	return next
 }
 
-func servingNames(vc *v1alpha1.VirtualCluster, _ Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
+func servingNames(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
 	ns := names.SystemNamespace(vc.Name)
 	dns := []string{
 		names.APIService,
@@ -232,8 +235,8 @@ func servingNames(vc *v1alpha1.VirtualCluster, _ Settings, serviceCIDRs []string
 		"kubernetes.default.svc." + ClusterDomain,
 		"localhost",
 	}
-	if vc.Spec.Access.Hostname != "" {
-		dns = append(dns, vc.Spec.Access.Hostname)
+	if hostname := apiHostname(vc, s); hostname != "" {
+		dns = append(dns, hostname)
 	}
 	// Pods connect to the address of the Service.
 	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP(apiAddress)}
@@ -258,10 +261,13 @@ func kubeconfig(cluster, server string, servingCA []byte, client pki.KeyPair) ([
 	return clientcmd.Write(*config)
 }
 
-// HashData returns a stable hash of Secret data.
+// HashData returns a stable hash of the Secret data that its Pods read only once. The rest changes without a restart.
 func HashData(secret *corev1.Secret) string {
 	h := sha256.New()
 	for _, key := range slices.Sorted(maps.Keys(secret.Data)) {
+		if key == authenticationFile || key == IssuerFile || key == KeysFile {
+			continue
+		}
 		fmt.Fprintf(h, "%s\x00%d\x00", key, len(secret.Data[key]))
 		h.Write(secret.Data[key])
 	}

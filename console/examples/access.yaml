@@ -5,6 +5,9 @@ bindings:
   - subject: group:platform
     role: admin
     global: true
+  - subject: group:finance
+    role: auditor
+    global: true
   - subject: group:support
     role: viewer
     global: true

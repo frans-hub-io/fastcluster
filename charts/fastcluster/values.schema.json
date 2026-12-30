@@ -285,6 +285,9 @@
               "type": "string",
               "minLength": 1
             },
+            "caKey": {
+              "type": "string"
+            },
             "scopes": {
               "type": "array",
               "items": {
@@ -397,8 +400,7 @@
               },
               "volumes": {
                 "enum": [
-                  "Delete",
-                  "Retain"
+                  "Delete"
                 ]
               },
               "maxAge": {
@@ -449,6 +451,9 @@
             }
           }
         },
+        "hostCapacity": {
+          "type": "boolean"
+        },
         "limits": {
           "type": "object",
           "required": [
@@ -457,6 +462,9 @@
           ],
           "additionalProperties": false,
           "properties": {
+            "requireTeam": {
+              "type": "boolean"
+            },
             "clustersPerOwner": {
               "type": "integer",
               "minimum": 0

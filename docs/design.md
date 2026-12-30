@@ -22,7 +22,7 @@ Checked on 2026-12-29. Rule: no release younger than two weeks.
 | kine | 0.17.9 | 0.17.10 and 0.18.0 are 12 days old |
 | CoreDNS | 1.15.0 | |
 | Cilium | 1.20.x | Exact patch pinned in stage 1. Only CNI tested in v1 |
-| Gateway API (host) | 1.7.0 | Needed only for sections 19 and 20. `HTTPRoute` and `TLSRoute` are `v1` in the standard channel since 1.5. 1.7.1 is 12 days old |
+| Gateway API (host) | 1.7.0 | Needed only when an administrator sets a Gateway for the addresses of sections 19 and 20. `HTTPRoute` and `TLSRoute` are `v1` in the standard channel since 1.5. 1.7.1 is 12 days old |
 | kind | 0.33.0 | |
 
 ## 2. Components
@@ -67,10 +67,10 @@ Changes against the draft in the task:
 | `storageClasses` | New: list of allowed host classes, one of which can be the default. Empty means no PVC |
 | `dns.upstreams` | New: up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
 | `nodeSelector` | Which host nodes the cluster uses. Set only by the administrator |
-| `egress` | New [P3]: what the developer's Pods may reach outside the cluster (section 21) |
+| `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
 | `routing.gateway` | New [P7]: `None` (default) or `Shared`, which gives applications an address (section 20) |
 | `lifetime.idleTimeout`, `lifetime.maxAge` | The cluster ends after a time without activity, and at the latest at a fixed age (section 22) |
-| `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console sets `Delete` unless the profile says otherwise, because a self-service cluster that leaves its volumes behind also blocks its name |
+| `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console always sets `Delete`, because a self-service cluster that leaves its volumes behind also blocks its name |
 | `status.used` | Copied from the host `ResourceQuota` status |
 
 `Retain` conflicts with deleting the workload namespace, because namespace deletion removes every PVC in it. With
@@ -80,12 +80,13 @@ that namespace automatically; the condition `NamespaceRetained` tells the admini
 The control plane PVC holds the virtual database and follows the same policy.
 
 Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
-`NamespaceRetained`, `Ready`, and for version 1 `EgressApplied` [P3], `ControlPlaneCurrent` [P5] and `RoutingReady`
-[P7]. Phase is derived from them and is only for display.
+`NamespaceRetained`, `Ready`, `EgressApplied`, `ControlPlaneCurrent`, and for version 1 `RoutingReady` [P7]. Phase is
+derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
-`idleNoticeSince` (the start of the notice period, section 22), `certificateAuthority` (the public certificate that
-a kubeconfig needs) [P6], `routing` [P7], `refused` (section 24).
+`idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
+and when it changed, section 22), `certificateAuthority` (the public certificate that
+a kubeconfig needs), `routing` [P7], `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
@@ -367,9 +368,9 @@ All others stay on, including `ephemeral-volume`, `endpointslice`, `root-ca-cert
 
 **API server access:** anonymous requests only for `/livez` and `/readyz`. Authentication is a configuration file, which
 the API server reads again when it changes. The group `fastcluster:admins` is bound to `cluster-admin` through a
-ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. Until [P6] the
-kubeconfig uses a client certificate of that group, valid for 24 hours and reissued by the operator. After it, that
-kubeconfig is only for administrators of the host, and developers use credentials of the console (section 19).
+ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. The
+Secret `kubeconfig` holds a client certificate of that group, valid for 24 hours and reissued by the operator. It is for
+administrators of the host; until [C2] the console hands it out too. Developers use credentials of the console (section 19).
 
 **Certificates:** separate CAs for serving, clients, front proxy and kubelet clients, plus the ServiceAccount key.
 All are Secrets in the system namespace. Leaf certificates rotate at two thirds of their lifetime.
@@ -389,10 +390,10 @@ enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apis
 
 | From | Allowed to |
 |---|---|
-| Developer Pods | Pods of the same cluster, CoreDNS, virtual API, internet without private and link-local ranges. From [P3]: what `spec.egress` allows instead of the fixed internet rule |
-| API server | Developer Pods (webhooks, aggregated APIs), syncer, DNS |
+| Developer Pods | Pods of the same cluster, CoreDNS, virtual API, and outside the cluster what `spec.egress` allows (section 21) |
+| API server | Developer Pods (webhooks, aggregated APIs), syncer (webhook, streaming, key), DNS |
 | Pods of the shared Gateway [P7] | Developer Pods, only when `routing.gateway` is `Shared` |
-| Pods of the Gateway for API addresses [P6] | API server, only its port |
+| Pods of the Gateway for API addresses | API server, only its port |
 | controller-manager | Virtual API |
 | CoreDNS | Virtual API, port 53 of the resolvers |
 | Syncer | Virtual API, host API |
@@ -407,8 +408,8 @@ of them allows at most what the open rules did:
 | Virtual peer | Host |
 |---|---|
 | `podSelector`, `namespaceSelector` | Translated labels, the label of this cluster and the matching virtual namespaces. Followed when namespace labels change |
-| No peers | All Pods of this cluster, its API server and DNS server, and for egress the internet without the closed ranges |
-| `ipBlock` in egress | The same block without the closed ranges. A block inside a closed range is refused |
+| No peers | All Pods of this cluster, its API server and DNS server, and for egress what `spec.egress` allows |
+| `ipBlock` in egress | What the block and its ports share with `spec.egress`. A block that shares nothing is refused |
 | `ipBlock` in ingress | Refused, because nothing outside the cluster reaches its Pods |
 | A block with the address of the virtual API server | The API server Pods |
 | `k8s-app: kube-dns` in `kube-system` | The DNS server Pods |
@@ -433,10 +434,12 @@ apply only in the two namespaces of the cluster.
 
 It cannot create Roles, read other namespaces or read host PersistentVolumes.
 
-**Operator permissions.** Cluster-wide it manages namespaces and bindings. It may `bind` only the named ClusterRoles of the
-chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets and
-the other kinds it manages there, so it cannot read Secrets anywhere else. A `ValidatingAdmissionPolicy` limits its writes to
-its own namespace and to namespaces with a cluster UID label.
+**Operator permissions.** Cluster-wide it manages namespaces and bindings. It may `bind` only the named ClusterRoles of
+the chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets
+and the other kinds it manages there, so it cannot read Secrets anywhere else, except the one Secret with the signing
+key in its own namespace (section 19). A `ValidatingAdmissionPolicy` limits its writes to its own namespace, where that
+key is the only Secret it can create, and to namespaces with a cluster UID label. The right on the key exists only when
+the chart installs a console.
 
 **Host admission policies.** Two more policies hold for every user in workload namespaces, and a third for the syncers: Pods need the `workload`
 ServiceAccount without a token and limits above zero, and cannot choose a node, a runtime class, foreign tolerations or a
@@ -557,10 +560,10 @@ Found during design, and visible to developers:
 | Developer webhooks | A webhook that cannot be reached does not stop Pods | 2 |
 | Owner model | Each CRD rule with an accepted and a refused object; a robot token cannot act on a cluster it does not own; a lead gets no credential for a personal cluster | P1, C1 |
 | Warnings | The handler and the syncer name the same fields for the same fixtures; no value of an object appears in a warning | P2 |
-| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing | P3 |
+| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance | P3 |
 | Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness | P4 |
 | Update limit | Never more clusters than the limit in an update; a bad image stops at the limit | P5 |
-| Console credentials | Wrong audience, expired, too long, other key and other issuer are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
+| Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
@@ -669,7 +672,7 @@ refused.
 Left out: lists of members with roles other than administrator on one cluster; moving a cluster between teams;
 sign-in of a pipeline with the identity token of its CI system; access for support staff through the console.
 
-## 19. Credentials for the virtual API [P6]
+## 19. Credentials for the virtual API
 
 No long-lived key lies in a file, in a pipeline variable or in the context of a model. A person or a robot proves to
 the console who it is, and the console gives out a credential for one virtual cluster that is valid for minutes.
@@ -678,10 +681,10 @@ the console who it is, and the console gives out a credential for one virtual cl
 
 | Part | Where | What |
 |---|---|---|
-| Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it once; the console mounts it read-only and has no API right on Secrets | ECDSA P-256 key with a key id |
+| Signing key | Secret `fastcluster-credential-key` in the namespace of the operator. The operator creates it at its start, before the first cluster, and never changes it; the console mounts it read-only and has no API right on Secrets | One file, `key.pem`: an ECDSA P-256 key as PKCS #8. The key id is its thumbprint after RFC 7638, so both sides derive it and no second file can disagree |
 | Credential | Made by the console for one principal and one cluster | A signed token (JWT, ES256) |
 | Trust | `authentication.yaml` of every virtual API server, written by the operator | One token issuer: the audience of this cluster, where the key is, and the rules below |
-| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts it into the Secret of the syncer, next to its certificates; a change of this one file does not restart the syncer |
+| Key address | The syncer, port 9444, `/credentials/.well-known/openid-configuration` and `/credentials/keys` | The public key. The operator puts both documents into the Secret of the syncer, next to its certificates; a change of them does not restart the syncer, and a change of `authentication.yaml` does not restart the API server |
 | `fastcluster` | A program on the machine of the developer, the pipeline or the agent | Signs in, writes the kubeconfig and is the `exec` plugin that kubectl calls |
 
 kube-apiserver accepts the key of a token issuer only from an HTTPS address; a file is not possible. The syncer serves
@@ -691,24 +694,35 @@ documents. The serving certificate is the one the syncer already has.
 
 | Claim | Value |
 |---|---|
-| `iss` | `<public URL of the console>/credentials`. The operator gets the URL with the flag `--console-url` |
+| `iss` | `<origin of the console>/credentials`. The operator gets the public URL with the flag `--console-url` and writes it as browsers write an origin: lower case, no slash at the end, no port 443. The console must send the same text |
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
 | `sub` | `user:<name>` or `robot:<team>/<name>`. A user name has neither colon nor slash, so the two cannot collide |
-| `groups` | `admins` |
-| `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60 |
-| `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, so the audit events of the virtual cluster name the credential |
+| `groups` | `["admins"]`, a list with this one entry |
+| `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60. `nbf` is required, and `exp` is at most one hour after it |
+| `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, with the prefix `JTI=`, so the audit events of the virtual cluster name the credential |
 
 Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcluster:admins`. The mapping uses
-`claim` and `prefix`. The configuration refuses a token that lives longer than one hour (`claims.exp - claims.iat <=
-3600`), whatever was signed. The virtual API server accepts three kinds of credentials and no other: certificates
+`claim` and `prefix`. Four rules hold whatever was signed:
+
+- `claims.exp - claims.nbf <= 3600`: no token works longer than one hour. The rule counts from `nbf`, because kube-apiserver
+  compares `nbf` with its clock and does not compare `iat`.
+- `exp` and `nbf` are written in lower case only, so that every part of kube-apiserver reads the same times.
+- `sub` has one of the two forms above.
+- `groups` is exactly `["admins"]`.
+
+**The console needs an https URL.** Kubernetes accepts only an `https` issuer, and with another one the API server would
+not start. The chart refuses `console.publicUrl` with `http://` and names this reason, and so does the operator at its
+start. This includes `http://localhost`, which the console itself accepts for development.
+
+The virtual API server accepts three kinds of credentials and no other: certificates
 signed by the operator (the components and the kubeconfig of the host administrator), credentials of the console, and
 ServiceAccount tokens of the cluster itself. Certificate signing, bootstrap tokens and static tokens stay off.
 
-Checked with kube-apiserver 1.37.0 and a key server of our own: the API server starts and is ready while the key
-address does not answer, refuses console credentials during that time and accepts them 8 seconds after the address
-answers; a wrong audience, an expired token, a lifetime of two hours, another key with the same key id and another
-issuer are refused; a group mapping written as a CEL comprehension over the claim does not compile, hence `claim` and
-`prefix`.
+Checked with kube-apiserver 1.37.0 and a key server of our own: the API server starts and is ready while the key address
+does not answer, refuses console credentials during that time and accepts them 8 seconds after the address answers; a
+wrong audience, an expired token, a lifetime of two hours, another key with the same key id and another issuer are
+refused; a running API server takes over a changed configuration without a restart; a group mapping written as a CEL
+comprehension over the claim does not compile, hence `claim` and `prefix`.
 
 ### Issuing
 
@@ -743,11 +757,13 @@ types.
 With the operator flags `--api-gateway=<namespace>/<name>/<listener>`, `--api-domain` and
 `--api-gateway-pods=<namespace>/<label selector>`, which belong together, each cluster gets a host `TLSRoute` in
 `vc-<name>-system` with the host name `<name>.<api domain>` and the Service `kube-apiserver` as backend, and that name
-is added to the serving certificate. The listener works in `Passthrough` mode: TLS ends in the virtual API server with
-the certificate authority of the cluster, and the Gateway sees no credential. The administrator lets the listener accept
-routes only from namespaces with the label `fastcluster.franshub.io/system`, which the operator puts on system
-namespaces. `spec.access.hostname` replaces the name for administrators who publish the API another way; then the
-operator creates no route.
+is added to the serving certificate. Setting these flags therefore restarts the API servers once. The Gateway must run
+as Pods with the given labels, because the NetworkPolicy of the API server lets in only those. The listener works in
+`Passthrough` mode: TLS ends in the virtual API server with the certificate authority of the cluster, and the Gateway
+sees no credential. The administrator lets the listener accept routes only from namespaces with the label
+`fastcluster.franshub.io/system`, which the operator puts on system namespaces. `spec.access.hostname` replaces the name
+for administrators who publish the API another way; then the operator creates no route and removes the one it made, as
+it does when the flags are gone.
 
 ### What revocation means
 
@@ -770,8 +786,9 @@ operator creates no route.
 | Console down | No new credentials. Issued ones work until they end; then `fastcluster` reports that the console cannot be reached. Pods, their ServiceAccount tokens, addresses of applications and the syncer are not affected. Administrators of the host use the Secret `kubeconfig` |
 | Syncer down while its API server starts | Console credentials are refused until the syncer answers; the API server asks every 10 seconds. An API server that is running keeps the key in memory |
 | Operator down | Nothing changes for clusters that exist |
-| Key replaced | A virtual API server keeps the old key until it sees a token with the new one or restarts. Old credentials end by their lifetime at the latest |
-| No console installed | No signing key, no token issuer in the configuration. The Secret `kubeconfig` is the only way in |
+| Key replaced | The operator makes the new one within 30 seconds, and it reaches the syncers in a few minutes. A virtual API server keeps the old key until it sees a token with the new one or restarts, and remembers an accepted token for 10 seconds. Old credentials end by their lifetime at the latest |
+| No console installed | No signing key, no token issuer in the configuration; the key address answers 404. The Secret `kubeconfig` is the only way in. A key from an earlier console stays until somebody deletes it |
+| The Secret with the key is damaged | The operator reports it and changes nothing. Deleting the Secret makes a new key |
 
 | What somebody can try | What stops it |
 |---|---|
@@ -780,7 +797,9 @@ operator creates no route.
 | Make the virtual API server send a credential to a webhook or an aggregated API | Kubernetes passes them the user name, the groups and the credential id, never the token |
 | Point a webhook of the virtual cluster at the key port | It answers `GET` with public data and nothing else |
 | Keep access with a stolen credential | It ends within the lifetime; it cannot be renewed without the console |
-| Sign a credential that lives for a year, with a stolen console | The one-hour rule in every cluster; replacing the key ends them all |
+| Sign a credential that lives for a year, with a stolen console | The rules above in every cluster; replacing the key ends them all |
+| Name `system:masters` or another reserved user or group in a token | The rules above refuse it, and the prefix would make another name of it |
+| Sign with the public key (`HS256`), or not at all (`none`) | kube-apiserver accepts only asymmetric algorithms |
 
 Tests: each refused case above against a real kube-apiserver; a revoked token is refused at the next request for a
 credential; a credential for one cluster is refused by another; the console cannot read any Secret in a `vc-*`
@@ -931,7 +950,7 @@ Left out: `Ingress`; `GRPCRoute`, `TLSRoute` and `TCPRoute` for applications; a 
 cluster; backends across namespaces; more than one shared Gateway; own domains and certificates; a Gateway that is
 part of the network plugin; limits on requests per cluster, which belong to the Gateway of the administrator.
 
-## 21. Egress [P3]
+## 21. Egress
 
 The administrator decides what the Pods of a cluster may reach outside it. A developer cannot widen it.
 
@@ -955,15 +974,21 @@ egress:
 The operator knows the ranges of the host itself: the Service range, which it reads, and the Pod and node ranges from
 the flag `--host-cidrs`. They are cut out of every rule, the internet rule included, as `except` entries. An entry
 that lies inside a host range is not applied and sets `EgressApplied=False` with the entry in the message; the other
-entries apply. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
+entries apply. Without the flag no entry of `allow` is applied, because nothing could keep it away from nodes and Pods.
+The operator reads the `ServiceCIDR` named `kubernetes`; an administrator who adds others lists them in the flag too. Whether a CIDR rule also matches Pods and nodes depends on the network plugin and its settings, so the
 design does not rely on it.
 
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
 NetworkPolicy closes. For the others, the syncer gets the same allowance as the flag `--egress` and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports
-that both allow. A peer that leaves nothing allows nothing and is reported as today. A virtual policy can so only
-narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
+that both allow. A port with a name matches nothing in an entry with ports. A peer that leaves nothing allows nothing and
+is reported. A virtual policy can so only narrow the allowance. Names outside the cluster resolve through `spec.dns.upstreams` as before; reaching an internal
 name needs its resolver there and its address range here.
+
+The host admission policy for NetworkPolicies of syncers compares each address block with the same allowance. The operator
+writes it as the annotation `fastcluster.franshub.io/egress` on the workload namespace, which neither a syncer nor a
+developer can change. Without the annotation no address block is accepted. A virtual policy that becomes too large to check
+is refused and reported, and its Pods stay closed.
 
 A change of `spec.egress` applies to running Pods: the operator rewrites its policy, and the syncer restarts with the
 new flag and translates every virtual policy again.
@@ -980,9 +1005,10 @@ new flag and translates every virtual policy again.
 
 Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port, and neither another port nor
 another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
-more; a node address inside an allowed range stays closed; an entry inside a host range is not applied and is
+more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
-and port ranges as a table test.
+and port ranges as a table test, which is also the proof for node addresses, because Cilium never matches them with a
+range; random virtual policies under random allowances, where the host opens exactly what both allow.
 
 Left out: rules by DNS name, which need the DNS proxy of the network plugin and its own policy kind; filtering of DNS
 questions; different egress per virtual namespace; ICMP and SCTP; flow logs.
@@ -1018,22 +1044,36 @@ leaves, and `maxAge` bounds it.
 
 - `lastActivity` is the latest of the creation time, the annotation and the `lastActivity` that the status has already, so
   an annotation that is lost or overwritten takes no time away. A value that does not parse is ignored with an Event; a
-  value in the future counts as now, in steps of five minutes.
+  value in the future counts as now, in steps of five minutes. `lastActivity` goes back only when the API server confirms
+  that it is in the future.
 - `expiresAt` is the earlier of creation plus `maxAge` and `lastActivity` plus `idleTimeout`. `expiryReason` is
-  `MaxAge` or `Idle`. `Expiring` is true in the last 7 days, with the reason.
-- `MaxAge`: the cluster is deleted when the time has come. Nothing postpones it.
+  `MaxAge` or `Idle`. `Expiring` is true in the last 7 days before `MaxAge`, and for `Idle` from the start of the notice
+  period, because an earlier warning would be there all the time for a short `idleTimeout`. Its message has the time and,
+  for `Idle`, the remedy: fetch a credential or keep the cluster.
+- `MaxAge`: the cluster is deleted when the time has come. Only a change of the lifetime and a wrong clock postpone it.
+- A change of `spec.lifetime` never deletes a cluster in the 24 hours after the operator first saw it: both ends are at
+  the earliest then, and `Expiring` and an Event tell it at the start. `status.lifetime` has the lifetime that was seen
+  last and the time of the change. A cluster that was created with its lifetime gets no such time, and no other change of
+  the spec, such as a new owner, starts it again.
 - `Idle`: the cluster is deleted only after a full notice period. The period is 24 hours, or half of `idleTimeout` if
   that is shorter. It starts when the idle end is that near and the console is alive, and its start is stored in
-  `status.idleNoticeSince`. It starts again when the console was away in between. Right before deleting, the operator
+  `status.idleNoticeSince`. It starts again when the console was away in between, or when it began before the notice period
+  of the present end, that is, for an earlier end. Right before deleting, the operator
   reads the object and the Lease from the API server, not from its cache, and it deletes only that version of the
   object. When the Lease cannot be read, nothing is deleted. `expiresAt` can be over before the notice period is.
 - The console is alive when its Lease `fastcluster-console` in the namespace of the operator was renewed in the last
   three minutes. The console renews it every 30 seconds, and sets a new `acquireTime` when it finds the Lease older
   than three minutes. A notice period that started before `acquireTime` starts again. Without a console (no
   `--console-lease` flag) the Lease plays no part.
-- Before any deletion for its age or for idleness, the operator compares its clock with the one of the API server, which
-  sets the creation time of an object in a dry run. When its own is more than three minutes ahead, or there is no answer,
-  it deletes nothing.
+- The Lease is a contract with the console, and its tests are an exit criterion of [C2]: `renewTime` every 30 seconds; a
+  new `acquireTime` after every gap of more than three minutes, also when the same process renews it again, and no new one
+  otherwise. The usual leader election does not keep this contract, because it leaves `acquireTime` as it is when the
+  holder returns, so it must not use this Lease. Until [C2] nobody writes the Lease, so with a configured console no
+  cluster ends for idleness.
+- Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
+  the operator compares its clock with the one of the API server, which sets the creation time of an object in a dry run.
+  When they differ by more than three minutes, or there is no answer, it does none of these. The condition `Expiring` and
+  an Event say that a deletion or a notice period is held back, and why.
 - A new annotation does not wake the operator. It sees it at its next look at the cluster, after two minutes at the
   latest, and the read before the deletion sees every one.
 - Deletion follows `deletionPolicy`, as today.
@@ -1067,14 +1107,15 @@ Event are the only notice.
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
-idleness, and after the Lease returns a full notice period passes first; `maxAge` deletes with a stale Lease; a clock
+idleness, and after the Lease returns a full notice period passes first; a shorter or a new lifetime on an old cluster
+deletes after 24 hours and not before, also when the owner changes in between; `maxAge` deletes with a stale Lease; a clock
 that jumps deletes nothing; a new operator goes on with the notice period; a
 request to the virtual API with a ServiceAccount token leaves `lastActivity` unchanged; the console writes the
 annotation for a credential and for keep, and for nothing else; a warning is sent once per threshold.
 
 Left out: stopping a cluster instead of deleting it; mail; choices per person; activity taken from metrics.
 
-## 23. Updates of control planes [P5]
+## 23. Updates of control planes
 
 A new image or flag of the operator changes the Pod template of every virtual control plane. Without a limit all API
 servers restart together, every syncer follows, and the host pulls and starts hundreds of Pods at once.
@@ -1084,22 +1125,32 @@ revision of a cluster is a hash over the Pod templates of its four workloads.
 
 | `ControlPlaneCurrent` | Meaning |
 |---|---|
-| `True`, `Current` | The workloads have the revision that the operator wants, and are ready |
+| absent | A new control plane has not been ready yet |
+| `True`, `Current` | The workloads have the revision that the operator wants, and all of them have been ready with it |
 | `False`, `Waiting` | A new revision exists; the cluster runs the old one and waits for a free place |
 | `False`, `Updating` | The new templates are written and not all ready yet |
 | `False`, `Stalled` | Not ready ten minutes after the update |
 
-1. A new cluster needs no place.
-2. A change that comes from the `spec` of the cluster itself is written at once and takes a place.
-3. Every other change waits until fewer clusters than the limit are `Updating` **and** fewer than the limit are
-   `Stalled`. A bad image therefore stops after as many clusters as the limit, and the rest keep running the old one.
-4. `Updating` ends when all four workloads are ready on the new revision, or after ten minutes as `Stalled`, which
-   frees the place. A stalled cluster becomes current when it is ready. A cluster that was not ready before its
-   update takes a place but is not counted as stalled afterwards, so clusters that are broken for another reason
-   cannot stop the update of the others.
-5. Clusters go in the order of their names. There are no maintenance windows.
-6. The count comes from the conditions of all clusters plus the places granted in this process, under one lock. A
-   restart of the operator loses nothing.
+The transition time of this condition changes with the reason too, because the ten minutes count from it.
+
+1. A new cluster needs no place, and neither does one that has never been ready or has lost its API server workload. Any
+   other lost workload is created again at once, also while the cluster waits.
+2. A change that comes from the cluster itself is written at once and takes a place: a change of its `spec` that reaches
+   the workloads, or a new address of one of its Services.
+3. Every other change waits until fewer clusters than the limit are `Updating` or `Stalled`, counted together. A bad
+   image therefore stops after as many clusters as the limit, and the rest keep running the old one.
+4. `Updating` ends when every replica of the four workloads is ready on the new revision, or after ten minutes as
+   `Stalled`. A stalled cluster keeps its place and becomes current when it is ready. Because it holds a place, the next
+   revision is written to it at once; otherwise a corrected image could never reach the clusters that need it. A cluster
+   that was not ready before its update says so in the message, and gives its place back when it stalls, so clusters that
+   are broken for another reason cannot stop the update of the others.
+5. Clusters go in the order of their names, as far as they have asked. There are no maintenance windows.
+6. The count comes from the conditions of all clusters plus what this process has granted, under one lock. The condition is
+   written before the templates, so a restart of the operator loses nothing. A cluster that is being deleted does not
+   count.
+
+The API server has the Pod management policy `Parallel`. With the default, a StatefulSet waits for a broken Pod forever,
+even after its template is corrected.
 
 Only the four workloads wait. NetworkPolicies, quota, Secrets and the authentication file are written at once; the
 API server reads that file without a restart. Certificates are renewed at two thirds of 90 days, so waiting for a
@@ -1111,8 +1162,8 @@ that is not in version 1.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep
-the old template; a change of `spec` is not delayed; the limit holds across a restart of the operator; a new cluster
-is created during an update.
+the old template; a corrected image then reaches the stalled clusters first; a change of `spec` is not delayed; the limit
+holds across a restart of the operator; a new cluster is created during an update; a deleted cluster gives its place back.
 
 Left out: maintenance windows, a version policy, groups that go first, rolling back by itself.
 
@@ -1128,31 +1179,36 @@ three seconds, no side effects. Requests of the syncer and of ServiceAccounts in
 are left out: nobody reads their warnings, and a slow syncer must not slow the controllers down.
 
 The handler runs the same translator that later builds the host object, and answers "allowed" with warnings. It never
-denies. There is one place that decides, so a warning and the later refusal cannot differ. A warning is a field path
-and a fixed text, for example `spec.template.spec.hostNetwork: not available here; the Pod will not start`. It never
-repeats a value from the object: a path is followed through the Go type of the object, and a map key becomes `[*]`. At most
-eight warnings of at most 120 characters are sent, then a count of the rest; kube-apiserver cuts longer ones, so a long path
-loses its beginning. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An Ingress gets the hint
-to use an HTTPRoute when the cluster has application addresses. An object that the syncer has accepted already gets none.
+denies. The translator decides in one place, so a warning and its later refusal cannot differ. What only the host
+refuses gets no warning, above all the Pod Security level of the host namespace: with `restricted`, a Pod without the
+`securityContext` that this level asks for is refused on the host although nothing was printed. A warning is a field
+path and the fixed reason of the translator, for example `spec.template.spec.hostNetwork: not allowed; the Pod will not
+start`. It never repeats a value from the object: a path is followed through the Go type of the object, and a map key
+becomes `[*]`. At most eight warnings of about 200 characters are sent, then a count of the rest; kube-apiserver may cut
+one above 256, so a long path loses its beginning. Fields of the whole Pod come before those of containers, and list
+indexes become `[*]` when there would be more than eight lines. The claim templates of a StatefulSet and of ephemeral
+volumes are checked like claims. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An
+Ingress gets the hint to use an HTTPRoute when the cluster has application addresses. An object that the syncer has
+accepted already gets none.
 
-What the handler cannot read, and what comes while it looks at eight other objects, gets an HTTP error and not an answer,
-because the API server ignores an error but not a denial.
+What the handler cannot read, a review above 256 KiB, and what comes while it looks at eight other objects, gets an HTTP
+error and not an answer, because the API server ignores an error but not a denial.
 
 Enforcement stays where it is: the translator when it syncs, and the host policies. A Pod that is refused still stays
 `Pending` with the reason `FastClusterRejected` and an Event (section 5).
 
 For the console, the syncer writes into its record `syncer-state` which fields are refused now, of which kind and for
-how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them
-every minute with the function that the handler uses. The operator accepts only that form, with fields that the kind has,
-and copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
-without reading the virtual cluster.
+how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them every minute with the
+function that the handler uses. The operator accepts only that form, with fields that the kind has, and copies it to
+`status.refused`. A claim from a template counts as the claim that it is, once it exists. So the cluster page can say "3
+Pods refused: `spec.containers[*].ports[*].hostPort`" without reading the virtual cluster.
 
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
 warnings appear in the output of `kubectl apply`, and with the webhook server stopped the apply succeeds without them.
 
 | What somebody can try | What stops it |
 |---|---|
-| Call the handler from a webhook of their own, with any body | It changes nothing and reads nothing but the body; the body is limited to 3 MiB |
+| Call the handler from a webhook of their own, with any body | It changes nothing and reads nothing but the body; the body is limited to 256 KiB |
 | Put text into a warning that misleads a person or a model that reads it | Warnings are built from field names of Kubernetes types and fixed texts |
 | Fill the status with reasons | The form and the number of entries are checked by the operator |
 

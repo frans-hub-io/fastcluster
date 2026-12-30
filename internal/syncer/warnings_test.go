@@ -93,7 +93,7 @@ func ingress(namespace string) *networkingv1.Ingress {
 }
 
 func testCluster() Cluster {
-	return Cluster{Name: "a", UID: "uid", APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local", StorageClasses: []string{"fast"}, Egress: translate.DefaultEgress()}
+	return Cluster{Name: "a", UID: "uid", APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local", StorageClasses: []string{"fast"}, Egress: internet()}
 }
 
 func post(h http.Handler, body []byte) *httptest.ResponseRecorder {
@@ -137,7 +137,7 @@ func TestWarningsNameTheField(t *testing.T) {
 	h := NewWarnings(testCluster())
 	for key, object := range templated("shop", podSpec(hostNetwork)) {
 		path, kind, _ := strings.Cut(key, "|")
-		if got := ask(t, h, object); !slices.Equal(got, []string{path + ".hostNetwork: not available here; the Pod will not start"}) {
+		if got := ask(t, h, object); !slices.Equal(got, []string{path + ".hostNetwork: not allowed; the Pod will not start"}) {
 			t.Errorf("%s: %q", kind, got)
 		}
 	}
@@ -158,20 +158,20 @@ func TestWarningsNameTheField(t *testing.T) {
 		object  client.Object
 		want    []string
 	}{
-		"nodeName":      {testCluster(), &corev1.Pod{Spec: podSpec(func(s *corev1.PodSpec) { s.NodeName = marker })}, []string{"spec.nodeName: not available here; the Pod will not start"}},
+		"nodeName":      {testCluster(), &corev1.Pod{Spec: podSpec(func(s *corev1.PodSpec) { s.NodeName = marker })}, []string{"spec.nodeName: only the scheduler sets it; the Pod will not start"}},
 		"running Pod":   {testCluster(), accepted(func(p *corev1.Pod) { p.Finalizers = []string{Finalizer} }), nil},
 		"finished Pod":  {testCluster(), accepted(func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }), nil},
 		"priority":      {testCluster(), &corev1.Pod{Spec: podSpec(func(s *corev1.PodSpec) { s.PriorityClassName = marker })}, []string{"spec.priorityClassName: has no effect here"}},
-		"StorageClass":  {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new(marker) }), []string{"spec.storageClassName: not available here; the volume will not be created"}},
-		"no class":      {testCluster(), claim("", marker, func(*corev1.PersistentVolumeClaimSpec) {}), []string{"spec.storageClassName: not available here; the volume will not be created"}},
+		"StorageClass":  {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new(marker) }), []string{"spec.storageClassName: this StorageClass is not available in this cluster; the volume will not be created"}},
+		"no class":      {testCluster(), claim("", marker, func(*corev1.PersistentVolumeClaimSpec) {}), []string{"spec.storageClassName: this StorageClass is not available in this cluster; the volume will not be created"}},
 		"good claim":    {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new("fast") }), nil},
-		"volumeName":    {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName, s.VolumeName = new("fast"), marker }), []string{"spec.volumeName: not available here; the volume will not be created"}},
-		"NetworkPolicy": {testCluster(), fromBlock("", marker), []string{"spec.ingress[0].from[0].ipBlock: not available here; the Pods stay closed for this peer"}},
+		"volumeName":    {testCluster(), claim("", marker, func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName, s.VolumeName = new("fast"), marker }), []string{"spec.volumeName: not supported in this cluster; the volume will not be created"}},
+		"NetworkPolicy": {testCluster(), fromBlock("", marker), []string{"spec.ingress[0].from[0].ipBlock: address blocks outside the cluster cannot be opened as a source; select Pods by label; the Pods stay closed for this peer"}},
 		"LoadBalancer":  {testCluster(), &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, ExternalIPs: []string{marker}}}, []string{"spec.type: has no effect here", "spec.externalIPs: has no effect here"}},
 		"ClusterIP":     {testCluster(), &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP}}, nil},
 		"Ingress":       {testCluster(), ingress(""), []string{"spec: an Ingress has no effect here"}},
 		"routed":        {routed, ingress(""), []string{"spec: an Ingress has no effect here; use an HTTPRoute"}},
-		"route":         {routed, route("", marker, "web--b.apps.example.com"), []string{"spec.hostnames[0]: not available here; the route gets no address"}},
+		"route":         {routed, route("", marker, "web--b.apps.example.com"), []string{"spec.hostnames[0]: must be <cluster>.<domain> or <label>--<cluster>.<domain>; the route gets no address"}},
 		"good route":    {routed, route("", marker, "web--a.apps.example.com"), nil},
 		"no Gateway":    {testCluster(), route("", marker, "web--b.apps.example.com"), nil},
 		"other kind":    {testCluster(), &corev1.ConfigMap{Data: map[string]string{marker: marker}}, nil},
@@ -197,18 +197,71 @@ func TestWarningsRepeatNoValue(t *testing.T) {
 		s.Containers[0].SecurityContext = &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{marker}}}
 	})
 	got := ask(t, h, object)
-	for _, want := range []string{"spec.jobTemplate.spec.template.spec.nodeSelector[*]: ", "...spec.template.spec.containers[0].securityContext.capabilities.add[0]: "} {
+	for _, want := range []string{"spec.jobTemplate.spec.template.spec.nodeSelector[*]: ", "spec.jobTemplate.spec.template.spec.containers[0].securityContext.capabilities.add[0]: "} {
 		if !slices.ContainsFunc(got, func(w string) bool { return strings.HasPrefix(w, want) }) {
 			t.Errorf("no warning %q in %q", want, got)
 		}
 	}
 
-	many := podSpec(nil)
-	many.Containers = nil
+}
+
+func TestWarningsOfLargeObjects(t *testing.T) {
+	h := NewWarnings(testCluster())
+	many := podSpec(func(s *corev1.PodSpec) { s.HostNetwork, s.HostPID = true, true })
 	for i := range 11 {
 		many.Containers = append(many.Containers, corev1.Container{Name: fmt.Sprint(marker, i), Ports: []corev1.ContainerPort{{ContainerPort: 80, HostPort: 80}}})
 	}
-	if got := ask(t, h, &corev1.Pod{Spec: many}); len(got) != maxWarnings+1 || got[maxWarnings] != "and 3 more fields" {
+	const text = ": not allowed; the Pod will not start"
+	if got := ask(t, h, &corev1.Pod{Spec: many}); !slices.Equal(got, []string{"spec.hostNetwork" + text, "spec.hostPID" + text, "spec.containers[*].ports[*].hostPort" + text}) {
+		t.Errorf("%q", got)
+	}
+	many.Containers[1].Ports[0].HostIP = marker
+	probe := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Host: marker}}}
+	many.Containers[1].LivenessProbe, many.Containers[1].ReadinessProbe, many.Containers[1].StartupProbe = probe, probe, probe
+	many.Containers[1].SecurityContext = &corev1.SecurityContext{Privileged: new(true), ProcMount: new(corev1.UnmaskedProcMount), SELinuxOptions: &corev1.SELinuxOptions{User: marker}}
+	if got := ask(t, h, &corev1.Pod{Spec: many}); len(got) != maxWarnings+1 || got[0] != "spec.hostNetwork"+text || got[maxWarnings] != "and 2 more fields" {
+		t.Errorf("%q", got)
+	}
+	if got := shortPath("spec.template.spec.containers", 20); got != "...spec.containers" {
+		t.Error(got)
+	}
+	if got := shortPath("spec.template", 3); got != "...template" {
+		t.Error(got)
+	}
+}
+
+func TestWarningsKeepTheReason(t *testing.T) {
+	spec := podSpec(func(s *corev1.PodSpec) {
+		s.TerminationGracePeriodSeconds, s.Resources = new(int64(100000)), &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+	})
+	want := []string{"spec.terminationGracePeriodSeconds: must not exceed 24 hours; the Pod will not start", "spec.resources: set resources on the containers; the Pod will not start"}
+	if got := ask(t, NewWarnings(testCluster()), &corev1.Pod{Spec: spec}); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestWarningsCoverClaimTemplates(t *testing.T) {
+	h := NewWarnings(testCluster())
+	bad := func(s *corev1.PersistentVolumeClaimSpec) {
+		s.StorageClassName, s.DataSource = new(marker), &corev1.TypedLocalObjectReference{Kind: "PersistentVolumeClaim", Name: marker}
+	}
+	good := func(s *corev1.PersistentVolumeClaimSpec) { s.StorageClassName = new("fast") }
+	volume := func(change func(*corev1.PersistentVolumeClaimSpec)) corev1.PodSpec {
+		return podSpec(func(s *corev1.PodSpec) {
+			s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: claim("", "", change).Spec}}}}}
+		})
+	}
+	want := func(path string) []string {
+		return []string{path + ".dataSource: not supported in this cluster; the volume will not be created", path + ".storageClassName: this StorageClass is not available in this cluster; the volume will not be created"}
+	}
+	set := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: podSpec(nil)}, VolumeClaimTemplates: []corev1.PersistentVolumeClaim{*claim("", "good", good), *claim("", "bad", bad)}}}
+	if got := ask(t, h, set); !slices.Equal(got, want("spec.volumeClaimTemplates[1].spec")) {
+		t.Errorf("%q", got)
+	}
+	if got := ask(t, h, &corev1.Pod{Spec: volume(bad)}); !slices.Equal(got, want("spec.volumes[0].ephemeral.volumeClaimTemplate.spec")) {
+		t.Errorf("%q", got)
+	}
+	if got := ask(t, h, &corev1.Pod{Spec: volume(good)}); len(got) != 0 {
 		t.Errorf("%q", got)
 	}
 }
@@ -216,11 +269,16 @@ func TestWarningsRepeatNoValue(t *testing.T) {
 // TestWarningsNeverDeny sends what the handler cannot read. The API server ignores an HTTP error, but not a denial.
 func TestWarningsNeverDeny(t *testing.T) {
 	h := NewWarnings(testCluster())
-	large := []byte(`{"request":{"uid":"` + strings.Repeat("x", maxReviewBytes) + `"}}`)
+	sized := func(size int) []byte {
+		return []byte(`{"request":{"uid":"u","object":{"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"a":"` + strings.Repeat("x", size) + `"}}}}}`)
+	}
+	if got := post(h, sized(maxWarningBytes-1000)); got.Code != http.StatusOK {
+		t.Errorf("an object below the limit: %d", got.Code)
+	}
 	for name, body := range map[string][]byte{
 		"nothing": nil, "no JSON": []byte("x"), "no request": []byte("{}"), "no object": []byte(`{"request":{"uid":"u"}}`),
 		"unknown kind": []byte(`{"request":{"uid":"u","object":{"apiVersion":"example.com/v1","kind":"X"}}}`),
-		"wrong type":   []byte(`{"request":{"uid":"u","object":{"apiVersion":"v1","kind":"Pod","spec":7}}}`), "too large": large,
+		"wrong type":   []byte(`{"request":{"uid":"u","object":{"apiVersion":"v1","kind":"Pod","spec":7}}}`), "too large": sized(maxWarningBytes),
 	} {
 		if got := post(h, body); got.Code < 400 || strings.Contains(got.Body.String(), "allowed") {
 			t.Errorf("%s: %d %s", name, got.Code, got.Body)
@@ -229,6 +287,13 @@ func TestWarningsNeverDeny(t *testing.T) {
 	empty := []byte(`{"request":{"uid":"u","object":{"apiVersion":"v1","kind":"ReplicationController"}}}`)
 	if got := post(h, empty); got.Code != http.StatusOK {
 		t.Errorf("an object without a spec: %d %s", got.Code, got.Body)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	answer := httptest.NewRecorder()
+	h.ServeHTTP(answer, httptest.NewRequestWithContext(gone, http.MethodPost, "/warnings", bytes.NewReader(empty)))
+	if answer.Code != http.StatusServiceUnavailable {
+		t.Errorf("the caller has gone: %d", answer.Code)
 	}
 	for range maxReviews {
 		h.slots <- struct{}{}
@@ -265,7 +330,7 @@ func listening(config *rest.Config) (client.Client, *listener) {
 	return mustClient(config), l
 }
 
-const suffix = ".hostNetwork: not available here; the Pod will not start"
+const suffix = ".hostNetwork: not allowed; the Pod will not start"
 
 func TestWarningsReachTheDeveloper(t *testing.T) {
 	w := newWorld(t)
@@ -287,7 +352,7 @@ func TestWarningsReachTheDeveloper(t *testing.T) {
 	}
 	for key, object := range stopped {
 		for _, text := range create(object) {
-			if strings.Contains(text, "not available here") {
+			if strings.Contains(text, "; the ") {
 				t.Errorf("%s: a warning without the syncer: %q", key, text)
 			}
 		}
@@ -362,7 +427,7 @@ func TestHandlerAndSyncerNameTheSameFields(t *testing.T) {
 		w.must(developer.Create(t.Context(), object))
 		seen := map[string]bool{}
 		for _, text := range heard.take() {
-			if path, _, ours := strings.Cut(text, ": not available here"); ours {
+			if path, reason, _ := strings.Cut(text, ": "); strings.Contains(reason, "; the ") {
 				seen[translate.AnyIndex(path)] = true
 			}
 		}

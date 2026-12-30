@@ -177,7 +177,7 @@ spec:
                 default:
                   internet: true
                 description: Egress says what the developer's Pods may reach outside
-                  the cluster. The field has no effect yet.
+                  the cluster.
                 properties:
                   allow:
                     description: Allow opens single ranges, private ones included.
@@ -489,6 +489,33 @@ spec:
                 description: LastActivity is when somebody last used the cluster.
                 format: date-time
                 type: string
+              lifetime:
+                description: Lifetime is the lifetime that the operator has seen last.
+                properties:
+                  changedAt:
+                    description: |-
+                      ChangedAt is when the operator first saw this lifetime on a cluster that was created with another one. The cluster
+                      is not deleted in the 24 hours after it.
+                    format: date-time
+                    type: string
+                  idleTimeout:
+                    description: IdleTimeout ends the cluster after this time without
+                      activity and a notice period.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                  maxAge:
+                    description: MaxAge ends the cluster at this age.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: idleTimeout must not be above maxAge
+                  rule: '!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0,
+                    size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith(''d'')
+                    ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) -
+                    1)) * (self.maxAge.endsWith(''d'') ? 24 : 1)'
               observedGeneration:
                 format: int64
                 type: integer

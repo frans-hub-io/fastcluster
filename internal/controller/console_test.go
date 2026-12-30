@@ -4,6 +4,8 @@
 package controller
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
@@ -33,6 +36,64 @@ func TestConsoleReadsOnlyTheKubeconfig(t *testing.T) {
 	refused(t, "read the CA keys", "forbidden", asConsole.Get(ctx, client.ObjectKey{Namespace: system, Name: names.PKISecret}, &corev1.Secret{}))
 	refused(t, "list Secrets", "forbidden", asConsole.List(ctx, &corev1.SecretList{}, client.InNamespace(system)))
 	refused(t, "read a Secret of the developer", "forbidden", asConsole.Get(ctx, client.ObjectKey{Namespace: names.WorkloadNamespace("console"), Name: names.KubeconfigSecret}, &corev1.Secret{}))
+}
+
+func TestConsoleChangesOnlyTheActivityAndTheOwner(t *testing.T) {
+	ctx := t.Context()
+	if err := testenv.InstallConsole(ctx, api, filepath.Join("..", "..")); err != nil {
+		t.Fatal(err)
+	}
+	asConsole, err := client.New(testenv.As(hostConfig, operatorNamespace, "fastcluster-console"), client.Options{Scheme: api.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vc := cluster("console-scope")
+	vc.Labels = map[string]string{"kept": "yes"}
+	vc.Annotations = map[string]string{"example.com/note": "kept"}
+	vc.Finalizers = []string{"example.com/kept"}
+	if err := asConsole.Create(ctx, vc); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = api.Patch(context.Background(), vc, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+		_ = api.Delete(context.Background(), vc)
+	})
+	patch := func(body string, opts ...client.PatchOption) error {
+		return asConsole.Patch(ctx, vc.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(body)), opts...)
+	}
+	const fewerPods = `{"spec":{"budget":{"pods":5}}}`
+	for i := 0; patch(fewerPods, client.DryRunAll) == nil; i++ {
+		if i == 100 {
+			t.Fatal("the policy has no effect")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, body := range []string{
+		`{"metadata":{"annotations":{"fastcluster.franshub.io/last-activity":"2026-01-02T03:04:05Z"}}}`,
+		`{"metadata":{"annotations":{"fastcluster.franshub.io/last-activity":"2026-01-03T03:04:05Z"}}}`,
+		`{"spec":{"owner":{"kind":"User","name":"next@example.com"}}}`,
+	} {
+		if err := patch(body); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	for body, reason := range map[string]string{
+		fewerPods:                          "only the owner",
+		`{"spec":{"team":"payments"}}`:     "only the owner",
+		`{"spec":{"budget":{"cpu":"64"}}}`: "only the owner",
+		`{"metadata":{"annotations":{"example.com/note":"changed"}}}`:                                    "only the annotation",
+		`{"metadata":{"annotations":{"example.com/note":null}}}`:                                         "only the annotation",
+		`{"metadata":{"annotations":{"example.com/new":"x"}}}`:                                           "only the annotation",
+		`{"metadata":{"labels":{"kept":"no"}}}`:                                                          "may not change labels",
+		`{"metadata":{"labels":{"new":"x"}}}`:                                                            "may not change labels",
+		`{"metadata":{"finalizers":null}}`:                                                               "may not change labels",
+		`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"x","uid":"x"}]}}`: "may not change labels",
+	} {
+		refused(t, body, reason, patch(body))
+	}
+	if err := api.Patch(ctx, vc.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"kept":"no"}}}`))); err != nil {
+		t.Errorf("an administrator: %v", err)
+	}
 }
 
 func TestEventsFollowTheReadyCondition(t *testing.T) {

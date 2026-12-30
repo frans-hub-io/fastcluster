@@ -123,7 +123,7 @@ func asSyncer(config *rest.Config) *rest.Config {
 }
 
 // The tests of several worktrees can run on one machine, so the ports of the syncer are chosen at the start.
-var webhookAddress, streamingAddress = freeAddress(20000), freeAddress(25000)
+var webhookAddress, streamingAddress, keysAddress = freeAddress(20000), freeAddress(25000), freeAddress(15000)
 
 // freeAddress returns a free port of the 5000 above first. They are below the range that the system gives to outgoing
 // connections, which could take the port while no syncer runs.
@@ -154,12 +154,12 @@ func writeFiles(dir string) error {
 	for key, data := range controlplane.AdmissionFiles(dir, webhookAddress, root["serving-ca.crt"], pki.KeyPair{Cert: server["webhook-client.crt"], Key: server["webhook-client.key"]}, true) {
 		files[controlplane.AdmissionPaths()[key]] = data
 	}
-	syncer, err := controlplane.SyncerSecret(vc, addresses, root, nil, now)
+	syncer, err := controlplane.SyncerSecret(vc, addresses, nil, root, nil, now)
 	if err != nil {
 		return err
 	}
 	maps.Copy(files, syncer)
-	developer, err := controlplane.DeveloperSecret(vc, root, nil, now)
+	developer, err := controlplane.DeveloperSecret(vc, controlplane.Settings{}, root, nil, now)
 	if err != nil {
 		return err
 	}
@@ -203,6 +203,12 @@ type world struct {
 	fault atomic.Pointer[func(verb string, obj client.Object, host bool) error]
 }
 
+// internet is what a cluster without spec.egress gets.
+func internet() []translate.Allowance {
+	allowed, _ := controlplane.Egress(&v1alpha1.VirtualCluster{}, controlplane.Settings{}, nil)
+	return allowed
+}
+
 func newWorld(t *testing.T) *world {
 	if !haveServers {
 		t.Skip("needs API servers")
@@ -211,12 +217,12 @@ func newWorld(t *testing.T) *world {
 	w := &world{T: t, host: hostAPI, virtual: virtualAPI, namespace: fmt.Sprintf("shop-%d", n), stop: func() {}}
 	w.budget.Store(-1)
 	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local",
-		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast", Egress: translate.DefaultEgress()}
+		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast", Egress: internet()}
 	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	vc.Spec.Isolation.PodSecurity = "baseline"
 	vc.Spec.Budget = v1alpha1.Budget{CPU: resource.MustParse("100"), Memory: resource.MustParse("100Gi"), Storage: resource.MustParse("10Gi"), EphemeralStorage: resource.MustParse("200Gi"), Pods: 100}
 	var objects []client.Object
-	for _, ns := range controlplane.Namespaces(vc, controlplane.Settings{}, translate.DefaultEgress()) {
+	for _, ns := range controlplane.Namespaces(vc, controlplane.Settings{}, w.Egress) {
 		objects = append(objects, ns)
 	}
 	objects = append(objects, controlplane.Quota(vc), controlplane.Limits(vc), controlplane.WorkloadServiceAccount(vc),
@@ -299,7 +305,7 @@ func (w *world) start() {
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	w.must(err)
-	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress}, func(h, v Side) (Side, Side) {
+	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress, KeysAddress: keysAddress}, func(h, v Side) (Side, Side) {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)

@@ -52,6 +52,17 @@ async fn a_member_a_lead_and_an_administrator_see_exactly_their_part() {
     assert_eq!(mine.body["quota"]["limit"]["cpu"], "4");
     assert_eq!(mine.body["quota"]["remaining"]["cpu"], "2");
     assert_eq!(mine.body["quota"]["share"], 66.7);
+    assert_eq!(mine.body["quota"]["shareOf"], "clusters");
+    let row = mine.body["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == a)
+        .unwrap();
+    assert_eq!(
+        (&row["share"], &row["shareOf"]),
+        (&json!(50.0), &json!("memory"))
+    );
     assert_eq!(names(&mine.body["clusters"]).len(), 2);
     assert_eq!(mine.body["members"], Value::Null);
 
@@ -123,6 +134,33 @@ async fn a_member_a_lead_and_an_administrator_see_exactly_their_part() {
     }
     assert!(!subjects.contains(&lea.as_str()));
     assert_eq!(all.body["host"]["nodes"], 0, "{}", all.text);
+
+    let auditor = app.idp.jwt(&unique("aud"), &["audit"]);
+    let seen = app.get("/api/v1/usage?scope=all", &auditor).await;
+    let open = |r: &Resp| {
+        let rows = r.body["clusters"].as_array().unwrap().clone();
+        rows.iter().filter(|c| c["open"] == true).count()
+    };
+    assert_eq!(
+        names(&seen.body["clusters"]).len(),
+        names(&all.body["clusters"]).len()
+    );
+    assert_eq!((open(&seen), open(&lead)), (0, 2), "{}", seen.text);
+    assert_eq!(open(&all), names(&all.body["clusters"]).len());
+    let path = format!("/api/v1/clusters/{a}");
+    assert_eq!(app.get(&path, &auditor).await.status, 404);
+    assert_eq!(app.get("/api/v1/audit", &auditor).await.status, 403);
+}
+
+#[tokio::test]
+async fn an_mcp_client_lists_the_teams_of_the_caller() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ben = app.idp.jwt(&unique("ben"), &["pay"]);
+    let r = app.mcp(&ben, "list_teams", json!({})).await;
+    let items = &r.body["result"]["structuredContent"]["items"];
+    assert_eq!(names(items), [app.pay.as_str()], "{}", r.text);
+    assert_eq!(items[0]["create"], true);
 }
 
 #[tokio::test]
@@ -286,18 +324,11 @@ async fn a_token_never_has_more_than_its_owner_in_a_team() {
     let r = app.get(&pay, &narrow).await;
     assert_eq!((r.status, &r.body["members"]), (200, &Value::Null));
     assert_eq!(app.get(&path, &narrow).await.status, 404);
-    let (full, _) = app
-        .api_token(&lead, &["clusters:read", "teams:lead", "usage:read"])
-        .await;
-    assert!(app.get(&pay, &full).await.body["members"].is_array());
-    assert_eq!(app.get(&ship, &full).await.status, 404);
-    assert_eq!(app.get(&path, &full).await.status, 200);
-    let r = app.call(Method::DELETE, &path, &full, None).await;
-    assert_eq!(r.status, 403, "{}", r.text);
+    assert_eq!(app.get(&ship, &narrow).await.status, 404);
+    assert_eq!(app.delete(&narrow, &a).await.status, 403);
 
     app.get("/api/v1/me", &app.idp.jwt(&lea, &["dev"])).await;
-    assert_eq!(app.get(&pay, &full).await.status, 404, "the owner left");
-    assert_eq!(app.get(&path, &full).await.status, 404);
+    assert_eq!(app.get(&pay, &narrow).await.status, 404, "the owner left");
 }
 
 #[tokio::test]

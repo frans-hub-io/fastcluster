@@ -31,7 +31,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 17);
+    assert_eq!(seen, 18);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -151,12 +151,9 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
         .await;
     assert_eq!(r.body["error"]["data"]["code"], "forbidden", "{}", r.text);
     let (agent, _) = app
-        .api_token(
-            &admin,
-            &["clusters:read", "clusters:admin", "clusters:connect"],
-        )
+        .api_token(&admin, &["clusters:read", "clusters:connect"])
         .await;
-    assert_eq!(app.kubeconfig(&agent, &name).await.status, 403);
+    assert_eq!(app.kubeconfig(&agent, &name).await.status, 404);
     assert_eq!(app.kubeconfig(&carol, &name).await.status, 200);
     let r = app
         .call(
@@ -167,12 +164,18 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
         )
         .await;
     assert_eq!(r.status, 202, "{}", r.text);
-    assert_eq!(
-        app.get(&format!("/api/v1/clusters/{name}"), &carol)
+    let mut status = 0;
+    for _ in 0..200 {
+        status = app
+            .get(&format!("/api/v1/clusters/{name}"), &carol)
             .await
-            .status,
-        404
-    );
+            .status;
+        if status == 404 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
@@ -190,9 +193,7 @@ async fn the_owner_is_set_by_the_server() {
         r.text
     );
     let admin = app.idp.jwt(&unique("root"), &["ops"]);
-    let (agent, _) = app
-        .api_token(&admin, &["clusters:create", "clusters:admin"])
-        .await;
+    let (agent, _) = app.api_token(&admin, &["clusters:create"]).await;
     for t in [agent.as_str(), STATIC_ADMIN] {
         let r = app.post("/api/v1/clusters", t, other.clone()).await;
         assert_eq!(
@@ -431,11 +432,7 @@ async fn only_the_kubeconfig_of_this_cluster_is_returned() {
         .await;
     assert_eq!((r.status, code(&r)), (501, "kubeconfig_kind_unavailable"));
 
-    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
-    sqlx::query("alter table platform_audit rename to hidden_audit")
-        .execute(&pool)
-        .await
-        .unwrap();
+    app.break_audit().await;
     let r = app.kubeconfig(&gina, &name).await;
     assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
     assert!(!r.text.contains(&good.key_data));
@@ -566,7 +563,7 @@ async fn mcp_refuses_foreign_origins_hosts_and_cookies() {
         .request(Method::POST, "/mcp", &base, Some(call.clone()))
         .await;
     assert_eq!(ok.status, 200, "{}", ok.text);
-    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(ok.body["result"]["tools"].as_array().unwrap().len(), 9);
     let mut foreign = base.to_vec();
     foreign.push(("origin", "https://evil.example.com"));
     let r = app
@@ -770,6 +767,16 @@ async fn failed_authentication_is_rate_limited() {
     }
     assert!((9..=10).contains(&limited), "{limited}");
     assert!(app.audit_events("auth.denied").await.len() <= 31);
+
+    let nina = app.idp.jwt(&unique("nina"), &["dev"]);
+    let r = app.get("/api/v1/me", &nina).await;
+    assert_eq!(r.status, 200, "a valid caller of the address: {}", r.text);
+    let r = app.get("/api/v1/me", "wrong-token-value").await;
+    assert_eq!(r.status, 429);
+    let r = app
+        .request(Method::GET, "/api/v1/me", &[("cookie", "theme=dark")], None)
+        .await;
+    assert_eq!(r.status, 401, "a request without a credential: {}", r.text);
 }
 
 #[tokio::test]
@@ -786,7 +793,7 @@ async fn a_created_cluster_has_its_storage_classes_and_leaves_no_volumes() {
             "Delete",
             json!([{"name": "fast", "default": true}, {"name": "bulk", "default": false}]),
         ),
-        ("keep", "Retain", json!([])),
+        ("bare", "Delete", json!([])),
     ] {
         let name = unique("vol");
         let r = app
@@ -814,4 +821,166 @@ async fn a_created_cluster_has_its_storage_classes_and_leaves_no_volumes() {
         let answer = &r.body["result"]["structuredContent"];
         assert_eq!(answer["volumes"], volumes, "{}", r.text);
     }
+}
+
+#[tokio::test]
+async fn a_token_loses_the_groups_of_its_owner_on_every_replica() {
+    let env = env_or_skip!();
+    let a = env.app().await;
+    let b = env.replica(&a.database, &a.idp).await;
+    let erin = unique("erin");
+    let viewer = a.idp.jwt(&erin, &["view"]);
+    assert_eq!(a.get("/api/v1/me", &viewer).await.status, 200);
+    let developer = a.idp.jwt(&erin, &["dev", "view"]);
+    let name = unique("two");
+    assert_eq!(b.create(&developer, &name).await.status, 201);
+    b.operator(&name, None, None).await;
+    let (token, _) = b
+        .api_token(
+            &developer,
+            &["clusters:read", "clusters:connect", "clusters:create"],
+        )
+        .await;
+    assert_eq!(b.kubeconfig(&token, &name).await.status, 200);
+    let viewer = a.idp.jwt(&erin, &["view"]);
+    assert_eq!(a.get("/api/v1/me", &viewer).await.status, 200);
+    for app in [&a, &b] {
+        assert_eq!(app.kubeconfig(&token, &name).await.status, 403);
+        assert_eq!(app.create(&token, &unique("two")).await.status, 403);
+        assert_eq!(app.get("/api/v1/clusters", &token).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn no_token_reaches_beyond_the_clusters_of_its_owner() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let root = unique("root");
+    let admin = app.idp.jwt(&root, &["ops"]);
+    let vic = app.idp.jwt(&unique("vic"), &["dev"]);
+    let (foreign, own) = (unique("theirs"), unique("mine"));
+    assert_eq!(app.create(&vic, &foreign).await.status, 201);
+    app.api_token(&vic, &["clusters:read"]).await;
+    let excluded = [
+        "clusters:admin",
+        "tokens:admin",
+        "audit:read",
+        "teams:lead",
+        "usage:read",
+    ];
+    let info = app.get("/api/v1/info", &admin).await;
+    let offered: Vec<_> = info.body["tokens"]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(offered.contains(&"clusters:connect"));
+    for p in excluded {
+        assert!(!offered.contains(&p), "{p}");
+        let body = json!({"name": "x", "permissions": ["clusters:read", p]});
+        let r = app.post("/api/v1/tokens", &admin, body).await;
+        assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+        assert!(r.text.contains("a token cannot carry"), "{}", r.text);
+    }
+
+    let (token, _) = app
+        .api_token(
+            &admin,
+            &[
+                "clusters:read",
+                "clusters:create",
+                "clusters:delete",
+                "tokens:read",
+            ],
+        )
+        .await;
+    app.sql("update console_token_grants set permissions = permissions || array['clusters:admin', 'tokens:admin', 'audit:read', 'teams:lead', 'usage:read']")
+        .await;
+    assert_eq!(app.create(&token, &own).await.status, 201);
+    app.cached(&[&foreign, &own]).await;
+    assert_eq!(app.get("/api/v1/audit", &token).await.status, 403);
+    let all = "/api/v1/usage?scope=all";
+    assert_eq!(app.get(all, &token).await.status, 404);
+    assert_eq!(app.delete(&token, &foreign).await.status, 404);
+    let tokens = app.get("/api/v1/tokens", &token).await;
+    let items = tokens.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{}", tokens.text);
+    assert_eq!(items[0]["permissions"].as_array().unwrap().len(), 4);
+
+    let usage = app.get("/api/v1/usage", &token).await;
+    assert_eq!(usage.body["quota"]["granted"]["clusters"], 1);
+    let r = app.mcp(&token, "get_usage", json!({})).await;
+    let v = &r.body["result"]["structuredContent"];
+    assert_eq!(v["scope"], format!("owner:{root}"), "{}", r.text);
+    for t in [&admin, STATIC_ADMIN] {
+        assert_eq!(app.get("/api/v1/audit", t).await.status, 200);
+        assert_eq!(app.get(all, t).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn only_an_administrator_revokes_all_tokens_of_somebody_else() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let (pat, quinn) = (unique("pat"), unique("quinn"));
+    let pat_t = app.idp.jwt(&pat, &["dev"]);
+    let quinn_t = app.idp.jwt(&quinn, &["dev"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let (one, _) = app.api_token(&pat_t, &["clusters:read"]).await;
+    let (two, _) = app.api_token(&pat_t, &["clusters:read"]).await;
+    let (other, _) = app
+        .api_token(&quinn_t, &["clusters:read", "tokens:write"])
+        .await;
+    let path = format!("/api/v1/tokens?owner={pat}");
+    for t in [&quinn_t, &other] {
+        let r = app.call(Method::DELETE, &path, t, None).await;
+        assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+    }
+    let r = app
+        .call(Method::DELETE, "/api/v1/tokens", &admin, None)
+        .await;
+    assert_eq!(r.status, 400, "{}", r.text);
+    assert_eq!(app.get("/api/v1/me", &one).await.status, 200);
+    let r = app.call(Method::DELETE, &path, &admin, None).await;
+    assert_eq!(r.body, json!({"revoked": 2}), "{}", r.text);
+    for (t, status) in [(&one, 401), (&two, 401), (&other, 200)] {
+        assert_eq!(app.get("/api/v1/me", t).await.status, status);
+    }
+    let events = app.audit_events("token.revoke").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["detail"]["owner"], pat);
+    assert_eq!(events[0]["detail"]["ids"].as_array().unwrap().len(), 2);
+    let own = format!("/api/v1/tokens?owner={quinn}");
+    let r = app.call(Method::DELETE, &own, &quinn_t, None).await;
+    assert_eq!(r.body, json!({"revoked": 1}), "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_change_to_a_foreign_cluster_needs_its_audit_record() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let rita = app.idp.jwt(&unique("rita"), &["dev", "pay"]);
+    let admin = app.idp.jwt(&unique("root"), &["ops"]);
+    let lead = app.idp.jwt(&unique("lea"), &["pay-lead"]);
+    let (name, second) = (unique("aud"), unique("aud"));
+    for n in [&name, &second] {
+        assert_eq!(app.create_in(&rita, n, &app.pay).await.status, 201);
+    }
+    assert_eq!(app.delete(&lead, &second).await.status, 202);
+    assert_eq!(app.audit_events("cluster.delete").await.len(), 1);
+    app.break_audit().await;
+    let path = format!("/api/v1/clusters/{name}");
+    for t in [&admin, &lead, STATIC_ADMIN] {
+        for r in [
+            app.delete(t, &name).await,
+            app.post(&format!("{path}/keep"), t, json!({})).await,
+        ] {
+            assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
+        }
+    }
+    let r = app.get(&path, &rita).await;
+    assert_eq!(r.body["deleting"], false, "{}", r.text);
+    assert_eq!(r.body["lastActivity"], Value::Null, "{}", r.text);
+    assert_eq!(app.delete(&rita, &name).await.status, 202, "their own");
 }

@@ -11,16 +11,21 @@ FransHub products. It uses the shared `franshub-platform` crates for sign-in, to
 when each cluster last had a Pod. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
-It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`).
+It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`). When the
+identity provider has a certificate of a private CA, `console.oidc.caKey` names the key of `console.oidc.existingSecret` that
+holds the CA as PEM.
 
 ## 2. Host rights
 
 | Right | Reason |
 |---|---|
 | `virtualclusters`: get, list, watch, create, patch, delete | The product itself |
-| `events`: get, list in the namespace `default`, where Kubernetes keeps events of cluster-scoped objects | The history shown for a cluster |
-| `nodes`: list | The allocatable total that administrators see on the usage page |
+| `events`: list in the namespace `default`, where Kubernetes keeps events of cluster-scoped objects | The history shown for a cluster |
+| `nodes`: list. Left out with `console.hostCapacity: false` | The allocatable total that administrators see on the usage page |
 | `secrets`: get, only the name `kubeconfig`, by a RoleBinding that the operator creates in each `vc-<name>-system` | The temporary kubeconfig |
+
+Kubernetes cannot limit `patch` to some fields, so the chart brings the admission policy `<console>-scope`. At a change of a
+`VirtualCluster` by the console it allows only the annotation `fastcluster.franshub.io/last-activity` and `spec.owner`.
 
 The console cannot read any other Secret, in particular no CA key, and has no rights in workload namespaces. It never
 connects to a virtual API server.
@@ -46,22 +51,33 @@ virtual cluster it gives no rights: the kubeconfig belongs to the group `fastclu
   one from an administrator, which is audited with both names.
 - An administrator can delete any cluster but cannot fetch somebody else's kubeconfig.
 - A cluster of somebody else answers `404`, the same as one that does not exist.
+- The built-in role `auditor` has `clusters:read` and `usage:read`. Bound globally, it shows the usage of everybody and opens
+  no cluster of somebody else, so the interface shows those names without a link. It does not read the audit log.
+- `teams:lead` needs a team. The console does not start when a role with it, but without `clusters:admin`, is bound globally.
+- Deleting or keeping a cluster of somebody else is recorded before it happens and fails when that is not possible, like the
+  download of a kubeconfig. The owner's own changes go on.
 
 ### Self-service stays inside a budget
 
 Developers choose a **profile**, not free numbers. The administrator defines profiles in the configuration: name, budget,
 largest age, versions, storage classes, and what happens to volumes. A profile with storage names at least one class, because
 a cluster without classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the
-default of the resource, unless the profile says `volumes: Retain`. `limits.clustersPerOwner` and `limits.totalPerOwner`
+default of the resource. A profile with `volumes: Retain` is refused at start, because kept volumes count against no limit; an
+administrator can create such a cluster with `kubectl`. `limits.clustersPerOwner` and `limits.totalPerOwner`
 (CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL,
-so parallel requests cannot pass it together.
+so parallel requests cannot pass it together. What needs no lock (permission, name, profile, team) is refused before it.
+
+A name is 1 to 40 lowercase letters, digits and single dashes, starts and ends with a letter or digit, and does not end with
+`-system`. A taken name answers `name_taken`, or `already_yours` when the cluster is the caller's own. When the Kubernetes API
+does not answer a create in time, the console looks for the cluster and reports success if it is there.
 
 ### Lifetime
 
-The profile sets it, not the caller. `maxAge` becomes `spec.lifetime.maxAge`: the cluster is deleted at that
-age and nothing moves the end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs the cluster, at
-most once in five minutes. `idleTimeout` of a profile is checked but not yet passed to the operator, so the
-interface shows no such deadline.
+The profile sets it, not the caller. `maxAge` becomes `spec.lifetime.maxAge`: the cluster is deleted at that age and
+nothing moves the end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs
+the cluster, at most once in five minutes. `idleTimeout` of a profile is checked but not yet passed to the operator, so
+the interface shows no such deadline and no **Keep** button. `features.keep` of `GET /api/v1/info` switches both on; REST
+and MCP have the action already.
 
 ## 4. Kubeconfig
 
@@ -77,8 +93,18 @@ says when it expires. It is never shown in a log, an audit event or an error.
 
 Created on the **Tokens** page for MCP and the REST API. The value has the prefix `fc_`, is shown once and stored as a SHA-256
 hash. Every token has an expiry date, a name and a subset of its owner's permissions. `clusters:connect` is not selected by
-default. A token never outlives the rights of its owner; revoking works at once on the replica that serves the request and
-on others within the cache time. The page also shows a ready MCP client configuration.
+default. Revoking works at once on the replica that serves the request and on others within the cache time. The page also shows
+a ready MCP client configuration.
+
+- **Only the owner's own reach.** A token never carries `clusters:admin`, `tokens:admin`, `audit:read`, `usage:read` or
+  `teams:lead`. It is checked when a token is created and again whenever one is used. The usage of the owner stays readable with
+  every token. The automation of administrators uses static tokens from the configuration.
+- **Groups.** A token keeps the groups its owner had when creating it and gains none. Every request that the owner makes while
+  signed in removes the groups they no longer have, on every replica.
+- **Revoking for somebody else.** `tokens:admin` revokes one token or all active tokens of a person.
+
+A failed authentication counts against the client address, and above `server.authFailuresPerMinute` the answer is `429`. A
+valid credential from the same address keeps working.
 
 ## 6. MCP
 
@@ -89,6 +115,7 @@ on others within the cache time. The page also shows a ready MCP client configur
 | `list_profiles` | no | `clusters:read` |
 | `list_clusters`, `get_cluster` (status, budget use, conditions, events) | no | `clusters:read` |
 | `get_usage` (scope) | no | the rights of the scope, section 11 |
+| `list_teams` | no | a sign-in or token; shows the teams of the caller |
 | `create_cluster` (name, profile, team) | yes | `clusters:create` |
 | `keep_cluster` (name) | yes | `clusters:update` |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
@@ -107,7 +134,8 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (state, budget use, conditions, events, kubeconfig, keep, delete), New cluster, Tokens, Audit, About.
+Pages: Clusters, Cluster (state, budget use, conditions, events, kubeconfig, delete), New cluster, Tokens, Usage, Overview,
+Audit, About. Long lists have pages of 25. On phones a cluster takes two lines of the list.
 Dark by default with a remembered light theme, usable from 360 px width, checked with Playwright and axe.
 
 ## 9. REST API
@@ -123,10 +151,15 @@ Dark by default with a remembered light theme, usable from 360 px width, checked
 | `POST /api/v1/clusters/{name}/kubeconfig` | `{"kind": "signin"}` or `{"kind": "temporary"}`. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
+| `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |
 
 Metrics, health and readiness listen on a separate port.
+
+The lists come from a watch. Every 20 seconds the console compares what it holds with the Kubernetes API. When they have not
+agreed for more than a minute, the answers of clusters and usage carry `staleSince` and the interface says so. Readiness does
+not change, because everything that reads directly, such as deleting a cluster or revoking a token, still works.
 
 ## 10. Stages
 
@@ -163,6 +196,8 @@ interface and stored in PostgreSQL), requests for more and their approval, histo
 
 - `spec.team` of a `VirtualCluster` is optional. It can be set once and never changes after that. The console sets it from the choice of the caller, who needs
   `clusters:create` in that team. Without a team a cluster counts against the owner only, and needs `clusters:create` globally.
+  With `limits.requireTeam: true` a cluster without a team is refused for everybody. The interface asks for the choice
+  whenever the caller has a team, and has no silent default.
 - A team is a scope of the access bindings, so an OIDC group maps to a team and a role in it. It exists as soon as a binding names
   it; `scopes: ["*"]` means every such team. A global binding gives no rights in teams, except to an administrator.
 - Role `team-lead`: `clusters:read`, `clusters:update`, `clusters:delete`, `usage:read` and `teams:lead` in the team.
@@ -176,7 +211,7 @@ interface and stored in PostgreSQL), requests for more and their approval, histo
 ### Where limits come from
 
 Defaults for owners and teams are chart values: `limits.clustersPerOwner`, `limits.totalPerOwner`, `limits.clustersPerTeam`,
-`limits.totalPerTeam`, and `limits.teams.<name>` for one team. A limit below the granted amount blocks new clusters and stops
+`limits.totalPerTeam`, and `limits.teams.<name>` for one team. A cluster that is being deleted counts until it is gone. A limit below the granted amount blocks new clusters and stops
 nothing that runs. A refusal names the limit and whose it is.
 
 Deferred: an administrator can set another limit for one person or team in the interface,
@@ -191,12 +226,12 @@ administrators; a request for a team goes to administrators only. Nobody approve
 
 | Place | Content |
 |---|---|
-| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
+| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share, which names its resource; end and "no Pod since" of each cluster; what the schedulable nodes can allocate, shared with other workloads of the host; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
 | **Usage**, history (deferred) | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
 | **Usage**, a person or team | Their clusters, the limit and its origin. Deferred: requests |
-| **Clusters** | Columns team and used share, filters by team, owner and state, sorting |
+| **Clusters** | Columns team and used share, search by name, filters by team, owner and state, sorting |
 | **New cluster** | What is left for the person and the team before and after, and which limit refuses |
-| **Overview** for administrators | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %. Deferred: open requests |
+| **Overview** for administrators and auditors | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %; ten of each and a link to all. Deferred: open requests |
 
 Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
 adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and person are not

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +22,7 @@ type Settings struct {
 	HostAPIPorts []int
 	// HostCIDRs are the Pod and node ranges of the host.
 	HostCIDRs []string
-	// ConsoleURL is the public URL of the console. Empty means no console.
+	// ConsoleURL is the public URL of the console, as ParseConsoleURL returns it. Empty means no console.
 	ConsoleURL string
 	// APIGateway carries the addresses of virtual API servers, AppGateway those of applications.
 	APIGateway, AppGateway Gateway
@@ -79,12 +80,40 @@ func ParseGateway(listener, domain, pods string) (Gateway, error) {
 	return Gateway{Listener: l, Domain: domain, PodNamespace: namespace, Pods: selector}, nil
 }
 
+// ParseConsoleURL returns the origin of the console in the form that browsers use. Tokens carry it, so both sides must
+// write it the same way.
+func ParseConsoleURL(text string) (string, error) {
+	if text == "" {
+		return "", nil
+	}
+	u, err := url.Parse(text)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "https" {
+		return "", fmt.Errorf("%q does not start with https://; virtual API servers accept credentials only from an https issuer", text)
+	}
+	if u.Host == "" || u.User != nil || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%q is not an origin such as https://console.example.com", text)
+	}
+	host := strings.ToLower(u.Hostname())
+	if address, err := netip.ParseAddr(host); err == nil && address.Is6() && address.Zone() == "" {
+		host = "[" + address.String() + "]"
+	} else if len(validation.IsDNS1123Subdomain(host)) > 0 {
+		return "", fmt.Errorf("%q has no valid host name", text)
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host += ":" + port
+	}
+	return "https://" + host, nil
+}
+
 // ParseCIDRs reads network addresses, separated by commas.
 func ParseCIDRs(text string) ([]string, error) {
 	var out []string
 	for _, item := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' }) {
 		prefix, err := netip.ParsePrefix(item)
-		if err != nil || prefix != prefix.Masked() {
+		if err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
 			return nil, fmt.Errorf("%q is not a network address", item)
 		}
 		out = append(out, prefix.String())

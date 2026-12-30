@@ -1,11 +1,14 @@
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use franshub_http::ApiError;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Event, Node, Secret};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{WatchStreamExt, watcher};
@@ -21,6 +24,10 @@ const PAGE: u32 = 500;
 /// Kubernetes keeps the events of cluster-scoped objects here.
 const EVENTS_NAMESPACE: &str = "default";
 const MAX_EVENTS: u32 = 500;
+const CHECK_EVERY: Duration = Duration::from_secs(20);
+/// How long a change may take from the API server into the cache.
+const CACHE_DELAY: Duration = Duration::from_secs(1);
+const STALE_AFTER: Duration = Duration::from_secs(60);
 const CAPACITY_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,7 +138,14 @@ pub struct Clusters {
     client: kube::Client,
     store: Store<VirtualCluster>,
     ready: Arc<AtomicBool>,
+    confirmed: Arc<Mutex<Instant>>,
+    stale_after: Duration,
     capacity: CachedCapacity,
+}
+
+fn version(meta: &ObjectMeta) -> u64 {
+    let raw = meta.resource_version.as_deref();
+    raw.and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 impl Clusters {
@@ -145,6 +159,7 @@ impl Clusters {
         let ready = Arc::new(AtomicBool::new(false));
         let flag = ready.clone();
         let reader = store.clone();
+        let stopped = stop.clone();
         tokio::spawn(async move {
             if reader.wait_until_ready().await.is_ok() {
                 flag.store(true, Ordering::SeqCst);
@@ -162,12 +177,93 @@ impl Clusters {
                 _ = run => {}
             }
         });
-        Self {
+        let clusters = Self {
             client,
             store,
             ready,
+            confirmed: Arc::new(Mutex::new(Instant::now())),
+            stale_after: STALE_AFTER,
             capacity: Arc::default(),
+        };
+        let checked = clusters.clone();
+        tokio::spawn(async move {
+            let run = async {
+                loop {
+                    tokio::time::sleep(CHECK_EVERY).await;
+                    checked.check().await;
+                }
+            };
+            tokio::select! {
+                _ = stopped.cancelled() => {}
+                _ = run => {}
+            }
+        });
+        clusters
+    }
+
+    pub fn with_stale_after(mut self, limit: Duration) -> Self {
+        self.stale_after = limit;
+        self
+    }
+
+    /// Compares the cache with a fresh list. A watch that hangs reports no error, so its errors alone would not tell.
+    pub async fn check(&self) {
+        let current = match self.versions().await {
+            Ok((listed, at)) => {
+                tokio::time::sleep(CACHE_DELAY).await;
+                let cached: HashMap<String, u64> = self
+                    .store
+                    .state()
+                    .iter()
+                    .map(|vc| {
+                        let uid = vc.metadata.uid.clone().unwrap_or_default();
+                        (uid, version(&vc.metadata))
+                    })
+                    .collect();
+                listed
+                    .iter()
+                    .all(|(uid, v)| cached.get(uid).is_some_and(|c| c >= v))
+                    && cached
+                        .iter()
+                        .all(|(uid, v)| listed.contains_key(uid) || *v > at)
+            }
+            Err(_) => false,
+        };
+        let mut confirmed = self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
+        if current {
+            *confirmed = Instant::now();
+        } else {
+            tracing::warn!("the cached clusters differ from those of the Kubernetes API");
         }
+        metrics::gauge!("fastcluster_console_cache_age_seconds")
+            .set(confirmed.elapsed().as_secs_f64());
+    }
+
+    async fn versions(&self) -> Result<(HashMap<String, u64>, u64), KubeError> {
+        let api = self.api();
+        let mut params = ListParams::default().limit(PAGE);
+        let mut all = HashMap::new();
+        loop {
+            let page = call(api.list_metadata(&params)).await?;
+            all.extend(page.items.into_iter().map(|o| {
+                let v = version(&o.metadata);
+                (o.metadata.uid.unwrap_or_default(), v)
+            }));
+            match page.metadata.continue_.filter(|c| !c.is_empty()) {
+                Some(c) => params = params.continue_token(&c),
+                None => {
+                    let at = page.metadata.resource_version.as_deref();
+                    return Ok((all, at.and_then(|v| v.parse().ok()).unwrap_or(0)));
+                }
+            }
+        }
+    }
+
+    /// Since when the cache may be out of date; `None` while it is at most a minute old.
+    pub fn stale_since(&self) -> Option<DateTime<Utc>> {
+        let confirmed = *self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
+        let age = confirmed.elapsed();
+        (age > self.stale_after).then(|| Utc::now() - age)
     }
 
     pub fn ready(&self) -> bool {

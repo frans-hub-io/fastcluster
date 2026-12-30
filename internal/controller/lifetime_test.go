@@ -334,27 +334,200 @@ func TestClockJumps(t *testing.T) {
 	a := newAging(t, "clock", "10d", "60d")
 	server := a.created.Add(day)
 	a.ServerNow = func(context.Context) (time.Time, error) { return server, nil }
-	a.alive(100 * day) // MaxAge by a wrong clock.
-	a.alive(20 * day)  // The notice begins by a wrong clock,
-	a.alive(21 * day)  // and is over by a wrong clock.
-	vc := a.alive(day) // The clock is right again.
-	a.wantEnd(vc, v1alpha1.ExpiryIdle, 10*day)
-	if vc.Status.IdleNoticeSince != nil {
-		t.Error("the notice of the wrong clock stayed")
+	held := func(vc *v1alpha1.VirtualCluster, what, why string) {
+		t.Helper()
+		if text := a.expiring(vc); !strings.Contains(text, what) || !strings.Contains(text, why) || a.heard("Expiring") != 1 {
+			t.Errorf("the owner reads %q, or there is not one event", text)
+		}
 	}
-	a.alive(20 * day)
-	vc = a.alive(9*day + time.Hour) // The notice of the wrong clock began in the future.
-	if !vc.Status.IdleNoticeSince.Time.Equal(a.now.Truncate(time.Second)) {
-		t.Errorf("notice since %s", vc.Status.IdleNoticeSince)
+	held(a.alive(100*day), "is over, but it is not deleted", "clocks") // MaxAge by a wrong clock.
+	a.writes.Store(0)
+	a.alive(100*day + time.Minute)
+	if n := a.writes.Load(); n != 0 || a.heard("Expiring") != 0 {
+		t.Errorf("%d writes for a deletion that is still held back", n)
+	}
+	vc := a.alive(20 * day)
+	held(vc, "cannot start", "clocks")
+	if vc.Status.IdleNoticeSince != nil {
+		t.Error("a notice began by a wrong clock")
+	}
+	vc = a.alive(day) // The clock is right again.
+	a.wantEnd(vc, v1alpha1.ExpiryIdle, 10*day)
+	if a.expiring(vc) != "" {
+		t.Error("the text of the wrong clock stayed")
 	}
 	a.alive(-5 * day)
 	a.wantEnd(a.alive(2*day), v1alpha1.ExpiryIdle, 10*day)
 
-	a.ServerNow = func(context.Context) (time.Time, error) { return time.Time{}, errors.New("no answer") }
-	a.alive(60 * day)
-	server = a.created.Add(60*day - consoleTimeout)
-	a.ServerNow = func(context.Context) (time.Time, error) { return server, nil }
+	a.heard("Expiring")
+	a.ServerNow = func(context.Context) (time.Time, error) { return time.Time{}, errors.New("quota zzleak") }
+	held(a.alive(60*day), "is over, but it is not deleted", "does not tell its time")
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.created.Add(60*day - consoleTimeout), nil }
 	a.deleted(60 * day)
+}
+
+// TestClockBehindStartsNoNotice corrects the clock of an operator that was a day behind.
+func TestClockBehindStartsNoNotice(t *testing.T) {
+	a := newAging(t, "clock-behind", "10d", "")
+	a.alive(day)
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.created.Add(15 * day), nil }
+	if vc := a.alive(14 * day); vc.Status.IdleNoticeSince != nil {
+		t.Error("a notice began by a wrong clock")
+	}
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.now, nil }
+	a.alive(15*day + time.Minute)
+	a.alive(16 * day)
+	a.deleted(16*day + time.Minute)
+}
+
+// TestClockProblemUsesAFreshTime has a reconcile that began long before the comparison.
+func TestClockProblemUsesAFreshTime(t *testing.T) {
+	a := newAging(t, "clock-fresh", "", "9d")
+	a.now = a.created.Add(9 * day)
+	calls := 0
+	a.Now = func() time.Time {
+		if calls++; calls == 1 {
+			return a.now
+		}
+		return a.now.Add(time.Hour)
+	}
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.now, nil }
+	if vc := a.mustReconcile(a.name); !vc.DeletionTimestamp.IsZero() || !strings.Contains(a.expiring(vc), "clocks") {
+		t.Error("the comparison uses the time of the start")
+	}
+}
+
+func TestClockThatGoesBackKeepsTheActivity(t *testing.T) {
+	a := newAging(t, "clock-back", "10d", "")
+	a.annotate(a.stamp(5 * day))
+	a.alive(5*day + time.Hour)
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.created.Add(5*day + time.Hour), nil }
+	a.alive(2 * day)
+	a.annotate("")
+	a.wantEnd(a.alive(5*day+2*time.Hour), v1alpha1.ExpiryIdle, 15*day)
+
+	// The server confirms that the known time is in the future.
+	a.ServerNow = func(context.Context) (time.Time, error) { return a.now, nil }
+	if vc := a.alive(3 * day); vc.Status.LastActivity.After(a.now) {
+		t.Errorf("last activity %s, now %s", vc.Status.LastActivity, a.now)
+	}
+}
+
+// TestNoticeOfAnEarlierEnd has an operator that is away while the owner uses the cluster and a new window opens.
+func TestNoticeOfAnEarlierEnd(t *testing.T) {
+	a := newAging(t, "earlier-end", "10d", "")
+	a.lease(0, 9*day)
+	if a.alive(9*day).Status.IdleNoticeSince == nil {
+		t.Fatal("no notice")
+	}
+	a.annotate(a.stamp(9*day + time.Hour))
+	back := 19*day + 30*time.Minute
+	a.lease(0, back)
+	a.alive(back)
+	a.lease(0, 19*day+time.Hour)
+	a.alive(19*day + time.Hour)
+	a.lease(0, back+day-time.Second)
+	a.alive(back + day - time.Second)
+	a.deleted(back + day)
+}
+
+func (a *aging) set(change func(*v1alpha1.VirtualClusterSpec)) {
+	a.t.Helper()
+	vc := &v1alpha1.VirtualCluster{}
+	a.get(vc, "", a.name)
+	before := vc.DeepCopy()
+	change(&vc.Spec)
+	if err := api.Patch(a.t.Context(), vc, client.MergeFrom(before)); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *aging) expiring(vc *v1alpha1.VirtualCluster) string {
+	if c := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionExpiring); c != nil {
+		return c.Message
+	}
+	return ""
+}
+
+func TestChangedLifetimeHasAFullNotice(t *testing.T) {
+	for name, c := range map[string]struct{ before, after v1alpha1.Lifetime }{
+		"idle-shorter":    {v1alpha1.Lifetime{IdleTimeout: "100d"}, v1alpha1.Lifetime{IdleTimeout: "1h"}},
+		"idle-in-notice":  {v1alpha1.Lifetime{IdleTimeout: "41d"}, v1alpha1.Lifetime{IdleTimeout: "1h"}},
+		"max-age-added":   {v1alpha1.Lifetime{}, v1alpha1.Lifetime{MaxAge: "30d"}},
+		"max-age-lowered": {v1alpha1.Lifetime{MaxAge: "41d"}, v1alpha1.Lifetime{MaxAge: "30d"}},
+		"both":            {v1alpha1.Lifetime{}, v1alpha1.Lifetime{IdleTimeout: "1h", MaxAge: "2h"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAging(t, "changed-"+name, string(c.before.IdleTimeout), string(c.before.MaxAge))
+			a.alive(day)
+			a.alive(40 * day)
+			a.heard("Expiring")
+			a.set(func(s *v1alpha1.VirtualClusterSpec) { s.Lifetime = c.after })
+			seen := 40*day + time.Hour
+			vc := a.alive(seen)
+			if text := a.expiring(vc); !strings.Contains(text, a.stamp(seen+day)) || a.heard("Expiring") != 1 {
+				t.Errorf("the owner reads %q, or there is not one event", text)
+			}
+			a.wantEnd(vc, vc.Status.ExpiryReason, seen+day)
+
+			// Another change of the spec does not start it again, and neither does a new operator.
+			a.set(func(s *v1alpha1.VirtualClusterSpec) { s.Owner.Name = "other@example.com" })
+			a.harness = newHarness(t)
+			a.alive(seen + 12*time.Hour)
+			a.set(func(s *v1alpha1.VirtualClusterSpec) { s.Owner.Name = "third@example.com" })
+			a.alive(seen + day - time.Second)
+			a.deleted(seen + day)
+		})
+	}
+}
+
+// TestLifetimeChangeThatNobodySaw changes the lifetime while no operator runs, or while its clock is wrong.
+func TestLifetimeChangeThatNobodySaw(t *testing.T) {
+	a := newAging(t, "changed-unseen", "", "")
+	a.set(func(s *v1alpha1.VirtualClusterSpec) { s.Lifetime.MaxAge = "1h" })
+	a.alive(5 * day)
+	a.alive(6*day - time.Second)
+	a.deleted(6 * day)
+
+	b := newAging(t, "changed-clock", "100d", "")
+	b.alive(20 * day)
+	b.set(func(s *v1alpha1.VirtualClusterSpec) { s.Lifetime = v1alpha1.Lifetime{IdleTimeout: "1h", MaxAge: "2h"} })
+	b.ServerNow = func(context.Context) (time.Time, error) { return b.created.Add(20 * day), nil }
+	if vc := b.alive(40 * day); !strings.Contains(b.expiring(vc), "cannot start") || vc.Status.Lifetime.IdleTimeout != "100d" {
+		t.Errorf("the owner reads %q, seen %+v", b.expiring(vc), vc.Status.Lifetime)
+	}
+	b.ServerNow = func(context.Context) (time.Time, error) { return b.now, nil }
+	b.alive(20*day + time.Hour)
+	b.alive(21*day + time.Hour - time.Second)
+	b.deleted(21*day + time.Hour)
+
+	// The clock can be trusted again a moment after the change could not be recorded.
+	d := newAging(t, "changed-moment", "240h", "")
+	d.alive(9 * day)
+	d.set(func(s *v1alpha1.VirtualClusterSpec) { s.Lifetime.IdleTimeout = "230h" })
+	calls := 0
+	d.ServerNow = func(context.Context) (time.Time, error) {
+		if calls++; calls <= 2 {
+			return time.Time{}, errors.New("no answer")
+		}
+		return d.now, nil
+	}
+	d.alive(10 * day)
+
+	// A cluster that was created with its lifetime gets no extra time.
+	c := newAging(t, "created-old", "", "1h")
+	c.deleted(time.Hour)
+}
+
+func TestIdleTextNamesTheRemedy(t *testing.T) {
+	a := newAging(t, "idle-text", "7d", "")
+	a.annotate(a.stamp(time.Hour))
+	if text := a.expiring(a.alive(2 * time.Hour)); text != "" || a.heard("Expiring") != 0 {
+		t.Errorf("an hour after somebody used the cluster: %q", text)
+	}
+	if text := a.expiring(a.alive(7 * day)); !strings.Contains(text, "credential") || !strings.Contains(text, "keep it") {
+		t.Errorf("no remedy in %q", text)
+	}
 }
 
 func TestServerTime(t *testing.T) {

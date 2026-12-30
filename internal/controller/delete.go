@@ -100,13 +100,20 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	if len(pods.Items) > 0 {
 		return false, nil
 	}
-	for _, obj := range []client.Object{&corev1.Service{}, &corev1.Secret{}, &corev1.ConfigMap{}, &rbacv1.RoleBinding{}} {
-		if err := r.DeleteAllOf(ctx, obj, in); err != nil {
+	if ns.Name == names.SystemNamespace(vc.Name) {
+		// Later the operator has no rights there any more.
+		if err := r.removeAPIRoute(ctx, vc); err != nil {
 			return false, err
 		}
 	}
 	if err := r.deleteRoutes(ctx, ns.Name); err != nil {
 		return false, err
+	}
+	// The binding goes last, because the operator deletes the others with its rights.
+	for _, obj := range []client.Object{&corev1.Service{}, &corev1.Secret{}, &corev1.ConfigMap{}, &rbacv1.RoleBinding{}} {
+		if err := r.DeleteAllOf(ctx, obj, in); err != nil {
+			return false, err
+		}
 	}
 	before := ns.DeepCopy()
 	ns.Labels[names.LabelRetained] = "true"

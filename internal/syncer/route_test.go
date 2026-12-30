@@ -398,10 +398,12 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		change func(*gatewayv1.HTTPRouteSpec)
 		reason string
 	}{
-		"allowed":          {func(*gatewayv1.HTTPRouteSpec) {}, ""},
-		"the largest":      {largest, ""},
-		"the short name":   {hostname(w.Name + "." + routeDomain), ""},
-		"a redirect":       {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{StatusCode: new(301)}}), ""},
+		"allowed":        {func(*gatewayv1.HTTPRouteSpec) {}, ""},
+		"the largest":    {largest, ""},
+		"the short name": {hostname(w.Name + "." + routeDomain), ""},
+		"a redirect": {func(s *gatewayv1.HTTPRouteSpec) {
+			s.Rules[0] = gatewayv1.HTTPRouteRule{Filters: []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{StatusCode: new(301)}}}}
+		}, ""},
 		"no host name":     {func(s *gatewayv1.HTTPRouteSpec) { s.Hostnames = nil }, name},
 		"another cluster":  {hostname("web--other." + routeDomain), name},
 		"a second name":    {func(s *gatewayv1.HTTPRouteSpec) { s.Hostnames = append(s.Hostnames, "other."+routeDomain) }, name},
@@ -431,6 +433,9 @@ func TestHostPolicyForRoutes(t *testing.T) {
 		"an extension": {filters(gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterExtensionRef,
 			ExtensionRef: &gatewayv1.LocalObjectReference{Group: "traefik.io", Kind: "Middleware", Name: "x"}}), filter},
 	}
+	w.eventually("the policy is active", func() bool {
+		return onHostDirectly(hostConfig, w, gatewayv1.HTTPRouteSpec{}) != nil
+	})
 	for user, config := range map[string]*rest.Config{"administrator": hostConfig, "syncer": asHostSyncer(w)} {
 		for what, c := range cases {
 			spec := w.routeSpecForHost()
@@ -531,4 +536,27 @@ func TestRouteQuota(t *testing.T) {
 	w.eventually("the developer learns it", func() bool {
 		return w.says("web", gatewayv1.RouteConditionAccepted, metav1.ConditionFalse, refusedByHost)
 	})
+}
+
+func TestRoutesSurviveAnUnknownDatabase(t *testing.T) {
+	w := routedWorld(t)
+	w.serve()
+	w.routeKind()
+	w.must(w.virtual.Create(t.Context(), w.service("web", nil)))
+	w.confirmed("web")
+	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
+	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
+	w.stop()
+	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.must(w.virtual.Delete(t.Context(), w.virtualRoute("web")))
+	w.start()
+	state := &corev1.ConfigMap{}
+	w.eventually("the syncer is paused", func() bool {
+		w.must(w.host.Get(t.Context(), client.ObjectKey{Namespace: names.SystemNamespace(w.Name), Name: names.StateConfigMap}, state))
+		return state.Data[keyPaused] != ""
+	})
+	time.Sleep(time.Second)
+	if w.hostRoute("web") == nil {
+		t.Error("the address is gone although the database is unknown")
+	}
 }

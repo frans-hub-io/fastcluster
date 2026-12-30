@@ -262,7 +262,7 @@ func TestStaticPolicies(t *testing.T) {
 	groups, err := discovery.NewDiscoveryClientForConfigOrDie(virtualConfig).ServerGroups()
 	w.must(err)
 	for _, g := range groups.Groups {
-		if !slices.Contains(controlplane.BuiltinGroups, g.Name) {
+		if g.Name != routeKind.Group && !slices.Contains(controlplane.BuiltinGroups, g.Name) {
 			t.Errorf("the API group %q is not in BuiltinGroups", g.Name)
 		}
 	}

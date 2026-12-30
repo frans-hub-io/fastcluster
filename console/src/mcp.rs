@@ -84,7 +84,7 @@ fn schema<T: JsonSchema>() -> Value {
 const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "list_profiles",
-        description: "Profiles you can create clusters from, your limits and what you have left. volumes says whether the data of a cluster is deleted with it (Delete) or kept (Retain).",
+        description: "Profiles you can create clusters from, your limits and what you have left. The data of a cluster is deleted with it.",
         schema: schema::<NoArgs>,
         read_only: true,
         destructive: false,
@@ -105,14 +105,21 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_usage",
-        description: "Limits, what is granted to clusters and what Pods use. scope is me (default), team:<name> or all; a scope you may not see is not found.",
+        description: "Limits, what is granted to clusters and the sum of the limits of running Pods, which is not a measurement. scope is me (default), team:<name> or all; a scope you may not see is not found.",
         schema: schema::<UsageArgs>,
         read_only: true,
         destructive: false,
     },
     ToolSpec {
+        name: "list_teams",
+        description: "Your teams with their quota. create says whether you may create clusters in the team.",
+        schema: schema::<NoArgs>,
+        read_only: true,
+        destructive: false,
+    },
+    ToolSpec {
         name: "create_cluster",
-        description: "Creates a virtual cluster from a profile. team is optional; the cluster then also counts against that team. The cluster ends at the maxAge of the profile.",
+        description: "Creates a virtual cluster from a profile. team is one of list_teams; the cluster then also counts against that team. It is needed when requireTeam of list_profiles is true. The cluster ends at the maxAge of the profile.",
         schema: schema::<CreateArgs>,
         read_only: false,
         destructive: false,
@@ -230,7 +237,7 @@ impl McpServer {
                     .into_iter()
                     .map(|c| without_messages(c).0)
                     .collect();
-                Ok(json!({"items": items, "next": list.next}))
+                Ok(json!({"items": items, "next": list.next, "staleSince": list.stale_since}))
             }
             "get_cluster" => {
                 let x: NameArgs = args(a)?;
@@ -249,6 +256,10 @@ impl McpServer {
             "get_usage" => {
                 let x: UsageArgs = args(a)?;
                 value(usage::report(&s, &caller, x.scope.as_deref()).await?)
+            }
+            "list_teams" => {
+                let _: NoArgs = args(a)?;
+                value(usage::teams(&s, &caller)?)
             }
             "create_cluster" => {
                 let x: CreateArgs = self.mutation_args(&caller, "cluster.create", a).await?;

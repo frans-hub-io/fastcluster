@@ -63,7 +63,7 @@ type VirtualClusterSpec struct {
 	// +optional
 	DNS DNS `json:"dns,omitempty"`
 
-	// Egress says what the developer's Pods may reach outside the cluster. The field has no effect yet.
+	// Egress says what the developer's Pods may reach outside the cluster.
 	// +kubebuilder:default={internet: true}
 	Egress Egress `json:"egress,omitempty"`
 
@@ -230,6 +230,14 @@ type EgressPort struct {
 	EndPort *int32 `json:"endPort,omitempty"`
 }
 
+// Last returns the last port of the range.
+func (p EgressPort) Last() int32 {
+	if p.EndPort == nil {
+		return p.Port
+	}
+	return *p.EndPort
+}
+
 // RoutingGateway selects the Gateway for application addresses.
 // +kubebuilder:validation:Enum=None;Shared
 type RoutingGateway string
@@ -246,6 +254,15 @@ type Routing struct {
 	// Gateway is None or Shared.
 	// +kubebuilder:default=None
 	Gateway RoutingGateway `json:"gateway,omitempty"`
+}
+
+// ObservedLifetime is a lifetime and when it was changed.
+type ObservedLifetime struct {
+	Lifetime `json:",inline"`
+	// ChangedAt is when the operator first saw this lifetime on a cluster that was created with another one. The cluster
+	// is not deleted in the 24 hours after it.
+	// +optional
+	ChangedAt *metav1.Time `json:"changedAt,omitempty"`
 }
 
 // Period is a time in hours or days, for example 12h or 30d.
@@ -379,6 +396,9 @@ type VirtualClusterStatus struct {
 	// IdleNoticeSince is when the notice period before a deletion for idleness began.
 	// +optional
 	IdleNoticeSince *metav1.Time `json:"idleNoticeSince,omitempty"`
+	// Lifetime is the lifetime that the operator has seen last.
+	// +optional
+	Lifetime *ObservedLifetime `json:"lifetime,omitempty"`
 	// Routing lists the addresses of applications.
 	// +optional
 	Routing *RoutingStatus `json:"routing,omitempty"`

@@ -119,7 +119,7 @@ func (c Cluster) hostClaim(virtual *corev1.PersistentVolumeClaim) (*corev1.Persi
 	}
 	host, problems := translate.Claim(virtual, class, c.options())
 	if !slices.Contains(c.StorageClasses, class) {
-		problems = append(problems, field.Forbidden(field.NewPath("spec", "storageClassName"), fmt.Sprintf("%q is not available in this cluster", shorten(class, 253))))
+		problems = append(problems, field.Invalid(field.NewPath("spec", "storageClassName"), shorten(class, 253), "this StorageClass is not available in this cluster"))
 	}
 	return host, problems
 }

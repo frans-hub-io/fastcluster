@@ -11,13 +11,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 const syncerHealthPort = 8081
@@ -87,7 +87,7 @@ func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
 }
 
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []networkingv1.IPBlock, addresses Addresses, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []translate.Allowance, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	var classes []string

@@ -157,7 +157,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Clusters the caller may see, ordered by name. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read.",
+        "description": "Clusters the caller may see, ordered by name. staleSince is set when the console has lost sight of the clusters for more than a minute. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read.",
         "operationId": "list_clusters",
         "parameters": [
           {
@@ -231,7 +231,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create.",
+        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create.",
         "operationId": "create_cluster",
         "requestBody": {
           "content": {
@@ -254,7 +254,7 @@
             }
           },
           "400": {
-            "description": "bad_request, unknown_profile, owner_name_not_supported",
+            "description": "bad_request, unknown_profile, team_required, owner_name_not_supported",
             "content": {
               "application/json": {
                 "schema": {
@@ -293,7 +293,7 @@
             }
           },
           "409": {
-            "description": "name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)",
+            "description": "name_taken, already_yours (you have a cluster with this name, for example from a request that timed out), limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>)",
             "content": {
               "application/json": {
                 "schema": {
@@ -393,7 +393,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete.",
+        "description": "Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete.",
         "operationId": "delete_cluster",
         "parameters": [
           {
@@ -437,6 +437,15 @@
             }
           },
           "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -510,7 +519,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update.",
+        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
         "operationId": "keep_cluster",
         "parameters": [
           {
@@ -561,6 +570,15 @@
           },
           "409": {
             "description": "conflict: the cluster is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -682,7 +700,7 @@
         "tags": [
           "meta"
         ],
-        "description": "Version, features and token settings. tokens.permissions lists what the caller may put into a token; default marks the preselected ones.",
+        "description": "Version, features and token settings. tokens.permissions lists what the caller may put into a token, which is never a right over other people; default marks the preselected ones.",
         "operationId": "info",
         "responses": {
           "200": {
@@ -870,7 +888,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Creates a token that acts for you with a subset of your permissions. Only for a signed-in person. The value is returned once. Needs tokens:write.",
+        "description": "Creates a token that acts for you with a subset of your permissions. It cannot carry clusters:admin, tokens:admin, audit:read, usage:read or teams:lead. Only for a signed-in person. The value is returned once. Needs tokens:write.",
         "operationId": "create_token",
         "requestBody": {
           "content": {
@@ -922,6 +940,70 @@
           },
           "409": {
             "description": "token_limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "tokens"
+        ],
+        "description": "Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write.",
+        "operationId": "revoke_tokens",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedTokens"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -989,7 +1071,7 @@
         "tags": [
           "usage"
         ],
-        "description": "Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+        "description": "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
         "operationId": "usage_report",
         "parameters": [
           {
@@ -1323,12 +1405,20 @@
               "string",
               "null"
             ]
+          },
+          "staleSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set while the console cannot follow the clusters: the answer shows them as they were at this time."
           }
         }
       },
       "ClusterUsage": {
         "type": "object",
-        "description": "idleSince is when a Pod was last seen in a cluster that has none now.",
+        "description": "idleSince is when a Pod was last seen in a cluster that has none now. open says whether the caller may read the\ncluster itself. share is the highest used share of the budget.",
         "required": [
           "name",
           "owner",
@@ -1336,7 +1426,8 @@
           "state",
           "granted",
           "used",
-          "share"
+          "share",
+          "open"
         ],
         "properties": {
           "expiresAt": {
@@ -1359,6 +1450,9 @@
           "name": {
             "type": "string"
           },
+          "open": {
+            "type": "boolean"
+          },
           "owner": {
             "type": "string"
           },
@@ -1368,6 +1462,16 @@
           "share": {
             "type": "number",
             "format": "double"
+          },
+          "shareOf": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LimitedResource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "type": "string"
@@ -1530,9 +1634,11 @@
           "method_not_allowed",
           "conflict",
           "name_taken",
+          "already_yours",
           "limit_exceeded",
           "token_limit",
           "unknown_profile",
+          "team_required",
           "kubeconfig_not_ready",
           "kubeconfig_kind_unavailable",
           "payload_too_large",
@@ -1595,9 +1701,14 @@
         "required": [
           "oidc",
           "mcp",
+          "keep",
           "kubeconfig"
         ],
         "properties": {
+          "keep": {
+            "type": "boolean",
+            "description": "Whether keeping a cluster has an effect that is worth showing."
+          },
           "kubeconfig": {
             "$ref": "#/components/schemas/KubeconfigFeatures"
           },
@@ -1611,7 +1722,7 @@
       },
       "HostCapacity": {
         "type": "object",
-        "description": "Allocatable resources of the nodes that take ordinary Pods.",
+        "description": "Allocatable resources of the nodes that take ordinary Pods. Other workloads of the host share them.",
         "required": [
           "nodes",
           "cpu",
@@ -1734,6 +1845,16 @@
           }
         }
       },
+      "LimitedResource": {
+        "type": "string",
+        "description": "The resource that a share is about.",
+        "enum": [
+          "clusters",
+          "cpu",
+          "memory",
+          "storage"
+        ]
+      },
       "Me": {
         "type": "object",
         "required": [
@@ -1829,6 +1950,16 @@
             "type": "number",
             "format": "double"
           },
+          "shareOf": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LimitedResource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "used": {
             "$ref": "#/components/schemas/Resources"
           }
@@ -1917,6 +2048,7 @@
         "type": "object",
         "required": [
           "items",
+          "requireTeam",
           "limits",
           "used",
           "remaining"
@@ -1934,6 +2066,10 @@
           "remaining": {
             "$ref": "#/components/schemas/Totals"
           },
+          "requireTeam": {
+            "type": "boolean",
+            "description": "A cluster without a team is refused."
+          },
           "used": {
             "$ref": "#/components/schemas/Totals"
           }
@@ -1941,7 +2077,7 @@
       },
       "Quota": {
         "type": "object",
-        "description": "share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.",
+        "description": "share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.\nshareOf is the resource with that share, null when nothing is granted.",
         "required": [
           "limit",
           "origin",
@@ -1967,6 +2103,16 @@
             "type": "number",
             "format": "double"
           },
+          "shareOf": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LimitedResource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "used": {
             "$ref": "#/components/schemas/Resources"
           }
@@ -1988,6 +2134,18 @@
           },
           "storage": {
             "type": "string"
+          }
+        }
+      },
+      "RevokedTokens": {
+        "type": "object",
+        "required": [
+          "revoked"
+        ],
+        "properties": {
+          "revoked": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -2251,6 +2409,7 @@
       },
       "UsageReport": {
         "type": "object",
+        "description": "used is the sum of the limits of running Pods and of requested storage, not a measurement.",
         "required": [
           "scope",
           "granted",
@@ -2298,6 +2457,14 @@
           },
           "scope": {
             "type": "string"
+          },
+          "staleSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "As in ClusterList."
           },
           "subjects": {
             "type": [

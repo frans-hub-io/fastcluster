@@ -6,7 +6,7 @@ import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage, request, API } from '../api/client';
 import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useInfo } from '../api/hooks';
 import type { Cluster, Condition, EventList, Kubeconfig, KubeconfigKind } from '../api/types';
-import { CopyButton } from '../components/Copy';
+import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
@@ -116,6 +116,12 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
           <Text size="sm" className="fc-break">
             This deletes <b>{cluster.name}</b> and everything in it. It cannot be undone.
           </Text>
+          {!cluster.own && (
+            <Alert color="orange" title="This is not your cluster">
+              It belongs to {ownerText(cluster)}
+              {cluster.team && ` in the team ${cluster.team}`}.
+            </Alert>
+          )}
           {cluster.volumes === 'Delete' ? (
             <Alert color="red" title="The data is deleted too">
               Its volumes and its database are deleted for good. Copy what you need first.
@@ -214,6 +220,15 @@ function KubeconfigDialog({ cluster, signin, temporary, onClose }: { cluster: Cl
                 Done
               </Button>
             </Group>
+            <CodeValue
+              value={`export KUBECONFIG=~/Downloads/${cluster.name}.kubeconfig.yaml\nkubectl get pods --all-namespaces`}
+              label="Commands to use the file"
+              copyLabel="Copy commands"
+              testId="kubeconfig-commands"
+            />
+            <Text size="sm" c="dimmed">
+              Change the folder if your browser saved the file elsewhere.{result.kind === 'temporary' && ' The file is valid for at most 24 hours. Download a new one after that.'}
+            </Text>
           </Stack>
         )}
       </Stack>
@@ -226,7 +241,8 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
   const [dialog, setDialog] = useState<'delete' | 'kubeconfig' | null>(null);
   const close = useCallback(() => setDialog(null), []);
   const features = info.data?.features.kubeconfig;
-  const { actions } = cluster;
+  const keepShown = info.data?.features.keep ?? false;
+  const actions = { ...cluster.actions, keep: cluster.actions.keep && keepShown };
   const keep = useKeepCluster(cluster.name);
   const facts: [string, ReactNode][] = [
     ['Owner', ownerText(cluster)],
@@ -235,7 +251,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
     ['Pod security', cluster.podSecurity ?? '—'],
     ['Created', formatDateTime(cluster.createdAt)],
     ['Team', cluster.team ?? 'none'],
-    ['Last kept', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'],
+    ...(keepShown ? [['Last kept', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'] as [string, ReactNode]] : []),
     ['Volumes on deletion', cluster.volumes === 'Delete' ? 'deleted' : 'kept'],
     ['Expires', cluster.expiresAt ? `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})` : 'never'],
     ['API endpoint', cluster.endpoint ?? '—'],
@@ -309,6 +325,9 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         </Card>
         <Section title="Budget use">
           <Usage cluster={cluster} />
+          <Text size="xs" c="dimmed">
+            The sum of the limits of running Pods and of requested storage. It is not a measurement.
+          </Text>
         </Section>
         <Section title="Conditions">
           {cluster.conditions.length ? (

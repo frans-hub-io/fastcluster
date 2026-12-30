@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::access::{SeenGroups, catalog, known_teams};
+use crate::access::{catalog, check_bindings, known_teams};
 use crate::audit::Audit;
 use crate::cluster::Clusters;
 use crate::config::Config;
@@ -34,6 +34,8 @@ use crate::{api, mcp, tokens, ui, usage};
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
 const LOGIN_WINDOW_SECONDS: f64 = 600.0;
+/// Credential checks at a time for all addresses that failed too often.
+const SUSPECT_CHECKS: usize = 4;
 const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
@@ -48,7 +50,7 @@ pub struct AppState {
     pub failures: Arc<Buckets>,
     pub failure_audit: Arc<Buckets>,
     pub logins: Arc<Buckets>,
-    pub seen_groups: Arc<SeenGroups>,
+    pub suspects: Arc<Semaphore>,
     pub teams: Arc<BTreeSet<String>>,
     pub create_lock: Arc<tokio::sync::Mutex<()>>,
     pub stop: CancellationToken,
@@ -67,6 +69,7 @@ pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Res
         Some(f) => StaticTokens::from_file(f, &policy)?,
         None => StaticTokens::none(),
     };
+    check_bindings(&policy, &static_tokens)?;
     let oidc = match OidcConfig::from_env(crate::config::ENV_PREFIX, env)? {
         None => None,
         Some(mut c) => {
@@ -153,7 +156,7 @@ pub async fn build(
             f64::from(LOGINS_PER_WINDOW) / LOGIN_WINDOW_SECONDS,
             LOGINS_PER_WINDOW,
         )),
-        seen_groups: Arc::default(),
+        suspects: Arc::new(Semaphore::new(SUSPECT_CHECKS)),
         teams,
         create_lock: Arc::default(),
         clusters: Clusters::start(client, stop.clone()),

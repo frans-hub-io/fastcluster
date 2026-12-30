@@ -33,6 +33,9 @@ spec:
     - expression: >-
         !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster', 'fastcluster-console-kubeconfig'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
       message: the operator may bind only the roles of its chart to ServiceAccounts
+    - expression: >-
+        request.resource.group != '' || request.resource.resource != 'secrets' || request.namespace != '{{ .Release.Namespace }}' || request.operation == 'DELETE' || (request.name == 'fastcluster-credential-key' && object.type == 'Opaque')
+      message: the only Secret of the operator in its own namespace is the key for credentials
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -167,8 +170,9 @@ spec:
     - name: syncer
       expression: request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer')
   variables:
-    - name: closed
-      expression: "['10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10']"
+    - name: allowed
+      expression: >-
+        namespaceObject.metadata.?annotations[?'fastcluster.franshub.io/egress'].orValue('').split(' ').filter(a, a != '').map(a, a.split(';'))
     - name: ingress
       expression: "request.operation == 'DELETE' ? [] : object.spec.?ingress.orValue([])"
     - name: egress
@@ -190,8 +194,12 @@ spec:
         variables.egress.all(r, r.to.all(p, !has(p.namespaceSelector) || (r.?ports.orValue([]).size() > 0 && p.namespaceSelector.?matchLabels.orValue({}) == {'kubernetes.io/metadata.name': request.namespace + '-system'} && has(p.podSelector) && p.podSelector.?matchLabels.orValue({})[?'fastcluster.franshub.io/component'].orValue('') in ['apiserver', 'coredns'])))
       message: only the API server and the DNS server of the cluster are allowed as destinations in another namespace
     - expression: >-
-        variables.egress.all(r, r.to.all(p, !has(p.ipBlock) || variables.closed.all(c, !cidr(c).containsCIDR(p.ipBlock.cidr) && (!cidr(p.ipBlock.cidr).containsCIDR(c) || p.ipBlock.?except.orValue([]).exists(e, cidr(e).containsCIDR(c))))))
-      message: private and link-local ranges are closed
+        variables.egress.all(r, r.to.all(p, !has(p.ipBlock) || variables.allowed.exists(a,
+        cidr(a[0]).containsCIDR(p.ipBlock.cidr) &&
+        (a[1] == '' || a[1].split(',').all(c, !cidr(c).containsCIDR(p.ipBlock.cidr) && (!cidr(p.ipBlock.cidr).containsCIDR(c) || p.ipBlock.?except.orValue([]).exists(e, cidr(e).containsCIDR(c))))) &&
+        (a[2] == '' || (r.?ports.orValue([]).size() > 0 && r.ports.all(q, has(q.port) && type(q.port) == int && a[2].split(',').map(w, w.split('/')).exists(w,
+        w[0] == q.?protocol.orValue('TCP') && int(w[1]) <= q.port && q.?endPort.orValue(q.port) <= int(w[2]))))))))
+      message: only the addresses and ports that spec.egress of the cluster allows can be opened
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

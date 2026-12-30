@@ -18,6 +18,8 @@ const (
 	LabelComponent = Prefix + "component"
 	// LabelWorkload marks the namespaces that the host admission policies guard.
 	LabelWorkload = Prefix + "workload"
+	// LabelSystem marks the namespaces from which the Gateway for API addresses accepts routes.
+	LabelSystem = Prefix + "system"
 	// LabelRetained marks a namespace kept for its volumes.
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
@@ -32,6 +34,13 @@ const (
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.
 	AnnotationPKIHash = Prefix + "pki-hash"
+	// AnnotationRevision is on the API server and records the hash of the Pod templates of the whole control plane.
+	AnnotationRevision = Prefix + "revision"
+	// AnnotationInputs is next to it and tells a change of the cluster from a change of the operator.
+	AnnotationInputs = Prefix + "inputs"
+	// AnnotationEgress lists on the workload namespace what the developer's Pods may reach outside the cluster. The host
+	// admission policy for NetworkPolicies reads it.
+	AnnotationEgress = Prefix + "egress"
 	// Finalizer blocks removal of a VirtualCluster until the host is clean.
 	Finalizer = Prefix + "cleanup"
 
@@ -56,6 +65,8 @@ const (
 	StatePVC = "state"
 	// PKISecret holds the CA keys. No Pod mounts it.
 	PKISecret = "pki"
+	// CredentialKeySecret holds the key that signs credentials, in the namespace of the operator. The console mounts it.
+	CredentialKeySecret = "fastcluster-credential-key"
 	// KubeconfigSecret holds the developer kubeconfig.
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.

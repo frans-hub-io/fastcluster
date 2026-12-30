@@ -45,10 +45,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Clusters the caller may see, ordered by name. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read. */
+        /** @description Clusters the caller may see, ordered by name. staleSince is set when the console has lost sight of the clusters for more than a minute. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read. */
         get: operations["list_clusters"];
         put?: never;
-        /** @description Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team. Needs clusters:create. */
+        /** @description Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create. */
         post: operations["create_cluster"];
         delete?: never;
         options?: never;
@@ -67,7 +67,7 @@ export interface paths {
         get: operations["get_cluster"];
         put?: never;
         post?: never;
-        /** @description Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. Needs clusters:delete. */
+        /** @description Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete. */
         delete: operations["delete_cluster"];
         options?: never;
         head?: never;
@@ -100,7 +100,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. Needs clusters:update. */
+        /** @description Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update. */
         post: operations["keep_cluster"];
         delete?: never;
         options?: never;
@@ -132,7 +132,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Version, features and token settings. tokens.permissions lists what the caller may put into a token; default marks the preselected ones. */
+        /** @description Version, features and token settings. tokens.permissions lists what the caller may put into a token, which is never a right over other people; default marks the preselected ones. */
         get: operations["info"];
         put?: never;
         post?: never;
@@ -203,9 +203,10 @@ export interface paths {
         /** @description Your tokens; all tokens with tokens:admin. Needs tokens:read. */
         get: operations["list_tokens"];
         put?: never;
-        /** @description Creates a token that acts for you with a subset of your permissions. Only for a signed-in person. The value is returned once. Needs tokens:write. */
+        /** @description Creates a token that acts for you with a subset of your permissions. It cannot carry clusters:admin, tokens:admin, audit:read, usage:read or teams:lead. Only for a signed-in person. The value is returned once. Needs tokens:write. */
         post: operations["create_token"];
-        delete?: never;
+        /** @description Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write. */
+        delete: operations["revoke_tokens"];
         options?: never;
         head?: never;
         patch?: never;
@@ -235,7 +236,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Limit, granted and used. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404. */
+        /** @description Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404. */
         get: operations["usage_report"];
         put?: never;
         post?: never;
@@ -311,8 +312,16 @@ export interface components {
         ClusterList: {
             items: components["schemas"]["Cluster"][];
             next?: string | null;
+            /**
+             * Format: date-time
+             * @description Set while the console cannot follow the clusters: the answer shows them as they were at this time.
+             */
+            staleSince?: string | null;
         };
-        /** @description idleSince is when a Pod was last seen in a cluster that has none now. */
+        /**
+         * @description idleSince is when a Pod was last seen in a cluster that has none now. open says whether the caller may read the
+         *     cluster itself. share is the highest used share of the budget.
+         */
         ClusterUsage: {
             /** Format: date-time */
             expiresAt?: string | null;
@@ -320,10 +329,12 @@ export interface components {
             /** Format: date-time */
             idleSince?: string | null;
             name: string;
+            open: boolean;
             owner: string;
             ownerKind: components["schemas"]["OwnerKind"];
             /** Format: double */
             share: number;
+            shareOf?: components["schemas"]["LimitedResource"] | null;
             state: string;
             team?: string | null;
             used: components["schemas"]["Resources"];
@@ -359,7 +370,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "limit_exceeded" | "token_limit" | "unknown_profile" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -372,11 +383,13 @@ export interface components {
             items: components["schemas"]["Event"][];
         };
         Features: {
+            /** @description Whether keeping a cluster has an effect that is worth showing. */
+            keep: boolean;
             kubeconfig: components["schemas"]["KubeconfigFeatures"];
             mcp: boolean;
             oidc: boolean;
         };
-        /** @description Allocatable resources of the nodes that take ordinary Pods. */
+        /** @description Allocatable resources of the nodes that take ordinary Pods. Other workloads of the host share them. */
         HostCapacity: {
             cpu: string;
             memory: string;
@@ -411,6 +424,11 @@ export interface components {
         LimitOrigin: {
             kind: components["schemas"]["OriginKind"];
         };
+        /**
+         * @description The resource that a share is about.
+         * @enum {string}
+         */
+        LimitedResource: "clusters" | "cpu" | "memory" | "storage";
         Me: {
             authMethod: components["schemas"]["AuthKind"];
             kind: components["schemas"]["CallerKind"];
@@ -437,6 +455,7 @@ export interface components {
             name: string;
             /** Format: double */
             share: number;
+            shareOf?: components["schemas"]["LimitedResource"] | null;
             used: components["schemas"]["Resources"];
         };
         /** @enum {string} */
@@ -462,9 +481,14 @@ export interface components {
             items: components["schemas"]["Profile"][];
             limits: components["schemas"]["Totals"];
             remaining: components["schemas"]["Totals"];
+            /** @description A cluster without a team is refused. */
+            requireTeam: boolean;
             used: components["schemas"]["Totals"];
         };
-        /** @description share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered. */
+        /**
+         * @description share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.
+         *     shareOf is the resource with that share, null when nothing is granted.
+         */
         Quota: {
             granted: components["schemas"]["Totals"];
             limit: components["schemas"]["Totals"];
@@ -472,12 +496,16 @@ export interface components {
             remaining: components["schemas"]["Totals"];
             /** Format: double */
             share: number;
+            shareOf?: components["schemas"]["LimitedResource"] | null;
             used: components["schemas"]["Resources"];
         };
         Resources: {
             cpu: string;
             memory: string;
             storage: string;
+        };
+        RevokedTokens: {
+            revoked: number;
         };
         StorageClass: {
             default?: boolean;
@@ -546,6 +574,7 @@ export interface components {
             pods?: string | null;
             storage?: string | null;
         };
+        /** @description used is the sum of the limits of running Pods and of requested storage, not a measurement. */
         UsageReport: {
             clusters: components["schemas"]["ClusterUsage"][];
             granted: components["schemas"]["Totals"];
@@ -553,6 +582,11 @@ export interface components {
             members?: components["schemas"]["Member"][] | null;
             quota?: components["schemas"]["Quota"] | null;
             scope: string;
+            /**
+             * Format: date-time
+             * @description As in ClusterList.
+             */
+            staleSince?: string | null;
             subjects?: components["schemas"]["SubjectUsage"][] | null;
             used: components["schemas"]["Resources"];
         };
@@ -730,7 +764,7 @@ export interface operations {
                     "application/json": components["schemas"]["Cluster"];
                 };
             };
-            /** @description bad_request, unknown_profile, owner_name_not_supported */
+            /** @description bad_request, unknown_profile, team_required, owner_name_not_supported */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -765,7 +799,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description name_taken, limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>) */
+            /** @description name_taken, already_yours (you have a cluster with this name, for example from a request that timed out), limit_exceeded (details.limit, details.max, details.used, details.of: owner:<name> or team:<name>) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -896,6 +930,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     cluster_events: {
@@ -988,6 +1030,14 @@ export interface operations {
             };
             /** @description conflict: the cluster is being deleted */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1303,6 +1353,59 @@ export interface operations {
             };
             /** @description token_limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revoke_tokens: {
+        parameters: {
+            query: {
+                owner: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedTokens"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

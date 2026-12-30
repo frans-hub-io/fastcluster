@@ -5,7 +5,6 @@ package translate
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -109,11 +108,11 @@ func (t *translator) route(path *field.Path, namespace string, in gatewayv1.HTTP
 	out.ParentRefs = []gatewayv1.ParentReference{addresses.Parent}
 	if len(out.Hostnames) == 0 || len(out.Hostnames) > maxHostnames {
 		// Without a name a route takes every name of the listener.
-		t.deny(path.Child("hostnames"), fmt.Sprintf("1 to %d host names are needed", maxHostnames))
+		t.deny(path.Child("hostnames"), "1 to 16 host names are needed")
 	}
 	for i, hostname := range out.Hostnames {
 		if !OwnsHostname(string(hostname), addresses.Cluster, addresses.Domain) {
-			t.deny(path.Child("hostnames").Index(i), fmt.Sprintf("must be %[1]s.%[2]s or <label>--%[1]s.%[2]s", addresses.Cluster, addresses.Domain))
+			t.deny(path.Child("hostnames").Index(i), "must be <cluster>.<domain> or <label>--<cluster>.<domain>")
 		}
 	}
 	var backends []string

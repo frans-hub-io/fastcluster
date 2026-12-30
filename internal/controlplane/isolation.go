@@ -84,8 +84,8 @@ func open(label string) metav1.LabelSelector {
 }
 
 // NetworkPolicies returns everything that the host allows. Policies add up, so each part of the product has its own.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
-	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), credentialPolicies(vc, s), routingPolicies(vc, s))
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
+	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), routingPolicies(vc, s))
 }
 
 func inNamespace(namespace string, pods *metav1.LabelSelector) networkingv1.NetworkPolicyPeer {
@@ -119,7 +119,7 @@ func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.
 	apiServer := component(names.ComponentAPIServer)
 	syncer := component(names.ComponentSyncer)
 	dns := component(names.ComponentDNS)
-	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort)
+	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort, corev1.ProtocolTCP, KeysPort)
 	hostDNS := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(metav1.NamespaceSystem, &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}})},
 		Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53),
@@ -152,11 +152,11 @@ func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.
 		policy(system, "default-deny", metav1.LabelSelector{}, nil, nil),
 		policy(system, names.ComponentAPIServer, apiServer,
 			[]networkingv1.NetworkPolicyIngressRule{{
-				From: []networkingv1.NetworkPolicyPeer{
+				From: append([]networkingv1.NetworkPolicyPeer{
 					{PodSelector: &metav1.LabelSelector{}},
 					inNamespace(workload, nil),
 					inNamespace(s.OperatorNamespace, nil),
-				},
+				}, apiGatewayPeers(vc, s)...),
 				Ports: ports(corev1.ProtocolTCP, apiPort),
 			}},
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, {To: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}}, {

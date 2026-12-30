@@ -5,7 +5,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::access::{
-    CLUSTERS_CONNECT, Caller, TEAMS_LEAD, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE,
+    CLUSTERS_CONNECT, Caller, TOKENS_ADMIN, TOKENS_READ, TOKENS_WRITE, token_may_carry,
 };
 use crate::app::AppState;
 use crate::db::Grant;
@@ -26,12 +26,12 @@ pub fn choices(s: &AppState, caller: &Caller) -> Vec<model::PermissionChoice> {
         .policy()
         .catalog()
         .permissions()
+        .filter(|p| token_may_carry(p.permission.as_str()))
         .filter(|p| caller.anywhere(p.permission.as_str()))
         .map(|p| model::PermissionChoice {
             name: p.permission.as_str().to_string(),
             description: p.description.clone(),
-            default: !p.global_only
-                && ![CLUSTERS_CONNECT, TOKENS_WRITE, TEAMS_LEAD].contains(&p.permission.as_str()),
+            default: ![CLUSTERS_CONNECT, TOKENS_WRITE].contains(&p.permission.as_str()),
         })
         .collect()
 }
@@ -54,7 +54,12 @@ fn info(grant: &Grant, t: &ApiToken) -> model::Token {
         id: t.id,
         name: grant.name.clone(),
         owner: grant.owner.clone(),
-        permissions: grant.permissions.clone(),
+        permissions: grant
+            .permissions
+            .iter()
+            .filter(|p| token_may_carry(p))
+            .cloned()
+            .collect(),
         description: t.description.clone(),
         created_at: t.created_at,
         expires_at: t.expires_at,
@@ -165,6 +170,14 @@ async fn create_inner(
     {
         return Err(bad(
             "permissions must be a non-empty list of known permissions",
+        ));
+    }
+    if let Some(p) = permissions.iter().find(|p| !token_may_carry(p)) {
+        return Err(error(
+            ErrorCode::Forbidden,
+            format!(
+                "a token cannot carry {p}; for automation an administrator configures a static token"
+            ),
         ));
     }
     if let Some(missing) = permissions.iter().find(|p| !caller.anywhere(p)) {
@@ -281,4 +294,51 @@ async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), Api
             .await;
     }
     Ok(())
+}
+
+/// Every active token of a person, for the day they leave or lose a device.
+pub async fn revoke_all(
+    s: AppState,
+    caller: Caller,
+    owner: Result<String, ApiError>,
+) -> Result<model::RevokedTokens, ApiError> {
+    detached(async move {
+        let target = owner.as_ref().ok().cloned();
+        let result = revoke_all_inner(&s, &caller, owner).await;
+        refused(&s, &caller, "token.revoke", target.as_deref(), result).await
+    })
+    .await
+}
+
+async fn revoke_all_inner(
+    s: &AppState,
+    caller: &Caller,
+    owner: Result<String, ApiError>,
+) -> Result<model::RevokedTokens, ApiError> {
+    caller.require_anywhere(TOKENS_WRITE)?;
+    let owner = owner?;
+    if !caller.owns(&owner) {
+        caller.require(TOKENS_ADMIN)?;
+    }
+    let svc = service(s)?;
+    let now = stored_precision(Utc::now());
+    let mut ids = Vec::new();
+    let mut result = Ok(());
+    for (grant, token) in owned(s, Some(&owner)).await? {
+        if token.status(now) != TokenStatus::Active {
+            continue;
+        }
+        result = svc.store().revoke(grant.token_id, now).await.map(|_| ());
+        if result.is_err() {
+            break;
+        }
+        svc.forget(&token.sha256);
+        ids.push(grant.token_id);
+    }
+    if !ids.is_empty() {
+        let detail = json!({"owner": owner, "all": true, "ids": ids});
+        let _ = s.audit.record(caller, "token.revoke", None, detail).await;
+    }
+    result.map_err(store_error)?;
+    Ok(model::RevokedTokens { revoked: ids.len() })
 }

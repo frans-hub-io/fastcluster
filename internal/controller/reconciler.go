@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -76,14 +77,16 @@ type Reconciler struct {
 	ConsoleServiceAccount string
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
-	// ServerNow returns the time of the API server. A cluster is not deleted at its end when Now is far ahead of it.
+	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
+	// while Now is far from it.
 	ServerNow func(context.Context) (time.Time, error)
-	// MaxConcurrentUpdates limits how many clusters are in an update at one time. It has no effect yet.
+	// MaxConcurrentUpdates limits how many clusters are in an update at one time, stalled ones included.
 	MaxConcurrentUpdates int
 	Events               events.EventRecorder
 	Now                  func() time.Time
 	Concurrency          int
 
+	updates     updates
 	badActivity sync.Map // UID to the last annotation that was reported
 }
 
@@ -125,6 +128,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency})
 	for _, obj := range children() {
 		b = b.Watches(obj, toCluster)
+	}
+	if err := mgr.Add(manager.RunnableFunc(r.keepCredentialKey)); err != nil {
+		return err
 	}
 	return b.Complete(r)
 }
@@ -189,7 +195,12 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err != nil {
 		return 0, err
 	}
-	egress := controlplane.Egress(vc, r.Settings, cidrs)
+	egress, problems := controlplane.Egress(vc, r.Settings, cidrs)
+	if len(problems) == 0 {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
+	} else {
+		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
+	}
 	for _, ns := range controlplane.Namespaces(vc, r.Settings, egress) {
 		if err := r.applyNamespace(ctx, vc, ns); err != nil {
 			return 0, err
@@ -242,12 +253,13 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 	if err := r.applySyncerRights(ctx, vc); err != nil {
 		return 0, err
 	}
-	if err := r.rollout(ctx, vc, []client.Object{
+	next, err := r.rollout(ctx, vc, addresses, []client.Object{
 		controlplane.APIServer(vc, r.Images, cidrs, certs.apiServerHash),
 		controlplane.ControllerManager(vc, r.Images, certs.controllerManagerHash),
 		controlplane.DNS(vc, r.Images, certs.dnsHash),
 		controlplane.Syncer(vc, r.Images, settings, egress, addresses, certs.syncerHash),
-	}); err != nil {
+	})
+	if err != nil {
 		return 0, err
 	}
 
@@ -281,14 +293,14 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		vc.Status.Phase = v1alpha1.PhaseReady
 		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
 		setCondition(vc, v1alpha1.ConditionReady, true, "Available", "")
-		return min(resyncPeriod, max(certs.renewAt.Sub(now), retryPeriod)), nil
+		return min(next, max(certs.renewAt.Sub(now), retryPeriod)), nil
 	}
 	if vc.Status.Phase != v1alpha1.PhaseReady {
 		vc.Status.Phase = v1alpha1.PhaseProvisioning
 	}
 	setCondition(vc, v1alpha1.ConditionControlPlaneReady, false, "NotReady", reason)
 	setCondition(vc, v1alpha1.ConditionReady, false, "ControlPlaneNotReady", reason)
-	return retryPeriod * 6, nil
+	return min(next, retryPeriod*6), nil
 }
 
 // applyNamespace creates a namespace or checks that the existing one belongs to this cluster.

@@ -45,6 +45,7 @@ func run() error {
 		console     string
 		settings    controlplane.Settings
 		hostCIDRs   string
+		consoleURL  string
 		lease       string
 		updates     int
 		apiGateway  gatewayFlags
@@ -60,11 +61,11 @@ func run() error {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
 	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
-	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; not used yet")
-	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
+	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
+	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time")
 	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; no cluster ends for idleness while it is old")
-	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time; not used yet")
-	apiGateway.register("api", "virtual API servers (not used yet)")
+	flag.StringVar(&consoleURL, "console-url", "", "public URL of the console, https only; virtual API servers accept its credentials")
+	apiGateway.register("api", "virtual API servers")
 	appGateway.register("app", "applications")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
 	options := zap.Options{}
@@ -89,6 +90,9 @@ func run() error {
 	var err error
 	if settings.HostCIDRs, err = controlplane.ParseCIDRs(hostCIDRs); err != nil {
 		return fmt.Errorf("--host-cidrs: %w", err)
+	}
+	if settings.ConsoleURL, err = controlplane.ParseConsoleURL(consoleURL); err != nil {
+		return fmt.Errorf("--console-url: %w", err)
 	}
 	if settings.APIGateway, err = controlplane.ParseGateway(apiGateway.listener, apiGateway.domain, apiGateway.pods); err != nil {
 		return fmt.Errorf("--api-gateway: %w", err)
@@ -156,6 +160,6 @@ type gatewayFlags struct{ listener, domain, pods string }
 
 func (g *gatewayFlags) register(prefix, target string) {
 	flag.StringVar(&g.listener, prefix+"-gateway", "", "Gateway for the addresses of "+target+", as <namespace>/<name>/<listener>")
-	flag.StringVar(&g.domain, prefix+"-domain", "", "domain of the addresses of "+target+"")
+	flag.StringVar(&g.domain, prefix+"-domain", "", "domain of the addresses of "+target)
 	flag.StringVar(&g.pods, prefix+"-gateway-pods", "", "Pods of that Gateway, as <namespace>/<label selector>")
 }

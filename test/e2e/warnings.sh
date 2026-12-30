@@ -61,7 +61,7 @@ spec:
       containers: [{name: main, image: $TOOLS, args: [pause]}]
 YAML
 }
-warned() { value_has "Warning: spec.template.spec.hostNetwork: not available here; the Pod will not start" deployment "$1"; }
+warned() { value_has "Warning: spec.template.spec.hostNetwork: not allowed; the Pod will not start" deployment "$1"; }
 check "kubectl apply prints the field" eventually warned front
 check "and stores the object" va -n shop get deployment front
 check "the Pods are refused for the same field" eventually value_has "spec.hostNetwork" va -n shop get pods -l app=front -o jsonpath='{.items[*].status.conditions[?(@.reason=="FastClusterRejected")].message}'
