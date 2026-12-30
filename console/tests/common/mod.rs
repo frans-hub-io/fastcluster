@@ -603,9 +603,7 @@ impl App {
                 "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "console"}}),
         )
         .await;
-        let cn = common_name
-            .map(String::from)
-            .unwrap_or_else(|| format!("fastcluster:{}", vc.spec.owner.name));
+        let cn = common_name.unwrap_or("fastcluster:kubeconfig");
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();

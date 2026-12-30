@@ -79,6 +79,18 @@ packages plug in, so that those packages do not edit the same lines.
 - Exit: every rule of section 18 has an accepted and a refused object in the envtest suite; the stage tests pass
   unchanged except for the owner; a second reconcile still writes nothing.
 
+The places that P1 leaves for the others. A package changes the body of its function, and the line that calls it if it
+needs another result; it does not need the functions of the others.
+
+| Place | Used by |
+|---|---|
+| `refusals` in `internal/controller/refusals.go`; `staticFiles` in `internal/controlplane/admission.go`, one line for each file | P2 |
+| `Egress`, `egressPolicies`, `egressAnnotations`, `egressArgs` in `internal/controlplane/egress.go`; `Cluster.Egress` in the syncer; `Settings.HostCIDRs` | P3 |
+| `lifetime` in `internal/controller/lifetime.go`; `Reconciler.ConsoleLease` | P4 |
+| `rollout` in `internal/controller/rollout.go`, which alone writes the four workloads; `Reconciler.MaxConcurrentUpdates` | P5 |
+| `credentials` in `internal/controller/credentials.go`; `authenticationConfig`, `credentialPolicies` in `internal/controlplane/credentials.go`; `Settings.APIGateway`, `Settings.ConsoleURL`; `Servers.KeysAddress` in the syncer | P6 |
+| `routing` in `internal/controller/routing.go`; `routingPolicies`, `routingAnnotations`, `routingArgs` in `internal/controlplane/routing.go`; `Settings.AppGateway`; `Cluster.AppGateway`, `Cluster.AppDomain` in the syncer; `staticFiles` | P7 |
+
 **P2. Warnings.** Exit: the tests of section 24. The handler calls the translators; it does not copy their rules.
 
 **P3. Egress.** The package also owns the host admission policy for translated NetworkPolicies: it takes the allowed

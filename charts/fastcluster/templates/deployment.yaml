@@ -39,8 +39,28 @@ spec:
             - --syncer-image-pull-policy={{ .Values.image.pullPolicy }}
             - --host-api-ports={{ join "," .Values.hostAPIPorts }}
             - --concurrency={{ .Values.concurrency }}
+            - --max-concurrent-updates={{ .Values.maxConcurrentUpdates }}
+            {{- with .Values.hostCIDRs }}
+            - --host-cidrs={{ join "," . }}
+            {{- end }}
+            {{- with .Values.apiGateway }}
+            {{- if .listener }}
+            - --api-gateway={{ .listener }}
+            - --api-domain={{ .domain }}
+            - {{ printf "--api-gateway-pods=%s" .pods | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.appGateway }}
+            {{- if .listener }}
+            - --app-gateway={{ .listener }}
+            - --app-domain={{ .domain }}
+            - {{ printf "--app-gateway-pods=%s" .pods | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.console.enabled }}
             - --console-service-account={{ include "fastcluster.console.name" . }}
+            - --console-url={{ .Values.console.publicUrl }}
+            - --console-lease=fastcluster-console
             {{- end }}
           env:
             - name: POD_NAMESPACE

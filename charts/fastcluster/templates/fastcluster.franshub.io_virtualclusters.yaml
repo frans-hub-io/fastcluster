@@ -173,6 +173,76 @@ spec:
                     - message: an upstream must be an IP address
                       rule: self.all(a, isIP(a))
                 type: object
+              egress:
+                default:
+                  internet: true
+                description: Egress says what the developer's Pods may reach outside
+                  the cluster. The field has no effect yet.
+                properties:
+                  allow:
+                    description: Allow opens single ranges, private ones included.
+                    items:
+                      description: EgressRange opens one range of addresses.
+                      properties:
+                        cidr:
+                          description: CIDR is a network address in canonical form.
+                          maxLength: 43
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a network address in canonical form,
+                              for example 198.51.100.0/24
+                            rule: isCIDR(self) && string(cidr(self).masked()) == self
+                          - message: unspecified, loopback, link-local and multicast
+                              addresses are never opened
+                            rule: '!isCIDR(self) || [''0.0.0.0/8'', ''127.0.0.0/8'',
+                              ''169.254.0.0/16'', ''224.0.0.0/4'', ''::/128'', ''::1/128'',
+                              ''fe80::/10'', ''ff00::/8''].all(r, !cidr(r).containsCIDR(self)
+                              && !cidr(self).containsCIDR(r))'
+                        ports:
+                          description: Ports limits the range to these ports. Empty
+                            means every port.
+                          items:
+                            description: EgressPort is a port or a range of ports.
+                            properties:
+                              endPort:
+                                description: EndPort is the last port of a range.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              port:
+                                description: Port is the port, or the first one of
+                                  a range.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              protocol:
+                                description: Protocol is TCP or UDP.
+                                enum:
+                                - TCP
+                                - UDP
+                                type: string
+                            required:
+                            - port
+                            - protocol
+                            type: object
+                            x-kubernetes-validations:
+                            - message: endPort must not be below port
+                              rule: '!has(self.endPort) || self.endPort >= self.port'
+                          maxItems: 8
+                          type: array
+                      required:
+                      - cidr
+                      type: object
+                    maxItems: 32
+                    type: array
+                  internet:
+                    default: true
+                    description: Internet opens every address outside the private,
+                      link-local and similar ranges.
+                    type: boolean
+                type: object
               isolation:
                 default:
                   podSecurity: baseline
@@ -195,6 +265,28 @@ spec:
                 enum:
                 - "1.37"
                 type: string
+              lifetime:
+                description: Lifetime says when the cluster ends by itself. The field
+                  has no effect yet, use ttl.
+                properties:
+                  idleTimeout:
+                    description: IdleTimeout ends the cluster after this time without
+                      activity.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                  maxAge:
+                    description: MaxAge ends the cluster at this age.
+                    maxLength: 7
+                    pattern: ^[1-9][0-9]{0,5}[hd]$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: idleTimeout must not be above maxAge
+                  rule: '!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0,
+                    size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith(''d'')
+                    ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) -
+                    1)) * (self.maxAge.endsWith(''d'') ? 24 : 1)'
               nodeSelector:
                 additionalProperties:
                   description: LabelValue is the value of a label.
@@ -234,6 +326,20 @@ spec:
                   rule: self.kind != 'User' || self.name.matches('^[A-Za-z0-9][A-Za-z0-9._%+@-]*$')
                 - message: the name of a team or a robot is a DNS label
                   rule: self.kind == 'User' || (size(self.name) <= 63 && self.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
+              routing:
+                default:
+                  gateway: None
+                description: Routing gives applications an address on a Gateway of
+                  the host. The field has no effect yet.
+                properties:
+                  gateway:
+                    default: None
+                    description: Gateway is None or Shared.
+                    enum:
+                    - None
+                    - Shared
+                    type: string
+                type: object
               storageClasses:
                 description: StorageClasses are the host StorageClasses that the developer
                   may use. Unset means no volumes.
@@ -287,6 +393,11 @@ spec:
           status:
             description: VirtualClusterStatus is the observed state.
             properties:
+              certificateAuthority:
+                description: CertificateAuthority is the certificate, as PEM, that
+                  signs the virtual API server. A kubeconfig needs it.
+                format: byte
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -351,11 +462,22 @@ spec:
                 type: string
               expiresAt:
                 description: ExpiresAt is when the cluster will be deleted because
-                  of its TTL.
+                  of its lifetime.
+                format: date-time
+                type: string
+              expiryReason:
+                description: ExpiryReason says which rule sets expiresAt.
+                enum:
+                - MaxAge
+                - Idle
+                type: string
+              idleNoticeSince:
+                description: IdleNoticeSince is when the notice period before a deletion
+                  for idleness began.
                 format: date-time
                 type: string
               kubeconfigSecret:
-                description: KubeconfigSecret names the host Secret with the developer
+                description: KubeconfigSecret names the host Secret with the administrator
                   kubeconfig, under the key kubeconfig.
                 properties:
                   name:
@@ -368,12 +490,56 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              lastActivity:
+                description: LastActivity is when somebody last used the cluster.
+                format: date-time
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
               phase:
                 description: Phase is a summary for display. Use conditions in automation.
                 type: string
+              refused:
+                description: Refused lists the fields that the host refuses now.
+                items:
+                  description: RefusedField is a field of the virtual cluster that
+                    the host does not take.
+                  properties:
+                    count:
+                      description: Count of the objects.
+                      format: int32
+                      type: integer
+                    field:
+                      description: Field is the path, with [*] in place of an index.
+                      maxLength: 253
+                      type: string
+                    kind:
+                      description: Kind of the objects.
+                      maxLength: 63
+                      type: string
+                  required:
+                  - count
+                  - field
+                  - kind
+                  type: object
+                maxItems: 20
+                type: array
+              routing:
+                description: Routing lists the addresses of applications.
+                properties:
+                  count:
+                    description: Count of all host names of accepted routes.
+                    format: int32
+                    type: integer
+                  hostnames:
+                    description: Hostnames of accepted routes, at most 20 of them.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 20
+                    type: array
+                type: object
               used:
                 additionalProperties:
                   anyOf:
@@ -392,6 +558,8 @@ spec:
           rule: size(self.metadata.name) <= 40
         - message: name must not contain dots
           rule: '!self.metadata.name.contains(''.'')'
+        - message: name must not contain two hyphens in a row
+          rule: '!self.metadata.name.contains(''--'')'
         - message: name must not end with -system
           rule: '!self.metadata.name.endsWith(''-system'')'
     served: true

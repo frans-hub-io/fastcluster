@@ -4,6 +4,8 @@
 package controlplane
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -80,34 +82,51 @@ func open(label string) metav1.LabelSelector {
 	return metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: label, Operator: metav1.LabelSelectorOpDoesNotExist}}}
 }
 
-// NetworkPolicies closes both namespaces except for the paths in docs/design.md, section 11.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, hostAPIPorts []int, outside []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
+// NetworkPolicies returns everything that the host allows. Policies add up, so each part of the product has its own.
+func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []networkingv1.IPBlock) []*networkingv1.NetworkPolicy {
+	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress), credentialPolicies(vc, s), routingPolicies(vc, s))
+}
+
+func inNamespace(namespace string, pods *metav1.LabelSelector) networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: namespace}},
+		PodSelector:       pods,
+	}
+}
+
+func componentPeer(vc *v1alpha1.VirtualCluster, component string) networkingv1.NetworkPolicyPeer {
+	return inNamespace(names.SystemNamespace(vc.Name), &metav1.LabelSelector{MatchLabels: Labels(vc, component)})
+}
+
+func toAPIServer(vc *v1alpha1.VirtualCluster) networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{
+		To:    []networkingv1.NetworkPolicyPeer{componentPeer(vc, names.ComponentAPIServer)},
+		Ports: ports(corev1.ProtocolTCP, apiPort),
+	}
+}
+
+func dnsPorts() []networkingv1.NetworkPolicyPort {
+	return ports(corev1.ProtocolUDP, dnsPort, corev1.ProtocolTCP, dnsPort)
+}
+
+// isolationPolicies close both namespaces except for the paths in docs/design.md, section 11.
+func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.NetworkPolicy {
 	system, workload := names.SystemNamespace(vc.Name), names.WorkloadNamespace(vc.Name)
 	component := func(name string) metav1.LabelSelector {
 		return metav1.LabelSelector{MatchLabels: Labels(vc, name)}
 	}
-	inNamespace := func(namespace string, pods *metav1.LabelSelector) networkingv1.NetworkPolicyPeer {
-		return networkingv1.NetworkPolicyPeer{
-			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: namespace}},
-			PodSelector:       pods,
-		}
-	}
 	apiServer := component(names.ComponentAPIServer)
 	syncer := component(names.ComponentSyncer)
 	dns := component(names.ComponentDNS)
-	dnsPorts := ports(corev1.ProtocolUDP, dnsPort, corev1.ProtocolTCP, dnsPort)
 	syncerPorts := ports(corev1.ProtocolTCP, WebhookPort, corev1.ProtocolTCP, StreamingPort)
 	hostDNS := networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{inNamespace(metav1.NamespaceSystem, &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}})},
 		Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53),
 	}
-	toAPI := networkingv1.NetworkPolicyEgressRule{
-		To:    []networkingv1.NetworkPolicyPeer{inNamespace(system, &apiServer)},
-		Ports: ports(corev1.ProtocolTCP, apiPort),
-	}
+	toAPI := toAPIServer(vc)
 	// A rule without peers is the only standard way to reach a host API server that is not a Pod.
 	var toHostAPI networkingv1.NetworkPolicyEgressRule
-	for _, port := range hostAPIPorts {
+	for _, port := range s.HostAPIPorts {
 		toHostAPI.Ports = append(toHostAPI.Ports, ports(corev1.ProtocolTCP, port)...)
 	}
 	policy := func(namespace, name string, pods metav1.LabelSelector, ingress []networkingv1.NetworkPolicyIngressRule, egress []networkingv1.NetworkPolicyEgressRule) *networkingv1.NetworkPolicy {
@@ -121,23 +140,13 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 			},
 		}
 	}
-	// Policies add up, so the open rules must not select a Pod that a virtual NetworkPolicy closes.
+	// The open rules must not select a Pod that a virtual NetworkPolicy closes.
 	openIngress := policy(workload, "workload-ingress", open(translate.LabelIsolatedIngress),
 		[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
 			{PodSelector: &metav1.LabelSelector{}},
 			inNamespace(system, &apiServer),
 		}}}, nil)
 	openIngress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
-	openEgress := policy(workload, "workload-egress", open(translate.LabelIsolatedEgress), nil,
-		[]networkingv1.NetworkPolicyEgressRule{
-			{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
-			toAPI,
-			{To: []networkingv1.NetworkPolicyPeer{inNamespace(system, &dns)}, Ports: dnsPorts},
-		})
-	for i := range outside {
-		openEgress.Spec.Egress = append(openEgress.Spec.Egress, networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &outside[i]}}})
-	}
-	openEgress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
 	return []*networkingv1.NetworkPolicy{
 		policy(system, "default-deny", metav1.LabelSelector{}, nil, nil),
 		policy(system, names.ComponentAPIServer, apiServer,
@@ -145,7 +154,7 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 				From: []networkingv1.NetworkPolicyPeer{
 					{PodSelector: &metav1.LabelSelector{}},
 					inNamespace(workload, nil),
-					inNamespace(operatorNamespace, nil),
+					inNamespace(s.OperatorNamespace, nil),
 				},
 				Ports: ports(corev1.ProtocolTCP, apiPort),
 			}},
@@ -159,9 +168,9 @@ func NetworkPolicies(vc *v1alpha1.VirtualCluster, operatorNamespace string, host
 			[]networkingv1.NetworkPolicyEgressRule{hostDNS, toAPI, toHostAPI}),
 		// The resolvers of a node can have any address, so only the port is limited.
 		policy(system, names.ComponentDNS, dns,
-			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}, Ports: dnsPorts}},
+			[]networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{inNamespace(workload, nil)}, Ports: dnsPorts()}},
 			[]networkingv1.NetworkPolicyEgressRule{toAPI, {Ports: ports(corev1.ProtocolUDP, 53, corev1.ProtocolTCP, 53)}}),
-		openIngress, openEgress,
+		openIngress,
 		policy(workload, "workload", metav1.LabelSelector{}, nil, nil),
 	}
 }

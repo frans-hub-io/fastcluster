@@ -52,17 +52,58 @@ func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 	}
 }
 
-// AdmissionFiles returns the admission configuration of the virtual API server. The objects in it are loaded from files,
-// so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
+// staticInput is what the files of the admission configuration are built from.
+type staticInput struct {
+	// dir is where the files are mounted, host is the address and port of the webhook.
+	dir, host string
+	servingCA []byte
+	client    pki.KeyPair
+}
+
+// staticFiles are the files of the admission configuration: the key in the Secret, the path below the directory and the
+// function that builds the file. Each kind of webhook and policy has a directory of its own.
+var staticFiles = []struct {
+	key, path string
+	build     func(staticInput) []byte
+}{
+	{"admission.yaml", "admission.yaml", admissionConfiguration},
+	{"policies.yaml", "policies/policies.yaml", builtinPolicies},
+	{"webhook-client.yaml", "webhook-client.yaml", webhookClient},
+	{"webhooks.yaml", "webhooks/webhooks.yaml", serviceWebhook},
+}
+
+// AdmissionFiles returns the admission configuration of the virtual API server, by the key in its Secret. The objects in
+// it are loaded from files, so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
 // is the address and port of the webhook.
 func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair) map[string][]byte {
-	encode := base64.StdEncoding.EncodeToString
-	quoted := make([]string, len(BuiltinGroups))
-	for i, group := range BuiltinGroups {
-		quoted[i] = "'" + group + "'"
+	out := map[string][]byte{}
+	for _, file := range staticFiles {
+		out[file.key] = file.build(staticInput{dir, host, servingCA, client})
 	}
-	return map[string][]byte{
-		"admission.yaml": fmt.Appendf(nil, `apiVersion: apiserver.config.k8s.io/v1
+	return out
+}
+
+// AdmissionPaths returns where each of these files belongs below the directory.
+func AdmissionPaths() map[string]string {
+	out := map[string]string{}
+	for _, file := range staticFiles {
+		out[file.key] = file.path
+	}
+	return out
+}
+
+// admissionVolume lays the files of the API server Secret out as the admission configuration names them.
+func admissionVolume() corev1.Volume {
+	volume := secretVolume("static", secretAPIServer)
+	for _, file := range staticFiles {
+		volume.Secret.Items = append(volume.Secret.Items, corev1.KeyToPath{Key: file.key, Path: file.path})
+	}
+	slices.SortFunc(volume.Secret.Items, func(a, b corev1.KeyToPath) int { return strings.Compare(a.Key, b.Key) })
+	return volume
+}
+
+func admissionConfiguration(in staticInput) []byte {
+	return fmt.Appendf(nil, `apiVersion: apiserver.config.k8s.io/v1
 kind: AdmissionConfiguration
 plugins:
 - name: MutatingAdmissionWebhook
@@ -76,16 +117,24 @@ plugins:
     apiVersion: apiserver.config.k8s.io/v1
     kind: ValidatingAdmissionPolicyConfiguration
     staticManifestsDir: %[1]s/policies
-`, dir),
-		"webhook-client.yaml": fmt.Appendf(nil, `apiVersion: v1
+`, in.dir)
+}
+
+func webhookClient(in staticInput) []byte {
+	encode := base64.StdEncoding.EncodeToString
+	return fmt.Appendf(nil, `apiVersion: v1
 kind: Config
 users:
 - name: %q
   user:
     client-certificate-data: %s
     client-key-data: %s
-`, host, encode(client.Cert), encode(client.Key)),
-		"webhooks.yaml": fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+`, in.host, encode(in.client.Cert), encode(in.client.Key))
+}
+
+// serviceWebhook gives Services their address.
+func serviceWebhook(in staticInput) []byte {
+	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
   name: services.static.k8s.io
@@ -108,8 +157,16 @@ webhooks:
     apiVersions: [v1]
     operations: [CREATE, UPDATE]
     resources: [services]
-`, host, encode(servingCA)),
-		"policies.yaml": fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
+`, in.host, base64.StdEncoding.EncodeToString(in.servingCA))
+}
+
+// builtinPolicies guard the API groups of Kubernetes, the resources of running Pods and our finalizer.
+func builtinPolicies(staticInput) []byte {
+	quoted := make([]string, len(BuiltinGroups))
+	for i, group := range BuiltinGroups {
+		quoted[i] = "'" + group + "'"
+	}
+	return fmt.Appendf(nil, `apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: builtin-apis.static.k8s.io
@@ -186,20 +243,5 @@ metadata:
 spec:
   policyName: finalizer.static.k8s.io
   validationActions: [Deny]
-`, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer),
-	}
-}
-
-// admissionVolume lays the files of the API server Secret out as the admission configuration names them.
-func admissionVolume() corev1.Volume {
-	paths := map[string]string{
-		"admission.yaml": "admission.yaml", "webhook-client.yaml": "webhook-client.yaml",
-		"webhooks.yaml": "webhooks/webhooks.yaml", "policies.yaml": "policies/policies.yaml",
-	}
-	volume := secretVolume("static", secretAPIServer)
-	for key, path := range paths {
-		volume.Secret.Items = append(volume.Secret.Items, corev1.KeyToPath{Key: key, Path: path})
-	}
-	slices.SortFunc(volume.Secret.Items, func(a, b corev1.KeyToPath) int { return strings.Compare(a.Key, b.Key) })
-	return volume
+`, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer)
 }

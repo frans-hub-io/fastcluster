@@ -408,7 +408,7 @@ async fn only_the_kubeconfig_of_this_cluster_is_returned() {
     let r = app.kubeconfig(&gina, &name).await;
     assert_eq!((r.status, code(&r)), (409, "kubeconfig_not_ready"));
     assert!(!r.text.contains(&wrong.key_data));
-    app.operator(&name, None, Some("fastcluster:previous-owner"))
+    app.operator(&name, None, Some("fastcluster:somebody"))
         .await;
     assert_eq!(app.kubeconfig(&gina, &name).await.status, 409);
     let good = app.operator(&name, None, None).await;

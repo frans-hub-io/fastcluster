@@ -11,7 +11,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,9 +31,7 @@ const (
 	secretAPIServer         = "apiserver"
 	secretControllerManager = "controller-manager"
 
-	// OwnerUserPrefix keeps developer user names apart from system users.
-	OwnerUserPrefix = "fastcluster:"
-	// SyncerUser cannot collide with an owner: an owner name has no colon.
+	// SyncerUser cannot collide with a user of the console: their names start with fastcluster:.
 	SyncerUser = "system:fastcluster:syncer"
 )
 
@@ -85,8 +82,8 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 type Addresses struct{ API, DNS, Syncer string }
 
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
-	dns, ips, err := servingNames(vc, serviceCIDRs, addresses.API)
+func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+	dns, ips, err := servingNames(vc, s, serviceCIDRs, addresses.API)
 	if err != nil {
 		return nil, err
 	}
@@ -125,21 +122,11 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, address
 		"front-proxy-client.key": proxy.Key,
 		"sa.key":                 root["sa.key"],
 		"sa.pub":                 root["sa.pub"],
-		"authentication.yaml":    []byte(authenticationConfig),
+		"authentication.yaml":    authenticationConfig(vc, s),
 	}
 	maps.Copy(data, AdmissionFiles(staticDir, net.JoinHostPort(addresses.Syncer, strconv.Itoa(WebhookPort)), root["serving-ca.crt"], webhook))
 	return data, nil
 }
-
-// Anonymous access is limited to the probe endpoints.
-const authenticationConfig = `apiVersion: apiserver.config.k8s.io/v1
-kind: AuthenticationConfiguration
-anonymous:
-  enabled: true
-  conditions:
-  - path: /livez
-  - path: /readyz
-`
 
 // SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its two servers.
 func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
@@ -184,20 +171,10 @@ func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[stri
 	}, nil
 }
 
-// OwnerUser is the user name of the developer in the virtual cluster. A team or a robot has its kind in the name, with a
-// colon that the name of a person cannot have, so it never equals a person of the same name.
-func OwnerUser(vc *v1alpha1.VirtualCluster) string {
-	owner := vc.Spec.Owner
-	if owner.Kind == v1alpha1.OwnerUser {
-		return OwnerUserPrefix + owner.Name
-	}
-	return OwnerUserPrefix + strings.ToLower(string(owner.Kind)) + ":" + owner.Name
-}
-
-// DeveloperSecret returns the developer kubeconfig.
+// DeveloperSecret returns the administrator kubeconfig. Nothing in it names the owner.
 func DeveloperSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
-		pki.Request{CommonName: OwnerUser(vc), Validity: KubeconfigValidity}, now)
+		pki.Request{CommonName: KubeconfigUser, Organization: []string{AdminGroup}, Validity: KubeconfigValidity}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +219,7 @@ func NextRenewal(secrets ...map[string][]byte) time.Time {
 	return next
 }
 
-func servingNames(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
+func servingNames(vc *v1alpha1.VirtualCluster, _ Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
 	ns := names.SystemNamespace(vc.Name)
 	dns := []string{
 		names.APIService,

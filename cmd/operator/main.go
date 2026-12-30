@@ -42,6 +42,12 @@ func run() error {
 		apiPorts    string
 		concurrency int
 		console     string
+		settings    controlplane.Settings
+		hostCIDRs   string
+		lease       string
+		updates     int
+		apiGateway  gatewayFlags
+		appGateway  gatewayFlags
 	)
 	flag.StringVar(&images.APIServer, "apiserver-image", "", "kube-apiserver image")
 	flag.StringVar(&images.ControllerManager, "controller-manager-image", "", "kube-controller-manager image")
@@ -53,6 +59,12 @@ func run() error {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "health probe address")
 	flag.StringVar(&console, "console-service-account", "", "ServiceAccount of the console, which may read developer kubeconfigs")
+	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; not used yet")
+	flag.StringVar(&settings.ConsoleURL, "console-url", "", "public URL of the console; not used yet")
+	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; not used yet")
+	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time; not used yet")
+	apiGateway.register("api", "virtual API servers")
+	appGateway.register("app", "applications")
 	flag.IntVar(&concurrency, "concurrency", 4, "virtual clusters reconciled in parallel")
 	options := zap.Options{}
 	options.BindFlags(flag.CommandLine)
@@ -63,18 +75,31 @@ func run() error {
 		return errors.New("--apiserver-image, --controller-manager-image, --kine-image, --syncer-image and --dns-image are required")
 	}
 	images.SyncerPullPolicy = corev1.PullPolicy(pullPolicy)
-	var hostAPIPorts []int
 	for _, value := range strings.Split(apiPorts, ",") {
 		port, err := strconv.Atoi(value)
 		if err != nil {
 			return fmt.Errorf("--host-api-ports: %w", err)
 		}
-		hostAPIPorts = append(hostAPIPorts, port)
+		settings.HostAPIPorts = append(settings.HostAPIPorts, port)
+	}
+	if updates < 1 {
+		return errors.New("--max-concurrent-updates must be at least 1")
+	}
+	var err error
+	if settings.HostCIDRs, err = controlplane.ParseCIDRs(hostCIDRs); err != nil {
+		return fmt.Errorf("--host-cidrs: %w", err)
+	}
+	if settings.APIGateway, err = controlplane.ParseGateway(apiGateway.listener, apiGateway.domain, apiGateway.pods); err != nil {
+		return fmt.Errorf("--api-gateway: %w", err)
+	}
+	if settings.AppGateway, err = controlplane.ParseGateway(appGateway.listener, appGateway.domain, appGateway.pods); err != nil {
+		return fmt.Errorf("--app-gateway: %w", err)
 	}
 	namespace, serviceAccount := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_SERVICE_ACCOUNT")
 	if namespace == "" || serviceAccount == "" {
 		return errors.New("POD_NAMESPACE and POD_SERVICE_ACCOUNT are required")
 	}
+	settings.OperatorNamespace = namespace
 
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
@@ -105,11 +130,12 @@ func run() error {
 		Client:                mgr.GetClient(),
 		APIReader:             mgr.GetAPIReader(),
 		Images:                images,
-		Namespace:             namespace,
 		ServiceAccount:        serviceAccount,
-		HostAPIPorts:          hostAPIPorts,
+		Settings:              settings,
 		VirtualClient:         controller.ConnectVirtual,
 		ConsoleServiceAccount: console,
+		ConsoleLease:          lease,
+		MaxConcurrentUpdates:  updates,
 		Events:                mgr.GetEventRecorder("fastcluster"),
 		Now:                   time.Now,
 		Concurrency:           concurrency,
@@ -120,4 +146,13 @@ func run() error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// gatewayFlags name a Gateway of the host.
+type gatewayFlags struct{ listener, domain, pods string }
+
+func (g *gatewayFlags) register(prefix, target string) {
+	flag.StringVar(&g.listener, prefix+"-gateway", "", "Gateway for the addresses of "+target+", as <namespace>/<name>/<listener>; not used yet")
+	flag.StringVar(&g.domain, prefix+"-domain", "", "domain of the addresses of "+target+"; not used yet")
+	flag.StringVar(&g.pods, prefix+"-gateway-pods", "", "Pods of that Gateway, as <namespace>/<label selector>; not used yet")
 }

@@ -5,11 +5,13 @@ package controlplane
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -85,7 +87,7 @@ func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
 }
 
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, egress []networkingv1.IPBlock, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	var classes []string
@@ -98,6 +100,21 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pki
 	}
 	// Labels are strings, so this cannot fail. The keys are sorted.
 	nodeSelector, _ := json.Marshal(vc.Spec.NodeSelector)
+	command := []string{
+		"/syncer",
+		"--cluster=" + vc.Name,
+		"--cluster-uid=" + string(vc.UID),
+		"--virtual-kubeconfig=" + pkiDir + "/kubeconfig",
+		"--api-address=" + addresses.API,
+		"--dns-address=" + addresses.DNS,
+		"--cluster-domain=" + ClusterDomain,
+		"--node-address=" + addresses.Syncer,
+		"--server-dir=" + pkiDir,
+		"--storage-classes=" + strings.Join(classes, ","),
+		"--default-storage-class=" + defaultClass,
+		"--node-selector=" + string(nodeSelector),
+	}
+	command = slices.Concat(command, egressArgs(egress), routingArgs(vc, s))
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -123,20 +140,7 @@ func Syncer(vc *v1alpha1.VirtualCluster, images Images, addresses Addresses, pki
 						Name:            "syncer",
 						Image:           images.Syncer,
 						ImagePullPolicy: images.SyncerPullPolicy,
-						Command: []string{
-							"/syncer",
-							"--cluster=" + vc.Name,
-							"--cluster-uid=" + string(vc.UID),
-							"--virtual-kubeconfig=" + pkiDir + "/kubeconfig",
-							"--api-address=" + addresses.API,
-							"--dns-address=" + addresses.DNS,
-							"--cluster-domain=" + ClusterDomain,
-							"--node-address=" + addresses.Syncer,
-							"--server-dir=" + pkiDir,
-							"--storage-classes=" + strings.Join(classes, ","),
-							"--default-storage-class=" + defaultClass,
-							"--node-selector=" + string(nodeSelector),
-						},
+						Command:         command,
 						Resources:       resources("50m", "96Mi", "1", "512Mi"),
 						LivenessProbe:   probe("/healthz"),
 						ReadinessProbe:  probe("/readyz"),

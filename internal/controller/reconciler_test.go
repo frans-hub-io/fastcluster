@@ -5,9 +5,12 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +41,7 @@ import (
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
+	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
 
 // api is the administrator. The reconciler works through asOperator, which has exactly the rights of the chart.
@@ -120,8 +124,8 @@ func newHarness(t *testing.T) *harness {
 		},
 	})
 	h.Reconciler = &Reconciler{
-		Client: counted, APIReader: asOperator, Namespace: operatorNamespace, ServiceAccount: operatorAccount,
-		HostAPIPorts:          []int{443, 6443},
+		Client: counted, APIReader: asOperator, ServiceAccount: operatorAccount,
+		Settings:              controlplane.Settings{OperatorNamespace: operatorNamespace, HostAPIPorts: []int{443, 6443}},
 		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
@@ -212,6 +216,8 @@ func TestNameRules(t *testing.T) {
 		"names-ok":              true,
 		"ivan-system":           false,
 		"a.b":                   false,
+		"a--b":                  false,
+		"a-b-c":                 true,
 		strings.Repeat("x", 40): true,
 		strings.Repeat("x", 41): false,
 	} {
@@ -276,56 +282,140 @@ func TestTeamIsSetOnce(t *testing.T) {
 
 func TestOwnerRules(t *testing.T) {
 	h := newHarness(t)
+	const (
+		user, label, needs, same = "the name of a user has", "is a DNS label", "needs team", "team must be the owner"
+	)
+	long := strings.Repeat("x", 253)
 	for _, c := range []struct {
 		kind       v1alpha1.OwnerKind
 		name, team string
-		ok         bool
+		reason     string // Empty means accepted.
 	}{
-		{"User", "Anna.B+x@example.com", "", true},
-		{"User", "anna", "payments", true},
-		{"User", "system:masters", "", false},
-		{"User", "", "", false},
-		{"Team", "payments", "payments", true},
-		{"Team", "payments", "", false},
-		{"Team", "payments", "billing", false},
-		{"Team", "a@example.com", "payments", false},
-		{"Robot", "ci", "payments", true},
-		{"Robot", "ci", "", false},
-		{"Robot", strings.Repeat("x", 64), "payments", false},
-		{"Robot", "CI", "payments", false},
-		{"Group", "payments", "payments", false},
-		{"", "anna", "", false},
+		{"User", "Anna.B+x_1%@example.com", "", ""},
+		{"User", "anna", "payments", ""},
+		{"User", long, "", ""},
+		{"User", long + "x", "", "may not be more than 253"},
+		{"User", "system:masters", "", user},
+		{"User", "-anna", "", user},
+		{"User", "a/b", "", user},
+		{"User", "", "", "spec.owner.name"},
+		{"Team", "payments", "payments", ""},
+		{"Team", "payments", "", needs},
+		{"Team", "payments", "billing", same},
+		{"Team", "a@example.com", "payments", label},
+		{"Robot", "ci", "payments", ""},
+		{"Robot", strings.Repeat("x", 63), "payments", ""},
+		{"Robot", "ci", "", needs},
+		{"Robot", strings.Repeat("x", 64), "payments", label},
+		{"Robot", "CI", "payments", label},
+		{"Group", "payments", "payments", "Unsupported value"},
+		{"", "anna", "", "Unsupported value"},
 	} {
 		vc := cluster("owner-rules")
 		vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: c.kind, Name: c.name}, c.team
-		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != c.ok {
-			t.Errorf("%+v: %v", c, err)
-		}
+		expect(t, fmt.Sprintf("%s %q team %q", c.kind, c.name, c.team), c.reason, api.Create(t.Context(), vc, client.DryRunAll))
 	}
-	vc := h.create(cluster("handed-over"))
-	before := vc.DeepCopy()
-	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
-	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
-		t.Errorf("a personal cluster goes to a team: %v", err)
+
+	h.create(cluster("handed-over"))
+	for _, c := range []struct{ name, spec, reason string }{
+		{"to another person", `{"owner":{"name":"ben@example.com"}}`, ""},
+		{"to a team without setting it", `{"owner":{"kind":"Team","name":"payments"}}`, needs},
+		{"to a team", `{"owner":{"kind":"Team","name":"payments"},"team":"payments"}`, ""},
+		{"to another team", `{"owner":{"kind":"Team","name":"billing"}}`, same},
+		{"to a robot of the team", `{"owner":{"kind":"Robot","name":"ci"}}`, ""},
+		{"back to a person", `{"owner":{"kind":"User","name":"anna@example.com"}}`, ""},
+	} {
+		expect(t, "a cluster goes "+c.name, c.reason, api.Patch(t.Context(), cluster("handed-over"), client.RawPatch(types.MergePatchType, []byte(`{"spec":`+c.spec+`}`))))
 	}
 }
 
-func TestOwnerUserNamesDoNotCollide(t *testing.T) {
-	seen := map[string]v1alpha1.OwnerKind{}
-	for _, kind := range []v1alpha1.OwnerKind{v1alpha1.OwnerUser, v1alpha1.OwnerTeam, v1alpha1.OwnerRobot} {
-		vc := cluster("x")
-		vc.Spec.Owner = v1alpha1.Owner{Kind: kind, Name: "payments"}
-		user := controlplane.OwnerUser(vc)
-		if other, ok := seen[user]; ok || !strings.HasPrefix(user, controlplane.OwnerUserPrefix) {
-			t.Errorf("%s: %s is also the name of %s", kind, user, other)
+// expect wants success when reason is empty and a refusal with this text otherwise.
+func expect(t *testing.T, name, reason string, err error) {
+	t.Helper()
+	if reason != "" {
+		refused(t, name, reason, err)
+	} else if err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+}
+
+func TestSpecRules(t *testing.T) {
+	const canonical, never = "canonical form", "never opened"
+	entries := func(n int, entry string) string {
+		return `{"egress":{"allow":[` + strings.TrimSuffix(strings.Repeat(entry+",", n), ",") + `]}}`
+	}
+	cidr := func(c string) string { return entries(1, `{"cidr":"`+c+`"}`) }
+	port := func(p string) string { return entries(1, `{"cidr":"198.51.100.0/24","ports":[`+p+`]}`) }
+	for _, c := range []struct{ spec, reason string }{
+		{`{"egress":{"internet":false}}`, ""},
+		{cidr("198.51.100.0/24"), ""},
+		{cidr("10.0.0.0/8"), ""},
+		{cidr("192.0.2.1/32"), ""},
+		{cidr("2001:db8::/32"), ""},
+		{cidr("fd00::/8"), ""},
+		{cidr("198.51.100.1/24"), canonical},
+		{cidr("198.51.100.0"), canonical},
+		{cidr("2001:DB8::/32"), canonical},
+		{cidr("2001:db8:0::/48"), canonical},
+		{cidr("::ffff:10.0.0.0/104"), canonical},
+		{cidr("anywhere"), canonical},
+		{cidr("0.0.0.0/0"), never},
+		{cidr("::/0"), never},
+		{cidr("0.0.0.0/8"), never},
+		{cidr("0.1.0.0/16"), never},
+		{cidr("127.0.0.1/32"), never},
+		{cidr("126.0.0.0/7"), never},
+		{cidr("169.254.169.254/32"), never},
+		{cidr("169.0.0.0/8"), never},
+		{cidr("224.0.0.0/24"), never},
+		{cidr("::1/128"), never},
+		{cidr("::/128"), never},
+		{cidr("fe80::/64"), never},
+		{cidr("ff02::/16"), never},
+		{entries(32, `{"cidr":"198.51.100.0/24"}`), ""},
+		{entries(33, `{"cidr":"198.51.100.0/24"}`), "must have at most 32 items"},
+		{port(`{"protocol":"TCP","port":5432},{"protocol":"UDP","port":8000,"endPort":8099}`), ""},
+		{port(`{"protocol":"TCP","port":80,"endPort":80}`), ""},
+		{port(`{"protocol":"TCP","port":80,"endPort":79}`), "endPort must not be below port"},
+		{port(`{"protocol":"TCP","port":0}`), "greater than or equal to 1"},
+		{port(`{"protocol":"TCP","port":65536}`), "less than or equal to 65535"},
+		{port(`{"protocol":"SCTP","port":80}`), "Unsupported value"},
+		{port(strings.TrimSuffix(strings.Repeat(`{"protocol":"TCP","port":80},`, 9), ",")), "must have at most 8 items"},
+		{`{"routing":{"gateway":"Shared"}}`, ""},
+		{`{"routing":{"gateway":"Other"}}`, "Unsupported value"},
+		{`{"lifetime":{"idleTimeout":"7d","maxAge":"30d"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"48h","maxAge":"2d"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"100d"}}`, ""},
+		{`{"lifetime":{"maxAge":"1h"}}`, ""},
+		{`{"lifetime":{"idleTimeout":"49h","maxAge":"2d"}}`, "must not be above maxAge"},
+		{`{"lifetime":{"idleTimeout":"3d","maxAge":"71h"}}`, "must not be above maxAge"},
+		{`{"lifetime":{"idleTimeout":"1w"}}`, "should match"},
+		{`{"lifetime":{"maxAge":"0d"}}`, "should match"},
+	} {
+		vc := cluster("spec-rules")
+		if err := json.Unmarshal([]byte(c.spec), &vc.Spec); err != nil {
+			t.Fatal(err)
 		}
-		seen[user] = kind
+		expect(t, c.spec, c.reason, api.Create(t.Context(), vc, client.DryRunAll))
+	}
+
+	vc := cluster("spec-defaults")
+	if err := api.Create(t.Context(), vc, client.DryRunAll); err != nil {
+		t.Fatal(err)
+	}
+	if vc.Spec.Egress.Internet == nil || !*vc.Spec.Egress.Internet || vc.Spec.Routing.Gateway != v1alpha1.RoutingNone || vc.Spec.Lifetime != (v1alpha1.Lifetime{}) {
+		t.Errorf("defaults %+v %+v %+v", vc.Spec.Egress, vc.Spec.Routing, vc.Spec.Lifetime)
 	}
 }
 
 func TestReconcileIsIdempotent(t *testing.T) {
 	h := newHarness(t)
-	h.create(cluster("idem"))
+	vc := cluster("idem")
+	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerRobot, Name: "ci"}, "payments"
+	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "198.51.100.0/24"}}}
+	vc.Spec.Routing.Gateway = v1alpha1.RoutingShared
+	vc.Spec.Lifetime = v1alpha1.Lifetime{IdleTimeout: "7d", MaxAge: "30d"}
+	h.create(vc)
 	h.ready("idem")
 	h.writes.Store(0)
 	h.virtual.ClearActions()
@@ -405,16 +495,17 @@ func TestForeignNamespaceIsNotTouched(t *testing.T) {
 	}
 }
 
-func TestOwnerBindingIsRestored(t *testing.T) {
+func TestAdminBindingIsRestored(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("binding"))
 	h.ready("binding")
 	bindings := h.virtual.RbacV1().ClusterRoleBindings()
-	got, err := bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{})
+	want := []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "fastcluster:admins"}}
+	got, err := bindings.Get(t.Context(), adminBinding, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RoleRef.Name != "cluster-admin" || got.Subjects[0].Name != "fastcluster:dev@example.com" {
+	if got.RoleRef.Name != "cluster-admin" || !slices.Equal(got.Subjects, want) {
 		t.Errorf("binding %+v", got)
 	}
 	got.Subjects = []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "someone"}}
@@ -422,8 +513,78 @@ func TestOwnerBindingIsRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mustReconcile("binding")
-	if got, _ = bindings.Get(t.Context(), ownerBinding, metav1.GetOptions{}); got.Subjects[0].Name != "fastcluster:dev@example.com" {
+	if got, _ = bindings.Get(t.Context(), adminBinding, metav1.GetOptions{}); !slices.Equal(got.Subjects, want) {
 		t.Errorf("subjects %+v", got.Subjects)
+	}
+}
+
+func TestOwnerStaysOutOfTheVirtualCluster(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("change"))
+	h.ready("change")
+	secret := func() *corev1.Secret {
+		out := &corev1.Secret{}
+		h.get(out, names.SystemNamespace("change"), names.KubeconfigSecret)
+		return out
+	}
+	first := secret()
+	cert, err := pki.ParseCert(first.Data["client.crt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "fastcluster:kubeconfig" || !slices.Equal(cert.Subject.Organization, []string{"fastcluster:admins"}) {
+		t.Errorf("subject %s", cert.Subject)
+	}
+	bindings, err := h.virtual.RbacV1().ClusterRoleBindings().List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := fmt.Sprint(bindings.Items); strings.Contains(text, "dev@example.com") {
+		t.Errorf("a binding names the owner: %s", text)
+	}
+
+	patch := `{"spec":{"owner":{"kind":"Team","name":"payments"},"team":"payments"}}`
+	if err := api.Patch(t.Context(), cluster("change"), client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		t.Fatal(err)
+	}
+	h.virtual.ClearActions()
+	h.mustReconcile("change")
+	for _, action := range h.virtual.Actions() {
+		if action.GetVerb() != "get" {
+			t.Errorf("virtual write after a change of the owner: %v", action)
+		}
+	}
+	if secret().ResourceVersion != first.ResourceVersion {
+		t.Error("a change of the owner changed the Secret kubeconfig")
+	}
+}
+
+func TestSettingsReachTheSyncer(t *testing.T) {
+	h := newHarness(t)
+	gateway, err := controlplane.ParseGateway("gateways/shared/https", "apps.example.com", "gateways/app=proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Settings.AppGateway = gateway
+	for name, value := range map[string]v1alpha1.RoutingGateway{"routed": v1alpha1.RoutingShared, "unrouted": v1alpha1.RoutingNone} {
+		vc := cluster(name)
+		vc.Spec.Routing.Gateway = value
+		h.create(vc)
+		h.mustReconcile(name)
+		deploy := &appsv1.Deployment{}
+		h.get(deploy, names.SystemNamespace(name), names.ComponentSyncer)
+		command := deploy.Spec.Template.Spec.Containers[0].Command
+		if got := slices.Contains(command, "--app-gateway=gateways/shared/https") && slices.Contains(command, "--app-domain=apps.example.com"); got != (value == v1alpha1.RoutingShared) {
+			t.Errorf("%s: %q", name, command)
+		}
+		i := slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--egress=") })
+		if i < 0 {
+			t.Fatalf("%s: no --egress in %q", name, command)
+		}
+		var egress []networkingv1.IPBlock
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(command[i], "--egress=")), &egress); err != nil || !reflect.DeepEqual(egress, translate.DefaultEgress()) {
+			t.Errorf("%s: egress %+v: %v", name, egress, err)
+		}
 	}
 }
 
@@ -575,6 +736,7 @@ func TestDeletionPolicy(t *testing.T) {
 			name := "del-" + strings.ToLower(string(policy))
 			vc := cluster(name)
 			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
+			vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
 			h.create(vc)
 			h.ready(name)
 			if err := api.Delete(t.Context(), vc); err != nil {
@@ -593,6 +755,9 @@ func TestDeletionPolicy(t *testing.T) {
 			h.get(system, "", names.SystemNamespace(name))
 			if !system.DeletionTimestamp.IsZero() || system.Labels[names.LabelRetained] != "true" {
 				t.Fatalf("system namespace %+v", system.ObjectMeta)
+			}
+			if owner := system.Annotations[names.AnnotationOwner]; owner != "Team/payments" {
+				t.Errorf("owner %q", owner)
 			}
 			h.get(&corev1.PersistentVolumeClaim{}, system.Name, names.StatePVC)
 			if err := api.Get(t.Context(), client.ObjectKey{Namespace: system.Name, Name: names.PKISecret}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
