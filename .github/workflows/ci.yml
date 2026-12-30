@@ -88,12 +88,55 @@ jobs:
         working-directory: console/ui
       - run: npm run build
         working-directory: console/ui
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
         working-directory: console
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: console
       - name: Server tests
         run: KUBEBUILDER_ASSETS="$(make -s envtest-assets)" PG_BIN=/usr/lib/postgresql/16/bin console/hack/test.sh --locked
+  program:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+          - {os: macos-15, target: aarch64-apple-darwin}
+          - {os: macos-15, target: x86_64-apple-darwin}
+          - {os: windows-2025, target: x86_64-pc-windows-msvc}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: console
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustup target add "$TARGET"
+      - name: Install the C compiler for static builds
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Test
+        run: cargo test --locked -p fastcluster
+      - name: Build
+        run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --profile cli --target "$TARGET" -p fastcluster
+      - name: Check
+        run: |
+          program=$(ls target/"$TARGET"/cli/fastcluster target/"$TARGET"/cli/fastcluster.exe 2> /dev/null)
+          size=$(wc -c < "$program")
+          echo "$program has $size bytes"
+          [ "$size" -lt 6000000 ]
+          "$program" --version
+          case "$TARGET" in
+            *-linux-*) file "$program" | grep -E 'statically linked|static-pie linked' ;;
+            *-darwin) otool -L "$program" | tail -n +2 | awk '{print $1}' | tee /dev/stderr | { ! grep -Ev '^(/usr/lib/|/System/Library/)'; } ;;
+          esac
   console-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -120,6 +163,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - run: make image
+      - name: Build the program
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          cargo +1.99.1 build --locked --profile cli -p fastcluster --manifest-path console/Cargo.toml
       - run: test/e2e/setup.sh
       - run: test/e2e/console.sh
       - name: Diagnostics

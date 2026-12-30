@@ -13,6 +13,7 @@ NGINX=${PROXY_IMAGE:-docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sh
 TOOLS=${TOOLS_IMAGE:-registry.k8s.io/e2e-test-images/agnhost:2.53}
 CLASS=${STORAGE_CLASS:-standard}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+PROGRAM=${PROGRAM:-$ROOT/console/target/cli/fastcluster}
 A=e2e-web
 B=e2e-agent
 C=e2e-loose
@@ -21,6 +22,7 @@ CONSOLE=https://console.example.com
 IDP=idp.$NS.svc.cluster.local
 WORK=$(mktemp -d)
 mkdir "$WORK/bin"
+install -m 0755 "$PROGRAM" "$WORK/bin/fastcluster"
 PF_PIDS=()
 FAILED=0
 
@@ -81,7 +83,29 @@ tool_is() {
   value_is "$want" jq -r "$filter" "$WORK/body"
 }
 new_cluster() { jq -cn --arg name "$1" --arg team "$2" '{name: $name, team: $team, profile: "small"}'; }
-va() { listening 18454; E2E_WHO=${E2E_WHO:-ann} E2E_WORK=$WORK FC_TOKEN=${TOKEN:-} PATH=$WORK/bin:$PATH command kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
+as() {
+  local who=$1 vars=()
+  shift
+  [[ "$who" != token ]] || vars=("FC_TOKEN=$TOKEN")
+  mkdir -p "$WORK/home/$who"
+  listening 18452
+  env -u FC_TOKEN -u FC_TOKEN_FILE -u FC_CONSOLE -u XDG_CACHE_HOME HOME="$WORK/home/$who" PATH="$WORK/bin:$PATH" KUBECONFIG="$WORK/$who.kubeconfig" \
+    SSL_CERT_FILE="$WORK/ca.crt" HTTPS_PROXY=http://127.0.0.1:18455 "${vars[@]}" "$@"
+}
+inside() { local who=$1; shift; listening 18454; as "$who" kubectl --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
+va() { inside ann "$@"; }
+exits() { local want=$1 got=0; shift; "$@" || got=$?; echo "  exit code $got, want $want"; [[ "$got" == "$want" ]]; }
+login() {
+  local who=$1 code pid
+  as "$who" fastcluster login --console "$CONSOLE" > "$WORK/$who.out" 2> "$WORK/$who.login" < /dev/null &
+  pid=$!
+  eventually grep -Eq '^    [A-Z]{4}-[A-Z]{4}$' "$WORK/$who.login" || return 1
+  code=$(sed -n 's/^    //p' "$WORK/$who.login")
+  answers 200 "$who" POST /api/v1/logins/find "{\"code\":\"$code\"}" || return 1
+  answers 204 "$who" POST /api/v1/logins/decide "{\"code\":\"$code\",\"confirm\":true}" || return 1
+  wait "$pid" || { cat "$WORK/$who.login"; return 1; }
+  grep "as $who@example.com until" "$WORK/$who.login" && [[ ! -s "$WORK/$who.out" ]]
+}
 
 echo "== identity provider, database and proxy"
 PASSWORD=password
@@ -250,6 +274,9 @@ kubectl -n "$NS" scale deploy/proxy --replicas=1 > /dev/null
 check "the proxy runs" kubectl -n "$NS" rollout status deploy/proxy --timeout=180s
 forward console "$NS" proxy 18452
 forward idp "$NS" idp 18453
+python3 "$ROOT/test/e2e/connect.py" 18455 console.example.com:443 18452 > "$WORK/connect.pf" 2>&1 < /dev/null &
+PF_PIDS+=($!)
+listening 18455
 
 echo "== without a session"
 check "the image has the interface" eventually answers 200 nobody GET /
@@ -283,19 +310,11 @@ check "it becomes ready" long_wait field_is Ready .phase ann GET "/api/v1/cluste
 check "its history has events" eventually field_is true '.items | length > 0' ann GET "/api/v1/clusters/$A/events"
 
 echo "== use"
-check "ann takes the kubeconfig" eventually answers 200 ann GET "/api/v1/clusters/$A/kubeconfig"
-jq -r .kubeconfig "$WORK/body" > "$WORK/$A.kubeconfig"
-check "it holds no secret" refute grep -Eq 'client-(key|certificate)-data|token:|password' "$WORK/$A.kubeconfig"
-cat > "$WORK/bin/fastcluster" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ $# == 4 && "$1 $2 $3" == "credential --console https://console.example.com" ]]
-if [[ "$E2E_WHO" == token ]]; then auth=(-H "Authorization: Bearer $FC_TOKEN"); else auth=(-b "$E2E_WORK/$E2E_WHO.jar" -H "X-FransHub-Request: 1"); fi
-curl -sS --fail-with-body --max-time 60 --cacert "$E2E_WORK/ca.crt" --connect-to "console.example.com:443:127.0.0.1:18452" \
-  -X POST "${auth[@]}" "$3/api/v1/clusters/$4/credential" |
-  jq -c '{apiVersion: "client.authentication.k8s.io/v1", kind: "ExecCredential", status: {token: .token, expirationTimestamp: .expiresAt}}'
-STUB
-chmod +x "$WORK/bin/fastcluster"
+check "without a sign-in the program says what to do" exits 3 as ann fastcluster kubeconfig "$A" --console "$CONSOLE"
+check "ann signs the program in with a code" login ann
+check "the token is on the page of ann" field_is "ann@example.com active" '.items[] | "\(.owner) \(.status)"' ann GET /api/v1/tokens
+check "ann takes the kubeconfig" eventually as ann fastcluster kubeconfig "$A"
+check "it holds no secret" refute grep -Eq 'client-(key|certificate)-data|token:|password' "$WORK/ann.kubeconfig"
 check "ann gets a credential" answers 200 ann POST "/api/v1/clusters/$A/credential"
 check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
 CREDENTIAL=$(jq -r '.token // empty' "$WORK/body")
@@ -303,9 +322,16 @@ rm -f "$WORK/body"
 active() { kubectl get vc "$A" -o json | jq -e '.metadata.annotations["fastcluster.franshub.io/last-activity"]'; }
 check "issuing it is activity" active
 forward "$A" "vc-$A-system" kube-apiserver 18454
-whoami() { E2E_WHO=$1 va auth whoami -o jsonpath='{.status.userInfo.username}'; }
+whoami() { inside "$1" auth whoami -o jsonpath='{.status.userInfo.username}'; }
 check "kubectl connects as ann" eventually value_is fastcluster:user:ann@example.com whoami ann
-check "another developer does not connect with the same file" refute whoami ben
+check "kubectl reads the nodes" va get nodes
+cache() { find "$WORK/home/ann" -type f -exec grep -lE 'fc_|eyJ' {} +; }
+check "only one file has a secret" value_is "$WORK/home/ann/.cache/fastcluster/credentials.json" cache
+modes() { value_is 600 stat -c %a "$WORK/home/ann/.cache/fastcluster/credentials.json" && value_is 700 stat -c %a "$WORK/home/ann/.cache/fastcluster"; }
+check "and only ann can read it" modes
+check "ben signs the program in" login ben
+cp "$WORK/ann.kubeconfig" "$WORK/ben.kubeconfig"
+check "but does not connect with the same file" refute whoami ben
 check "the console has no binding in the system namespace" refute kubectl -n "vc-$A-system" get rolebinding console
 as_console() { kubectl auth can-i "$@" --as system:serviceaccount:fastcluster:fastcluster-console; }
 check "it may read clusters" as_console get virtualclusters.fastcluster.franshub.io
@@ -418,7 +444,12 @@ check "nor over MCP" tool_is not_found .error.data.code get_cluster "{\"name\":\
 check "nor delete it" refused 404 not_found token DELETE "/api/v1/clusters/$A"
 check "the lead gives it a cluster" owner_is "Robot ci payments" lea PUT "/api/v1/clusters/$C/owner" '{"kind":"Robot","name":"ci"}'
 check "the robot gets a credential for it" answers 200 token POST "/api/v1/clusters/$C/credential"
-check "that one the robot deletes" answers 202 token DELETE "/api/v1/clusters/$C"
+check "with only FC_TOKEN the program takes the kubeconfig" long_wait as token fastcluster kubeconfig "$C" --console "$CONSOLE"
+forward "$C" "vc-$C-system" kube-apiserver 18456
+robot_nodes() { listening 18456; as token kubectl --server https://127.0.0.1:18456 --tls-server-name localhost get nodes; }
+check "and kubectl reads the nodes" eventually robot_nodes
+check "the token is in no file" refute grep -rqF -e "$TOKEN" "$WORK/home/token" "$WORK/token.kubeconfig"
+check "that one the robot deletes" as token fastcluster delete "$C" --yes --console "$CONSOLE"
 check "the lead deletes the robot" answers 204 lea DELETE /api/v1/robots/payments/ci
 check "its token ends on every replica" revoked
 
@@ -437,6 +468,15 @@ for volume in $VOLUMES; do
   check "volume $volume is gone" long_wait refute kubectl get pv "$volume"
 done
 check "nothing counts against ann" eventually field_is 0 .quota.granted.clusters ann GET /api/v1/usage
+
+echo "== end of the sign-in"
+LOGIN=$(jq -r '.logins[].token' "$WORK/home/ann/.cache/fastcluster/credentials.json")
+check "ann signs the program out" as ann fastcluster logout
+check "nothing is left of it" refute cache
+check "the console has ended the token" field_is 0 '[.items[] | select(.status == "active")] | length' ann GET /api/v1/tokens
+check "ending the access of ben" answers 200 ada DELETE /api/v1/people/ben@example.com/access
+check "ends the sign-in of the program" eventually exits 3 as ben fastcluster keep "$A"
+check "ben signs in again" value_is "$CONSOLE/" sign_in ben "$PASSWORD"
 
 echo "== audit"
 recorded() { field_is "$1" "[.items[] | select(.action == \"$2\") | .principal] | unique | join(\" \")" ada GET "/api/v1/audit?cluster=$A&limit=200"; }
@@ -463,7 +503,7 @@ cat "$WORK"/log-* > "$WORK/log"
 serving() { grep -l 'audit event' "$WORK"/log-* | grep -c .; }
 check "both replicas served requests" value_is 2 serving
 check "the log has the events" grep -q credential.issue "$WORK/log"
-check "and no secret" refute grep -qF -e "$TOKEN" -e "${CREDENTIAL:-missing}" -e "${REFRESH:-missing}" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
+check "and no secret" refute grep -qF -e "$TOKEN" -e "${LOGIN:-missing}" -e "${CREDENTIAL:-missing}" -e "${REFRESH:-missing}" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
 
 echo "== sign-out"
 check "ann signs out" answers 200 ann POST /auth/logout
