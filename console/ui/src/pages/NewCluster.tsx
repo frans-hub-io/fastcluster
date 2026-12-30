@@ -69,11 +69,15 @@ function summary(p: Profile): string {
   return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · ends after ${p.maxAge}`;
 }
 
+/** A team name cannot have a slash. */
+const NO_TEAM = '/none';
+
 function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; personal: boolean }) {
   const navigate = useNavigate();
   const create = useCreateCluster();
   const [chosenTeam, setChosenTeam] = useState<string | null>(null);
-  const team = teams.find((t) => t.name === chosenTeam) ?? (personal ? undefined : teams[0]);
+  const team = teams.find((t) => t.name === chosenTeam);
+  const undecided = teams.length > 0 && !team && chosenTeam !== NO_TEAM;
   const why = (p: Profile) => [...blockers(p, list.remaining), ...(team ? blockers(p, team.quota.remaining, team.name) : [])];
   const firstFit = list.items.find((p) => why(p).length === 0);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -83,7 +87,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
   const versionValue = version && profile?.versions.includes(version) ? version : (profile?.versions[0] ?? null);
   const nameProblem = clusterNameError(name);
   const blocked = profile ? why(profile) : [];
-  const ready = !!profile && blocked.length === 0 && !nameProblem;
+  const ready = !!profile && blocked.length === 0 && !nameProblem && !undecided;
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -100,8 +104,10 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
         <Select
           label="Team"
           description={personal ? 'A cluster of a team counts against your limit and the limit of the team. It cannot change later.' : 'You create clusters in a team only. It cannot change later.'}
-          data={[...(personal ? [{ value: '', label: 'No team' }] : []), ...teams.map((t) => t.name)]}
-          value={team?.name ?? ''}
+          placeholder="Choose"
+          data={[...(personal ? [{ value: NO_TEAM, label: 'No team' }] : []), ...teams.map((t) => t.name)]}
+          value={undecided ? null : (team?.name ?? NO_TEAM)}
+          required
           onChange={(v) => (setChosenTeam(v), create.reset())}
           allowDeselect={false}
         />
@@ -110,6 +116,9 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
         <Remaining title="Your remaining budget" quota={{ limit: list.limits, granted: list.used, remaining: list.remaining }} profile={profile} />
         {team && <Remaining title={`Remaining budget of ${team.name}`} quota={team.quota} profile={profile} />}
       </SimpleGrid>
+      <Text size="xs" c="dimmed">
+        A cluster that is being deleted counts until it is gone.
+      </Text>
       {!firstFit && (
         <Alert color="yellow" title={team ? 'No profile fits both budgets' : 'No profile fits your remaining budget'}>
           {team ? 'Delete a cluster, choose another team, or ask an administrator.' : 'Delete a cluster to free budget, or ask an administrator.'}
@@ -195,7 +204,12 @@ export default function NewClusterPage() {
   else if (me.data && !me.data.ownerSupported) body = <ErrorState title="You cannot own a cluster" message="Your user name has characters that a cluster owner cannot have. Ask an administrator." />;
   else body = (
       <QueryState query={teams}>
-        {() => <QueryState query={profiles}>{() => (profiles.data && teams.data ? <Form list={profiles.data} teams={teams.data.items.filter((t) => t.create)} personal={personal} /> : null)}</QueryState>}
+        {() => <QueryState query={profiles}>{() => {
+          const mine = teams.data?.items.filter((t) => t.create) ?? [];
+          if (!profiles.data) return null;
+          if (profiles.data.requireTeam && mine.length === 0) return <ErrorState title="You need a team" message="Every cluster belongs to a team here, and you may create clusters in none. Ask an administrator." />;
+          return <Form list={profiles.data} teams={mine} personal={personal && !profiles.data.requireTeam} />;
+        }}</QueryState>}
       </QueryState>
     );
   return (

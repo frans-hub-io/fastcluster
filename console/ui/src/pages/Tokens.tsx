@@ -1,17 +1,17 @@
 import { EmptyState, useCan } from '@franshub/ui-shell';
-import { Alert, Badge, Button, Card, Checkbox, Group, NumberInput, SegmentedControl, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Badge, Button, Card, Checkbox, Group, NumberInput, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useQueryClient } from '@tanstack/react-query';
 import { IconKey, IconPlus } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent } from 'react';
 import { API, errorMessage, request } from '../api/client';
-import { qk, useInfo, useRevokeToken, useTokens } from '../api/hooks';
+import { qk, useInfo, useRevokeAllTokens, useRevokeToken, useTokens } from '../api/hooks';
 import type { CreatedToken, Info, Token } from '../api/types';
 import { CodeValue } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
-import { Records, type Column } from '../components/Records';
+import { PagedRecords, type Column } from '../components/Records';
 import { useCloseOnLeave } from '../components/useCloseOnLeave';
 import { useAnywhere } from '../lib/access';
 import { formatDateTime, formatRelative } from '../lib/format';
@@ -38,12 +38,12 @@ function McpClientConfig({ token }: { token?: string }) {
 }
 
 /** The token value lives only in this dialog's state. It is not put into the query or mutation cache. */
-function CreateDialog({ settings, onClose }: { settings: Info['tokens']; onClose: () => void }) {
+function CreateDialog({ settings, choices, onClose }: { settings: Info['tokens']; choices: Info['tokens']['permissions']; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [days, setDays] = useState<number | string>(settings.defaultDays);
-  const [permissions, setPermissions] = useState(() => settings.permissions.filter((p) => p.default && p.name !== 'clusters:connect').map((p) => p.name));
+  const [permissions, setPermissions] = useState(() => choices.filter((p) => p.default && p.name !== 'clusters:connect').map((p) => p.name));
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,11 +112,14 @@ function CreateDialog({ settings, onClose }: { settings: Info['tokens']; onClose
           />
           <Checkbox.Group label="Permissions" value={permissions} onChange={setPermissions} error={permissions.length === 0 && 'Choose at least one.'}>
             <Stack gap={4} mt={6}>
-              {settings.permissions.map((p) => (
+              {choices.map((p) => (
                 <Checkbox key={p.name} value={p.name} label={p.name} description={p.description} className="fc-check" />
               ))}
             </Stack>
           </Checkbox.Group>
+          <Text size="sm" c="dimmed">
+            The token has your groups of today. It loses a group when you do, and it never gains one. It reaches only your own clusters.
+          </Text>
           {permissions.includes('clusters:connect') && (
             <Alert color="yellow">With clusters:connect, this token can download the kubeconfig of your clusters.</Alert>
           )}
@@ -178,6 +181,43 @@ function RevokeDialog({ token, onClose }: { token: Token; onClose: () => void })
   );
 }
 
+function RevokeAllDialog({ owner, count, onClose }: { owner: string; count: number; onClose: () => void }) {
+  const revoke = useRevokeAllTokens();
+  return (
+    <Dialog title="Revoke all tokens" onClose={onClose}>
+      <Stack gap="sm">
+        <Text size="sm" className="fc-break">
+          {count === 1 ? 'The active token' : `All ${String(count)} active tokens`} of <b>{owner}</b> {count === 1 ? 'stops' : 'stop'} working. This cannot be undone. The person can create new ones while they have access.
+        </Text>
+        {revoke.isError && (
+          <Alert color="red" title="Not all tokens are revoked" role="alert">
+            {errorMessage(revoke.error)}
+          </Alert>
+        )}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            color="red"
+            loading={revoke.isPending}
+            onClick={() =>
+              revoke.mutate(owner, {
+                onSuccess: (r) => {
+                  notifications.show({ color: 'green', message: `${String(r.revoked)} ${r.revoked === 1 ? 'token' : 'tokens'} revoked` });
+                  onClose();
+                },
+              })
+            }
+          >
+            Revoke all
+          </Button>
+        </Group>
+      </Stack>
+    </Dialog>
+  );
+}
+
 export default function TokensPage() {
   const canRead = useAnywhere('tokens:read');
   const canWrite = useAnywhere('tokens:write');
@@ -186,6 +226,12 @@ export default function TokensPage() {
   const tokens = useTokens();
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<Token | null>(null);
+  const [owner, setOwner] = useState<string | null>(null);
+  const [revokingAll, setRevokingAll] = useState(false);
+  const all = tokens.data ?? [];
+  const owners = [...new Set(all.map((t) => t.owner))].sort((a, b) => a.localeCompare(b));
+  const rows = all.filter((t) => !owner || t.owner === owner);
+  const active = rows.filter((t) => t.status === 'active').length;
   const closeCreate = useCallback(() => setCreating(false), []);
 
   const columns: Column<Token>[] = [
@@ -241,8 +287,20 @@ export default function TokensPage() {
         <Stack gap="lg">
           <QueryState query={tokens}>
             {() =>
-              tokens.data?.length ? (
-                <Records label="Tokens" testId="token-row" columns={columns} rows={tokens.data} rowKey={(t) => t.id} />
+              all.length ? (
+                <Stack gap="sm">
+                  {admin && (
+                    <Group gap="sm" align="flex-end">
+                      <Select label="Owner" placeholder="Any" value={owner} onChange={setOwner} data={owners} clearable searchable w={{ base: '100%', sm: 320 }} />
+                      {canWrite && owner && active > 0 && (
+                        <Button variant="light" color="red" onClick={() => setRevokingAll(true)}>
+                          Revoke all of this person
+                        </Button>
+                      )}
+                    </Group>
+                  )}
+                  {rows.length ? <PagedRecords key={owner} label="Tokens" testId="token-row" columns={columns} rows={rows} rowKey={(t) => t.id} /> : <Text c="dimmed">No tokens of this person.</Text>}
+                </Stack>
               ) : (
                 <EmptyState icon={<IconKey size={26} />} title="No tokens" description="Create a token for an agent or a CI job." />
               )
@@ -261,7 +319,8 @@ export default function TokensPage() {
           </Card>
         </Stack>
       )}
-      {creating && info.data && <CreateDialog settings={info.data.tokens} onClose={closeCreate} />}
+      {creating && info.data && <CreateDialog settings={info.data.tokens} choices={info.data.tokens.permissions.filter((p) => info.data.features.keep || p.name !== 'clusters:update')} onClose={closeCreate} />}
+      {revokingAll && owner && <RevokeAllDialog owner={owner} count={active} onClose={() => setRevokingAll(false)} />}
       {revoking && <RevokeDialog token={revoking} onClose={() => setRevoking(null)} />}
     </>
   );

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -48,16 +48,18 @@ export function useUsage(scope: string, enabled = true) {
   });
 }
 
-export async function fetchAllClusters(): Promise<{ items: Cluster[]; truncated: boolean }> {
+export async function fetchAllClusters(): Promise<{ items: Cluster[]; truncated: boolean; staleSince: string | null }> {
   const items: Cluster[] = [];
   let after: string | undefined;
+  let staleSince: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {
     const r = await request<ClusterList>(withQuery(`${API}/clusters`, { limit: 500, after }));
     items.push(...r.items);
+    staleSince ??= r.staleSince ?? null;
     after = r.next ?? undefined;
-    if (!after) return { items, truncated: false };
+    if (!after) return { items, truncated: false, staleSince };
   }
-  return { items, truncated: true };
+  return { items, truncated: true, staleSince };
 }
 
 export function useClusters() {
@@ -125,6 +127,7 @@ export function useDeleteCluster(name: string) {
       await qc.invalidateQueries({ queryKey: qk.cluster(name) });
       void qc.invalidateQueries({ queryKey: qk.clusters });
       void qc.invalidateQueries({ queryKey: qk.profiles });
+      void qc.invalidateQueries({ queryKey: qk.teams });
     },
   });
 }
@@ -138,6 +141,14 @@ export function useRevokeToken() {
   return useMutation({
     mutationFn: (id: string) => request<undefined>(`${API}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+  });
+}
+
+export function useRevokeAllTokens() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner }), { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
   });
 }
 

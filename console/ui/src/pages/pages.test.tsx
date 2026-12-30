@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { calls, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
@@ -8,7 +8,41 @@ import { renderApp } from '../test/render';
 const rows = (id: string) => screen.queryAllByTestId(id);
 const storageDump = () => JSON.stringify([window.localStorage, window.sessionStorage].map((s) => Object.keys(s).map((k) => [k, s.getItem(k)])));
 
+type User = ReturnType<typeof renderApp>['user'];
+
+async function choose(user: User, label: string, option: string) {
+  await user.click(await screen.findByRole('combobox', { name: label }));
+  await user.click(await screen.findByRole('option', { name: option, hidden: true }));
+}
+
 describe('clusters', () => {
+  it('searches by name and turns pages', async () => {
+    const [demo] = state.clusters;
+    if (demo) state.clusters = Array.from({ length: 60 }, (_, i) => ({ ...demo, name: `web-${String(i).padStart(2, '0')}` }));
+    const { user } = renderApp('/');
+    await screen.findByRole('link', { name: 'web-00' });
+    expect(rows('cluster-row')).toHaveLength(25);
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByTestId('page-range')).toHaveTextContent('51–60 of 60');
+    expect(rows('cluster-row')).toHaveLength(10);
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    await user.type(screen.getByRole('textbox', { name: 'Search by name' }), 'WEB-0');
+    expect(rows('cluster-row')).toHaveLength(10);
+    expect(rows('cluster-row')[0]).toHaveTextContent('web-00');
+    expect(screen.queryByTestId('page-range')).not.toBeInTheDocument();
+  });
+
+  it('says that the list may be out of date', async () => {
+    renderApp('/');
+    await screen.findByRole('link', { name: 'demo' });
+    expect(screen.queryByText('These clusters may be out of date')).not.toBeInTheDocument();
+    cleanup();
+    state.staleSince = new Date(Date.now() - 5 * 60_000).toISOString();
+    renderApp('/');
+    expect(await screen.findByText(/what it knew 5 min/)).toBeInTheDocument();
+  });
+
   it('lists all clusters for an administrator and narrows to their own', async () => {
     const { user } = renderApp('/');
     await screen.findByRole('link', { name: 'demo' });
@@ -68,6 +102,7 @@ describe('new cluster', () => {
     expect(await screen.findByTestId('lifetime')).toHaveTextContent('The cluster ends 7d after it is created. Its volumes and all data are deleted with it.');
     const submit = screen.getByRole('button', { name: 'Create cluster' });
     expect(submit).toBeDisabled();
+    await choose(user, 'Team', 'No team');
     await user.type(screen.getByRole('textbox', { name: /^Name/ }), 'Bad_Name');
     expect(screen.getByText(/1 to 40 lowercase letters/)).toBeInTheDocument();
     await user.clear(screen.getByRole('textbox', { name: /^Name/ }));
@@ -105,9 +140,32 @@ describe('new cluster', () => {
     expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ team: 'payments' });
   });
 
+  it('asks for the team and has no silent default', async () => {
+    const { user } = renderApp('/new');
+    await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'web-preview');
+    const submit = screen.getByRole('button', { name: 'Create cluster' });
+    expect(screen.getByRole('combobox', { name: 'Team' })).toHaveValue('');
+    expect(submit).toBeDisabled();
+    await choose(user, 'Team', 'No team');
+    expect(submit).toBeEnabled();
+    await user.clear(screen.getByRole('textbox', { name: /^Name/ }));
+    await user.type(screen.getByRole('textbox', { name: /^Name/ }), 'web--preview');
+    expect(screen.getByText(/two dashes in a row/)).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+  });
+
+  it('offers only teams when a team is required', async () => {
+    state.requireTeam = true;
+    const { user } = renderApp('/new');
+    await user.click(await screen.findByRole('combobox', { name: 'Team' }));
+    await screen.findByRole('option', { name: 'payments', hidden: true });
+    expect(screen.queryByRole('option', { name: 'No team', hidden: true })).not.toBeInTheDocument();
+  });
+
   it('shows the server refusal', async () => {
     const { user } = renderApp('/new');
-    await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'demo');
+    await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'ranking');
+    await choose(user, 'Team', 'No team');
     await user.click(screen.getByRole('button', { name: 'Create cluster' }));
     expect(await screen.findByText('this cluster name is not available')).toBeInTheDocument();
   });
@@ -117,8 +175,9 @@ describe('cluster', () => {
   it('shows only the actions the server allows', async () => {
     renderApp('/clusters/payments-integration-environment-eu');
     expect(await screen.findByRole('button', { name: /Delete/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Keep' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Kubeconfig' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('facts')).not.toHaveTextContent('Last kept');
   });
 
   it('keeps the kubeconfig out of storage and drops it with the dialog', async () => {
@@ -132,6 +191,8 @@ describe('cluster', () => {
     await user.click(screen.getByRole('button', { name: 'Get temporary kubeconfig' }));
     const readyBox = await screen.findByTestId('kubeconfig-ready');
     expect(readyBox).toHaveTextContent(/It expires/);
+    expect(readyBox).toHaveTextContent(/at most 24 hours/);
+    expect(within(readyBox).getByTestId('kubeconfig-commands')).toHaveTextContent('export KUBECONFIG=~/Downloads/demo.kubeconfig.yaml kubectl get pods --all-namespaces');
     expect(document.body.textContent).not.toContain('apiVersion');
     await user.click(within(readyBox).getByRole('button', { name: 'Download file' }));
     expect(create).toHaveBeenCalledOnce();
@@ -148,7 +209,8 @@ describe('cluster', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('keeps and deletes with a typed name', async () => {
+  it('keeps, where the server shows it, and deletes with a typed name', async () => {
+    state.keep = true;
     const { user } = renderApp('/clusters/demo');
     await user.click(await screen.findByRole('button', { name: 'Keep' }));
     expect(await screen.findByText(/It still ends/)).toBeInTheDocument();
@@ -158,6 +220,7 @@ describe('cluster', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('The data is deleted too')).toBeInTheDocument();
+    expect(within(dialog).queryByText('This is not your cluster')).not.toBeInTheDocument();
     const confirm = within(dialog).getByRole('button', { name: 'Delete cluster' });
     await user.type(within(dialog).getByRole('textbox'), 'dem');
     expect(confirm).toBeDisabled();
@@ -166,10 +229,11 @@ describe('cluster', () => {
     expect(await screen.findByText('demo is deleted', {}, { timeout: 12_000 })).toBeInTheDocument();
   });
 
-  it('says that a cluster keeps its volumes', async () => {
+  it('names the owner and the team of a foreign cluster, and says that it keeps its volumes', async () => {
     const { user } = renderApp('/clusters/payments-integration-environment-eu');
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
     expect(within(screen.getByRole('dialog')).getByText('The volumes are kept')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('It belongs to sam@example.com in the team payments.');
   });
 
   it('says so when the cluster does not exist', async () => {
@@ -209,6 +273,8 @@ describe('tokens', () => {
     let dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('checkbox', { name: /clusters:connect/ })).not.toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: /clusters:read/ })).toBeChecked();
+    expect(within(dialog).queryByRole('checkbox', { name: /admin|audit|usage|clusters:update/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/never gains one/)).toBeInTheDocument();
     await user.type(within(dialog).getByRole('textbox', { name: /^Name/ }), 'agent');
     await user.click(within(dialog).getByRole('button', { name: 'Create' }));
     expect(await screen.findByTestId('token-value')).toHaveTextContent(MOCK_TOKEN_VALUE);
@@ -224,6 +290,29 @@ describe('tokens', () => {
     await user.click(screen.getByRole('button', { name: 'Revoke token' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke agent' })).not.toBeInTheDocument());
     expect(state.tokens.find((t) => t.name === 'agent')?.status).toBe('revoked');
+  });
+});
+
+describe('tokens of other people', () => {
+  it('lets an administrator filter by owner and revoke all of one person', async () => {
+    const [first] = state.tokens;
+    if (first) state.tokens.push({ ...first, id: 'a', name: 'one', owner: 'sam@example.com' }, { ...first, id: 'b', name: 'two', owner: 'sam@example.com' });
+    const { user } = renderApp('/tokens');
+    await choose(user, 'Owner', 'sam@example.com');
+    expect(rows('token-row')).toHaveLength(3);
+    await user.click(screen.getByRole('button', { name: 'Revoke all of this person' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('All 2 active tokens of sam@example.com');
+    await user.click(screen.getByRole('button', { name: 'Revoke all' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke all of this person' })).not.toBeInTheDocument());
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/tokens?owner=sam%40example.com')).toBe(true);
+    expect(state.tokens.filter((t) => t.status === 'active').map((t) => t.owner)).toEqual(['alex@example.com']);
+  });
+
+  it('gives a developer no owner filter', async () => {
+    state.role = 'developer';
+    renderApp('/tokens');
+    await screen.findByText('No tokens');
+    expect(screen.queryByRole('combobox', { name: 'Owner' })).not.toBeInTheDocument();
   });
 });
 
@@ -296,7 +385,7 @@ describe('usage', () => {
     expect(screen.queryByRole('link', { name: 'Overview' })).not.toBeInTheDocument();
     await user.click(screen.getByText('Team'));
     expect(await screen.findByText('Quota of the team payments')).toBeInTheDocument();
-    expect(screen.getByText('75 %')).toBeInTheDocument();
+    expect(screen.getByText('75 % storage')).toBeInTheDocument();
     expect(screen.getByText(/visible to the leads of the team/)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/sam@example\.com|lea@example\.com/);
   });
@@ -305,8 +394,11 @@ describe('usage', () => {
     state.role = 'lead';
     renderApp('/usage?scope=team%3Apayments');
     await screen.findByText('Members with clusters');
-    expect(rows('usage-member').map((r) => r.textContent)).toEqual([expect.stringContaining('sam@example.com'), expect.stringContaining('lea@example.com')]);
+    expect(rows('usage-member').map((r) => r.textContent)).toEqual([expect.stringMatching(/sam@example\.com.*62\.5 % storage/), expect.stringMatching(/lea@example\.com.*16\.7 % clusters/)]);
     expect(rows('usage-cluster')).toHaveLength(2);
+    const idle = rows('usage-cluster').find((r) => r.textContent.includes('checkout-tests'));
+    expect(idle).toHaveTextContent('12 days ago');
+    expect(idle).toHaveTextContent(/in \d+ days/);
   });
 
   it('answers another team like a missing one', async () => {
@@ -318,8 +410,11 @@ describe('usage', () => {
   it('lets an administrator filter everybody and open one person', async () => {
     const { user } = renderApp('/usage?scope=all');
     await screen.findByTestId('installation');
-    expect(screen.getAllByText(/on 3 nodes/)).toHaveLength(2);
+    expect(screen.getAllByText(/[0-9a-z] allocatable$/i)).toHaveLength(2);
+    expect(screen.getByTestId('host')).toHaveTextContent('3 schedulable nodes offer');
+    expect(screen.getByTestId('host')).toHaveTextContent('Other workloads share it');
     expect(rows('usage-subject')[0]).toHaveTextContent('payments');
+    expect(rows('usage-subject').find((r) => r.textContent.includes('sam@'))).toHaveTextContent('66.7 % CPU');
     await user.type(screen.getByRole('textbox', { name: 'Filter by name' }), 'sam');
     expect(rows('usage-subject')).toHaveLength(1);
     await user.click(screen.getByRole('link', { name: 'sam@example.com' }));
@@ -338,6 +433,26 @@ describe('overview', () => {
     expect(screen.getByTestId('idle')).toHaveTextContent('checkout-tests');
     expect(screen.getByTestId('quotas')).toHaveTextContent('payments');
     expect(screen.getByTestId('states')).toHaveTextContent('3Ready');
+  });
+
+  it('links the rest of a long list to all of it', async () => {
+    const blocked = state.clusters.find((c) => c.phase === 'Blocked');
+    if (blocked) state.clusters.push(...Array.from({ length: 12 }, (_, i) => ({ ...blocked, name: `stuck-${String(i)}` })));
+    const { user } = renderApp('/overview');
+    await user.click(await screen.findByRole('link', { name: 'and 3 more: Blocked' }));
+    expect(await screen.findByRole('heading', { name: 'Blocked' })).toBeInTheDocument();
+    expect(rows('usage-cluster')).toHaveLength(13);
+  });
+
+  it('gives an auditor no link that leads nowhere', async () => {
+    state.role = 'auditor';
+    renderApp('/overview');
+    expect(await screen.findByTestId('blocked')).toHaveTextContent('payments-integration-environment-eu');
+    expect(screen.queryAllByRole('link').filter((l) => l.getAttribute('href')?.startsWith('/clusters/'))).toHaveLength(0);
+    cleanup();
+    renderApp('/usage?scope=all&show=idle');
+    expect(await screen.findByTestId('usage-cluster')).toHaveTextContent('checkout-tests');
+    expect(screen.queryByRole('link', { name: 'checkout-tests' })).not.toBeInTheDocument();
   });
 
   it('is denied without usage:read for everything', async () => {

@@ -6,30 +6,22 @@ import { useUsage } from '../api/hooks';
 import type { ClusterUsage, UsageReport } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
-import { QueryState } from '../components/QueryState';
+import { QueryState, StaleAlert } from '../components/QueryState';
 import { ShareBadge } from '../components/Quota';
-import { severity } from '../lib/budget';
+import { atRisk, CLUSTER_LISTS, clustersIn, type ClusterListName } from '../lib/findings';
 import { formatRelative, ownerText } from '../lib/format';
 
-const DAY = 86_400_000;
 const MAX_ROWS = 10;
 
-function findings(report: UsageReport, now: number) {
+function byState(report: UsageReport): [string, number][] {
   const states = new Map<string, number>();
   for (const c of report.clusters) states.set(c.state, (states.get(c.state) ?? 0) + 1);
-  const at = (v: string | null | undefined) => (v ? Date.parse(v) : Number.NaN);
-  return {
-    states: [...states].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
-    blocked: report.clusters.filter((c) => c.state === 'Blocked'),
-    expiring: report.clusters.filter((c) => at(c.expiresAt) - now < DAY && c.state !== 'Deleting').sort((a, b) => at(a.expiresAt) - at(b.expiresAt)),
-    idle: report.clusters.filter((c) => now - at(c.idleSince) >= 7 * DAY).sort((a, b) => at(a.idleSince) - at(b.idleSince)),
-    quotas: (report.subjects ?? []).filter((s) => severity(s.quota.share) !== 'ok').sort((a, b) => b.quota.share - a.quota.share),
-  };
+  return [...states].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-function Finding<T>({ title, none, rows, rowKey, render, testId }: { title: string; none: string; rows: T[]; rowKey: (row: T) => string; render: (row: T) => ReactNode; testId: string }) {
+function Finding<T>({ title, none, rows, rowKey, render, list }: { title: string; none: string; rows: T[]; rowKey: (row: T) => string; render: (row: T) => ReactNode; list: string }) {
   return (
-    <Card withBorder padding="md" component="section" data-testid={testId}>
+    <Card withBorder padding="md" component="section" data-testid={list}>
       <Group justify="space-between" mb="xs" wrap="nowrap">
         <Title order={2} fz={16}>
           {title}
@@ -50,9 +42,11 @@ function Finding<T>({ title, none, rows, rowKey, render, testId }: { title: stri
             </Group>
           ))}
           {rows.length > MAX_ROWS && (
-            <Text size="xs" c="dimmed" component="li">
-              and {rows.length - MAX_ROWS} more
-            </Text>
+            <li>
+              <Anchor component={Link} to={`/usage?scope=all&show=${list}`} size="sm" className="fc-touch-link" aria-label={`and ${String(rows.length - MAX_ROWS)} more: ${title}`}>
+                and {rows.length - MAX_ROWS} more
+              </Anchor>
+            </li>
           )}
         </Stack>
       )}
@@ -64,9 +58,13 @@ function ClusterLine({ cluster, note }: { cluster: ClusterUsage; note: ReactNode
   return (
     <>
       <div className="fc-break">
-        <Anchor component={Link} to={`/clusters/${encodeURIComponent(cluster.name)}`} fw={700} className="fc-touch-link">
-          {cluster.name}
-        </Anchor>
+        {cluster.open ? (
+          <Anchor component={Link} to={`/clusters/${encodeURIComponent(cluster.name)}`} fw={700} className="fc-touch-link">
+            {cluster.name}
+          </Anchor>
+        ) : (
+          <b>{cluster.name}</b>
+        )}
         <Text size="xs" c="dimmed">
           {ownerText(cluster)}
           {cluster.team && ` · ${cluster.team}`}
@@ -80,20 +78,24 @@ function ClusterLine({ cluster, note }: { cluster: ClusterUsage; note: ReactNode
 }
 
 function Body({ report, now }: { report: UsageReport; now: number }) {
-  const f = findings(report, now);
+  const states = byState(report);
+  const clusters = (list: ClusterListName, note: (c: ClusterUsage) => ReactNode) => (
+    <Finding {...CLUSTER_LISTS[list]} list={list} rows={clustersIn(list, report, now)} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={note(c)} />} />
+  );
   return (
     <Stack gap="md">
+      <StaleAlert since={report.staleSince} />
       <Card withBorder padding="md" component="section" data-testid="states">
         <Title order={2} fz={16} mb="xs">
           Clusters by state
         </Title>
-        {f.states.length === 0 ? (
+        {states.length === 0 ? (
           <Text size="sm" c="dimmed">
             No clusters.
           </Text>
         ) : (
           <Group gap="lg">
-            {f.states.map(([state, n]) => (
+            {states.map(([state, n]) => (
               <Group key={state} gap="xs">
                 <Text fw={700} size="xl">
                   {n}
@@ -107,9 +109,9 @@ function Body({ report, now }: { report: UsageReport; now: number }) {
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
         <Finding
           title="Quotas from 80 %"
-          testId="quotas"
+          list="quotas"
           none="No person and no team is near a limit."
-          rows={f.quotas}
+          rows={(report.subjects ?? []).filter(atRisk).sort((a, b) => b.quota.share - a.quota.share)}
           rowKey={(s) => `${s.kind}:${s.name}`}
           render={(s) => (
             <>
@@ -121,13 +123,15 @@ function Body({ report, now }: { report: UsageReport; now: number }) {
                   {s.kind === 'team' ? 'Team' : 'Person'}
                 </Text>
               </div>
-              <ShareBadge share={s.quota.share} />
+              <ShareBadge share={s.quota.share} of={s.quota.shareOf} />
             </>
           )}
         />
-        <Finding title="Blocked" testId="blocked" none="No cluster is blocked." rows={f.blocked} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={<PhaseBadge cluster={{ phase: c.state, deleting: false }} />} />} />
-        <Finding title="Expiring in 24 hours" testId="expiring" none="No cluster ends soon." rows={f.expiring} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={formatRelative(c.expiresAt, now)} />} />
-        <Finding title="No Pod for 7 days" testId="idle" none="Every cluster is in use." rows={f.idle} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={`last Pod ${formatRelative(c.idleSince, now)}`} />} />
+        {clusters('blocked', (c) => (
+          <PhaseBadge cluster={{ phase: c.state, deleting: false }} />
+        ))}
+        {clusters('expiring', (c) => formatRelative(c.expiresAt, now))}
+        {clusters('idle', (c) => `last Pod ${formatRelative(c.idleSince, now)}`)}
       </SimpleGrid>
     </Stack>
   );

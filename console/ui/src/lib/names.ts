@@ -3,6 +3,7 @@ export function clusterNameError(name: string): string | null {
   if (name.length < 1 || name.length > 40 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name)) {
     return '1 to 40 lowercase letters, digits or dashes. Start and end with a letter or digit.';
   }
+  if (name.includes('--')) return 'The name cannot have two dashes in a row.';
   return name.endsWith('-system') ? 'The name cannot end with -system.' : null;
 }
 
