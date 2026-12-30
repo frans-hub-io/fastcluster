@@ -1247,7 +1247,12 @@ leaves, and `maxAge` bounds it.
   new `acquireTime` after every gap of more than three minutes, also when the same process renews it again, and no new one
   otherwise. The usual leader election does not keep this contract, because it leaves `acquireTime` as it is when the
   holder returns, so it must not use this Lease. The chart creates the Lease, and every replica of the console renews it
-  while it reaches the Kubernetes API and its database. Its only right on Leases is to read and update this one.
+  while it reaches the Kubernetes API and its database, and the identity provider, if there is one, serves its discovery
+  document. Its only right on Leases is to read and update this one.
+- While the provider is away nobody can sign in to keep a cluster, so no cluster ends for idleness, also none of a robot,
+  and afterwards every notice period starts again. An outage of less than three minutes changes nothing. The console asks
+  before every renewal and waits five seconds at most. It does not see a provider that serves the document but signs nobody
+  in. `maxAge` does not depend on the Lease.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
   the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
   creation time of an object in a dry run.
@@ -1276,6 +1281,8 @@ earlier warnings are forgotten, also those that are not delivered yet.
 - One replica at a time looks at the clusters, with a lock in PostgreSQL. It stores the warning and the message in one
   transaction, and any replica sends the message. A replica that dies between the answer of the receiver and its own record
   makes another one send the message again, with the same `id`. A receiver that must not act twice compares the `id`.
+- A receiver refuses a message that is older than two hours, because it can be a copy. So the console gives up one that it
+  could not send for so long, for example because it was away itself, and records that as a failed delivery.
 
 | Channel | Content |
 |---|---|
@@ -1296,11 +1303,12 @@ Event are the only notice.
 | Write the annotation from the virtual cluster | It is on the host object |
 | Outlive `maxAge` | Only the profile of the administrator sets it |
 | End somebody else's cluster early | Activity only moves an end later, and all clocks are the host's |
-| Stop the console to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
+| Stop the console or the identity provider to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
-idleness, and after the Lease returns a full notice period passes first; a shorter or a new lifetime on an old cluster
+idleness, and after the Lease returns a full notice period passes first; the console renews no Lease while the identity
+provider is away; a shorter or a new lifetime on an old cluster
 deletes after 24 hours and not before, also when the owner changes in between; `maxAge` deletes with a stale Lease; a clock
 that jumps deletes nothing; a new operator goes on with the notice period; a
 request to the virtual API with a ServiceAccount token leaves `lastActivity` unchanged; the console writes the

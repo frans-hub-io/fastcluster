@@ -46,12 +46,14 @@ const WARNINGS: [(i64, &str); 3] = [(1, "1h"), (24, "24h"), (7 * 24, "7d")];
 const SAME_END: TimeDelta = TimeDelta::minutes(30);
 /// How much the clocks may differ, as in the operator.
 const CLOCKS: TimeDelta = TimeDelta::minutes(3);
-/// Older messages and memories are of no use.
+/// A receiver refuses a message after two hours. The rest is for the clocks and for the way.
+const TOO_OLD: TimeDelta = TimeDelta::minutes(115);
+/// Older memories are of no use.
 const FORGET: TimeDelta = TimeDelta::days(1);
 
 pub const SCHEMA: &[&str] = &[
     "create table if not exists console_notices (uid text primary key, version bigint not null, cluster text not null, owner_kind text not null, owner text not null, team text, ends_at timestamptz, reason text, warned bigint, warned_for timestamptz, closed_at timestamptz)",
-    "create table if not exists console_deliveries (id uuid primary key, uid text not null, cluster text not null, event text not null, body text not null, attempts integer not null default 0, next_at timestamptz not null, created_at timestamptz not null)",
+    "create table if not exists console_deliveries (id uuid primary key, uid text not null, cluster text not null, event text not null, body text not null, attempts integer not null default 0, next_at timestamptz not null, created_at timestamptz not null, failed text)",
     "create index if not exists console_deliveries_next on console_deliveries (next_at)",
 ];
 
@@ -64,11 +66,16 @@ pub struct Webhook {
 
 impl Webhook {
     pub fn new(cfg: &config::Webhook) -> anyhow::Result<Self> {
+        let url = cfg.address()?;
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TIMEOUT)
             .user_agent(concat!("fastcluster-console/", env!("CARGO_PKG_VERSION")));
+        // A proxy would see the message and its signature in plain text.
+        if url.scheme() == "http" {
+            http = http.no_proxy();
+        }
         if let Some(path) = &cfg.ca_file {
             let pem = std::fs::read(path).context("notifications.webhook.caFile")?;
             for c in reqwest::Certificate::from_pem_bundle(&pem)? {
@@ -76,7 +83,7 @@ impl Webhook {
             }
         }
         let webhook = Self {
-            url: cfg.url.clone(),
+            url,
             secret_file: cfg.secret_file.clone(),
             http: http.build()?,
         };
@@ -297,15 +304,10 @@ pub async fn look(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     if !alone {
         return Ok(());
     }
-    for old in [
-        "delete from console_notices where closed_at < $1",
-        "delete from console_deliveries where created_at < $1",
-    ] {
-        sqlx::query(old)
-            .bind(now - FORGET)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query("delete from console_notices where closed_at < $1")
+        .bind(now - FORGET)
+        .execute(&mut *tx)
+        .await?;
     let known: HashMap<String, Notice> = sqlx::query("select * from console_notices")
         .fetch_all(&mut *tx)
         .await?
@@ -377,6 +379,9 @@ struct Delivery {
     event: String,
     body: String,
     attempts: i32,
+    created_at: DateTime<Utc>,
+    /// The audit record of a message that was given up and is not recorded yet.
+    failed: Option<String>,
 }
 
 /// Sends what is due and returns how many messages that were. No connection to the database is held while the receiver
@@ -385,7 +390,7 @@ pub async fn deliver(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usize> 
     let Some(webhook) = &s.webhook else {
         return Ok(0);
     };
-    let taken: Vec<Delivery> = sqlx::query("update console_deliveries set attempts = attempts + 1, next_at = $1 + make_interval(mins => $2) where id in (select id from console_deliveries where next_at <= $1 order by next_at limit $3 for update skip locked) returning id, cluster, event, body, attempts")
+    let taken: Vec<Delivery> = sqlx::query("update console_deliveries set attempts = attempts + 1, next_at = $1 + make_interval(mins => $2) where id in (select id from console_deliveries where next_at <= $1 order by next_at limit $3 for update skip locked) returning id, cluster, event, body, attempts, created_at, failed")
         .bind(now)
         .bind(TAKEN_MINUTES as i32)
         .bind(BATCH as i64)
@@ -399,6 +404,8 @@ pub async fn deliver(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usize> 
                 event: r.try_get("event")?,
                 body: r.try_get("body")?,
                 attempts: r.try_get("attempts")?,
+                created_at: r.try_get("created_at")?,
+                failed: r.try_get("failed")?,
             })
         })
         .collect::<sqlx::Result<_>>()?;
@@ -420,47 +427,77 @@ async fn attempt(
     d: Delivery,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    if let Some(failed) = &d.failed {
+        return give_up(s, &d, failed).await;
+    }
     let tries = PAUSES_MINUTES.len() + 1;
     let attempts = usize::try_from(d.attempts).unwrap_or(usize::MAX);
-    // More than that means that the last try ended with its replica.
+    let mut sent = attempts;
+    let mut pause = PAUSES_MINUTES.get(attempts.saturating_sub(1));
     let result = if attempts > tries {
+        // The last try ended with its replica.
+        sent = tries;
         Err("the last try was interrupted".to_string())
+    } else if now - d.created_at > TOO_OLD {
+        sent = attempts.saturating_sub(1);
+        pause = None;
+        Err("too old".to_string())
     } else {
-        webhook.send(d.body).await
+        webhook.send(d.body.clone()).await
     };
-    let pause = PAUSES_MINUTES.get(attempts.saturating_sub(1));
-    let outcome = match (&result, pause) {
-        (Ok(()), _) => "delivered",
-        (Err(_), Some(_)) => "retry",
-        (Err(_), None) => "failed",
+    let count = |outcome: &'static str| {
+        metrics::counter!("fastcluster_console_notifications_total", "result" => outcome)
+            .increment(1);
     };
-    metrics::counter!("fastcluster_console_notifications_total", "result" => outcome).increment(1);
-    if let (Err(why), Some(minutes)) = (&result, pause) {
+    let why = match result {
+        Ok(()) => {
+            count("delivered");
+            return forget(s, d.id).await;
+        }
+        Err(why) => why,
+    };
+    if let Some(minutes) = pause {
+        count("retry");
         tracing::warn!(cluster = %d.cluster, event = %d.event, attempts, why, "a notification was not delivered; trying again");
-        sqlx::query("update console_deliveries set next_at = $2 where id = $1")
+        return sqlx::query("update console_deliveries set next_at = $2 where id = $1")
             .bind(d.id)
             .bind(now + TimeDelta::minutes(*minutes))
             .execute(s.db.pool())
-            .await?;
-        return Ok(());
+            .await
+            .map(|_| ());
     }
-    if let Err(why) = &result {
-        let detail =
-            json!({"id": d.id, "event": d.event, "attempts": attempts.min(tries), "reason": why});
-        let mut event = AuditEvent::anonymous(
-            "fastcluster-console",
-            Some("system"),
-            "notification.failed",
-            detail,
-        );
-        event.scope = Some(d.cluster);
-        let _ = s.audit.append(&event).await;
-    }
-    sqlx::query("delete from console_deliveries where id = $1")
+    let failed = json!({"id": d.id, "event": d.event, "attempts": sent, "reason": why}).to_string();
+    sqlx::query("update console_deliveries set failed = $2 where id = $1")
         .bind(d.id)
+        .bind(&failed)
         .execute(s.db.pool())
         .await?;
-    Ok(())
+    count("failed");
+    give_up(s, &d, &failed).await
+}
+
+/// The message stays until the audit log has the record. The next round tries that again and sends nothing.
+async fn give_up(s: &AppState, d: &Delivery, failed: &str) -> sqlx::Result<()> {
+    let mut event = AuditEvent::anonymous(
+        "fastcluster-console",
+        Some("system"),
+        "notification.failed",
+        serde_json::from_str(failed).unwrap_or_default(),
+    );
+    event.scope = Some(d.cluster.clone());
+    if s.audit.append(&event).await.is_err() {
+        tracing::warn!(cluster = %d.cluster, id = %d.id, "recording a failed notification failed; trying again");
+        return Ok(());
+    }
+    forget(s, d.id).await
+}
+
+async fn forget(s: &AppState, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("delete from console_deliveries where id = $1")
+        .bind(id)
+        .execute(s.db.pool())
+        .await
+        .map(|_| ())
 }
 
 /// Waits for the next turn; false when the console stops.
@@ -509,6 +546,44 @@ pub async fn run(s: AppState) {
 mod tests {
     use super::*;
 
+    /// Runs itself again with a proxy in the environment that nobody answers at.
+    #[test]
+    fn a_webhook_on_the_same_machine_gets_its_messages_past_a_proxy() {
+        const AGAIN: &str = "FASTCLUSTER_TEST_BEHIND_A_PROXY";
+        if std::env::var_os(AGAIN).is_none() {
+            let name =
+                "notices::tests::a_webhook_on_the_same_machine_gets_its_messages_past_a_proxy";
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", name]).env(AGAIN, "1");
+            for proxy in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+                again.env(proxy, "http://127.0.0.1:1");
+            }
+            let done = again.env_remove("NO_PROXY").env_remove("no_proxy").output();
+            let done = done.unwrap();
+            let text = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread();
+        let rt = { rt }.enable_all().build().unwrap();
+        rt.block_on(async {
+            let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/hook", receiver.local_addr().unwrap());
+            let app = axum::Router::new().fallback(async || axum::http::StatusCode::NO_CONTENT);
+            tokio::spawn(async move { axum::serve(receiver, app).await });
+            assert!(reqwest::get(&url).await.is_err(), "the proxy is in use");
+            let key = std::env::temp_dir().join(format!("fastcluster-key-{}", Uuid::now_v7()));
+            std::fs::write(&key, "k".repeat(32)).unwrap();
+            let webhook = Webhook::new(&config::Webhook {
+                url: Sensitive::new(url),
+                secret_file: key.clone(),
+                ca_file: None,
+            });
+            assert_eq!(webhook.unwrap().send("{}".into()).await, Ok(()));
+            std::fs::remove_file(&key).unwrap();
+        });
+    }
+
     #[test]
     fn the_console_does_not_start_without_a_usable_key() {
         let dir = std::env::temp_dir().join(format!("fastcluster-webhook-{}", Uuid::now_v7()));
@@ -518,7 +593,7 @@ mod tests {
             dir.join(name)
         };
         let start = |secret_file: PathBuf, ca_file| {
-            let url = "https://hooks.example.com/private-part".parse().unwrap();
+            let url = Sensitive::new("https://hooks.example.com/private-part".into());
             let cfg = config::Webhook {
                 url,
                 secret_file,

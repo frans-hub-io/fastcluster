@@ -375,7 +375,7 @@ pub async fn watch(s: AppState) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use metrics::{
@@ -385,7 +385,7 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Seen(Arc<Mutex<Vec<(String, f64)>>>);
+    pub(crate) struct Seen(pub Arc<Mutex<Vec<(String, f64)>>>);
 
     struct One(String, Seen);
 

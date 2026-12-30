@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -710,6 +710,9 @@ pub struct Directory {
     /// Answers this instead of tokens.
     pub fails: Option<(u16, &'static str)>,
     pub delay: Duration,
+    /// Serves no discovery document, or, when it hangs, gives no answer at all.
+    pub away: bool,
+    pub hangs: bool,
     /// Puts another `sub` into the next ID tokens.
     pub mix_up: Option<String>,
     pub refreshes: usize,
@@ -847,7 +850,17 @@ impl Idp {
     }
 }
 
-async fn discovery(State(idp): State<Idp>) -> impl IntoResponse {
+async fn discovery(State(idp): State<Idp>) -> Response {
+    let (away, hangs) = {
+        let d = idp.directory.lock().unwrap();
+        (d.away, d.hangs)
+    };
+    if hangs {
+        std::future::pending::<()>().await;
+    }
+    if away {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     axum::Json(json!({
         "issuer": idp.url,
         "authorization_endpoint": format!("{}/authorize", idp.url),
@@ -857,6 +870,7 @@ async fn discovery(State(idp): State<Idp>) -> impl IntoResponse {
         "id_token_signing_alg_values_supported": ["ES256"],
         "code_challenge_methods_supported": ["S256"],
     }))
+    .into_response()
 }
 
 async fn jwks(State(idp): State<Idp>) -> impl IntoResponse {

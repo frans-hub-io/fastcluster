@@ -15,7 +15,9 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use common::*;
 use fastcluster_console::config::{Config, Webhook};
 use fastcluster_console::crd::VirtualCluster;
-use fastcluster_console::notices;
+use fastcluster_console::model::Sensitive;
+use fastcluster_console::{lease, notices};
+use k8s_openapi::api::coordination::v1::Lease;
 use kube::api::{Api, DeleteParams, Patch, PostParams};
 use ring::hmac;
 use serde_json::{Value, json};
@@ -93,10 +95,10 @@ impl Receiver {
     fn configure(&self) -> impl FnOnce(&mut Config) + use<> {
         let file = std::env::temp_dir().join(unique("webhook-key"));
         std::fs::write(&file, format!("{SECRET}\n")).unwrap();
-        let url = format!("{}{PRIVATE_PATH}", self.origin).parse().unwrap();
+        let url = format!("{}{PRIVATE_PATH}", self.origin);
         move |c| {
             c.notifications.webhook = Some(Webhook {
-                url,
+                url: Sensitive::new(url),
                 secret_file: file,
                 ca_file: None,
             });
@@ -607,4 +609,106 @@ async fn the_running_console_warns_by_itself_and_only_with_a_webhook() {
         let ended = tokio::time::timeout(Duration::from_secs(5), task).await;
         ended.expect("it stops with the console").unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_message_that_its_receiver_must_refuse_for_its_age_is_not_sent_but_recorded() {
+    let env = env_or_skip!();
+    let receiver = Receiver::start().await;
+    let app = env.app_with(receiver.configure(), Faults::default()).await;
+    let all = [&app];
+    let end = Utc::now() + TimeDelta::days(30);
+    let start = end - TimeDelta::hours(24);
+    let mut names = Vec::new();
+    for prefix in ["late", "never"] {
+        let name = cluster(&all, prefix, json!({"maxAge": "30d"})).await;
+        ends(&all, &name, "MaxAge", end).await;
+        names.push(name);
+    }
+    // Two tries fail for the first, and there is none for the second. Then the console is away.
+    let failing = [Answer::Status(500), Answer::Status(500)];
+    receiver.answers(&names[0], &failing);
+    notices::look(&app.state, start).await.unwrap();
+    app.sql("update console_deliveries set next_at = next_at + interval '1 day' where cluster like 'never%'")
+        .await;
+    for minute in [0, 114] {
+        let now = start + TimeDelta::minutes(minute);
+        notices::deliver(&app.state, now).await.unwrap();
+    }
+    assert_eq!(receiver.told(&names[0]).len(), 2, "still young enough");
+
+    // The audit log does not take the record at first.
+    let back = start + TimeDelta::hours(30);
+    app.sql("alter table platform_audit rename to away").await;
+    notices::deliver(&app.state, back).await.unwrap();
+    app.sql("alter table away rename to platform_audit").await;
+    assert!(app.audit_events("notification.failed").await.is_empty());
+    for minute in [2, 4, 6] {
+        let now = back + TimeDelta::minutes(minute);
+        notices::deliver(&app.state, now).await.unwrap();
+    }
+    assert_eq!(receiver.told(&names[0]).len(), 2);
+    assert!(receiver.told(&names[1]).is_empty());
+    let failed = app.audit_events("notification.failed").await;
+    for (name, attempts) in [(&names[0], 2), (&names[1], 0)] {
+        let of: Vec<_> = failed.iter().filter(|e| e["scope"] == **name).collect();
+        let [one] = &of[..] else {
+            panic!("{name}: {failed:?}");
+        };
+        let detail = &one["detail"];
+        assert_eq!(
+            (&detail["attempts"], &detail["reason"]),
+            (&json!(attempts), &json!("too old"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn while_the_identity_provider_is_away_the_lease_is_not_renewed() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let name = unique("lease");
+    let admin: Api<Lease> = Api::namespaced(app.admin.clone(), "default");
+    let console: Api<Lease> = Api::default_namespaced(app.state.clusters.client());
+    let empty = serde_json::from_value(json!({"metadata": {"name": name}})).unwrap();
+    admin.create(&Default::default(), &empty).await.unwrap();
+    let start = Utc::now();
+    let turn = async |seconds: i64| {
+        let now = start + TimeDelta::seconds(seconds);
+        lease::turn(&app.state, &console, &name, now).await.is_ok()
+    };
+    // The seconds of acquireTime and renewTime.
+    let times = async || {
+        let spec = admin.get(&name).await.unwrap().spec.unwrap();
+        [spec.acquire_time, spec.renew_time]
+            .map(|t| (t.unwrap().0.as_microsecond() - start.timestamp_micros()) / 1_000_000)
+    };
+    let quick = tokio::time::timeout(Duration::from_secs(4), turn(0)).await;
+    assert!(quick.expect("a provider that answers holds nothing up"));
+    assert_eq!(times().await, [0, 0]);
+
+    app.idp.change(|d| d.away = true);
+    for seconds in [30, 60, 90] {
+        assert!(!turn(seconds).await);
+    }
+    assert_eq!(times().await, [0, 0]);
+    app.idp.change(|d| d.away = false);
+    assert!(turn(120).await);
+    assert_eq!(times().await, [0, 120], "a short failure is no gap");
+
+    app.idp.change(|d| d.hangs = true);
+    let bounded = tokio::time::timeout(Duration::from_secs(10), turn(150)).await;
+    assert!(!bounded.expect("the question has an end"));
+    app.idp.change(|d| d.hangs = false);
+    assert!(app.state.ready().await, "the console itself is well");
+    assert!(turn(420).await);
+    assert_eq!(
+        times().await,
+        [420, 420],
+        "every notice period starts again"
+    );
+
+    // A provider that signs nobody in is not seen.
+    app.idp.change(|d| d.fails = Some((500, "server_error")));
+    assert!(turn(450).await);
 }

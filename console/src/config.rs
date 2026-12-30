@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::crd::KUBERNETES_VERSIONS;
-use crate::model::{Budget, StorageClass, VolumePolicy};
+use crate::model::{Budget, Sensitive, StorageClass, VolumePolicy};
 use crate::quantity::parse_milli;
 
 pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
@@ -33,6 +33,7 @@ pub struct Config {
     #[serde(default)]
     pub log: Log,
     #[serde(default)]
+    #[serde(deserialize_with = "notifications")]
     pub notifications: Notifications,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
@@ -151,6 +152,20 @@ impl Default for Log {
     }
 }
 
+/// An address in the wrong place must not get into an error, so none of the text does.
+fn notifications<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Notifications, D::Error> {
+    let value = serde_yaml_ng::Value::deserialize(d)?;
+    serde_yaml_ng::from_value(value).map_err(|_| {
+        serde::de::Error::custom(
+            "notifications: takes `webhook` with `url`, `secretFile` and, if needed, `caFile`",
+        )
+    })
+}
+
+fn sensitive<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Sensitive, D::Error> {
+    String::deserialize(d).map(Sensitive::new)
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Notifications {
@@ -161,11 +176,29 @@ pub struct Notifications {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Webhook {
-    pub url: Url,
+    /// May hold a secret, so no error shows it.
+    #[serde(deserialize_with = "sensitive")]
+    pub url: Sensitive,
     /// The key of the signature. Read again for every message.
     pub secret_file: PathBuf,
     /// Further certificate authorities as PEM.
     pub ca_file: Option<PathBuf>,
+}
+
+impl Webhook {
+    pub fn address(&self) -> anyhow::Result<Url> {
+        let Ok(u) = Url::parse(self.url.expose()) else {
+            bail!("notifications.webhook.url: is not an address");
+        };
+        let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
+            bail!("notifications.webhook.url: must be https (http only for localhost)");
+        }
+        if !u.username().is_empty() || u.password().is_some() {
+            bail!("notifications.webhook.url: must not have credentials");
+        }
+        Ok(u)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -315,14 +348,7 @@ impl Config {
             bail!("audit.retentionDays: at least 1");
         }
         if let Some(w) = &self.notifications.webhook {
-            let u = &w.url;
-            let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
-                bail!("notifications.webhook.url: must be https (http only for localhost)");
-            }
-            if !u.username().is_empty() || u.password().is_some() {
-                bail!("notifications.webhook.url: must not have credentials");
-            }
+            w.address()?;
         }
         if self.profiles.is_empty() {
             bail!("profiles: at least one is needed");
@@ -442,12 +468,9 @@ impl Config {
         v
     }
 
-    pub fn database_url(
-        &self,
-        env: &dyn Fn(&str) -> Option<String>,
-    ) -> anyhow::Result<crate::model::Sensitive> {
+    pub fn database_url(&self, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Sensitive> {
         if let Some(v) = env(ENV_DATABASE_URL).filter(|v| !v.is_empty()) {
-            return Ok(crate::model::Sensitive::new(v));
+            return Ok(Sensitive::new(v));
         }
         let file = env(ENV_DATABASE_URL_FILE)
             .map(PathBuf::from)
@@ -455,7 +478,7 @@ impl Config {
             .with_context(|| format!("set {ENV_DATABASE_URL} or database.urlFile"))?;
         let text = std::fs::read_to_string(&file)
             .with_context(|| format!("reading {}", file.display()))?;
-        Ok(crate::model::Sensitive::new(text.trim().to_string()))
+        Ok(Sensitive::new(text.trim().to_string()))
     }
 }
 
@@ -523,6 +546,23 @@ mod tests {
             "{secretFile: x}",
         ] {
             assert!(check(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "{url: 'https//hooks.example.com/PRIVATE', secretFile: x}",
+            "{url: 'https://hooks.example.com:PRIVATE/', secretFile: x}",
+            "{url: 'PRIVATE://hooks.example.com', secretFile: x}",
+            "{url: ['PRIVATE'], secretFile: x}",
+            "{url: {PRIVATE: x}, secretFile: x}",
+            "{url: x, secretFile: [PRIVATE]}",
+            "{PRIVATE: x}",
+            "'https://hooks.example.com/PRIVATE'",
+            "['https://hooks.example.com/PRIVATE']",
+        ] {
+            let e = format!("{:?}", check(bad).unwrap_err());
+            assert!(
+                e.contains("notifications") && !e.to_lowercase().contains("private"),
+                "{e}"
+            );
         }
     }
 

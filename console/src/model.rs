@@ -192,6 +192,7 @@ pub struct EventList {
     pub items: Vec<Event>,
 }
 
+#[derive(Clone)]
 pub struct Sensitive(String);
 
 impl Sensitive {

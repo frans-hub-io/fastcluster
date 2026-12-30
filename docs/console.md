@@ -151,6 +151,12 @@ The page of the cluster, the list, REST and MCP show `expiresAt`, `expiryReason`
 near. `fastcluster credential` then writes one line on standard error, when it gets a new credential. Standard output has only
 the credential.
 
+No cluster ends for `Idle` while the console is away, or while the identity provider does not serve its discovery document
+(`/.well-known/openid-configuration`), because nobody could sign in to keep it. After an outage of more than three minutes
+every notice period starts again. `fastcluster_console_lease_renewed` is 0 during that time, and the log says why. Two
+limits: the console does not see a provider that serves the document but signs nobody in, and `MaxAge` goes on during every
+outage.
+
 ### Notifications
 
 With `notifications.webhook.url` the console sends a `POST` 7 days, 24 hours and 1 hour before a cluster ends, and one when it
@@ -184,6 +190,10 @@ A receiver has to:
 2. Refuse a message whose `at` is more than two hours old. A copy of an old message has a valid signature.
 3. Remember the `id` for that time and ignore a message that it has seen. After a crash the console can send one twice.
 4. Answer with a 2xx status within ten seconds. Redirects are not followed, and the body of the answer is not read.
+5. Escape `cluster`, `owner` and `team` before it puts them into HTML or a chat message. They come from other people and from
+   the identity provider, and can hold markup.
+
+Give each console a key of its own. The key is all that says which console a message comes from.
 
 ```python
 import hashlib, hmac
@@ -197,7 +207,8 @@ The key is the content of the file without spaces and line ends around it, at le
 `openssl rand -hex 32`. The console reads the file for every message, so a new key needs no restart; let the receiver accept
 both keys during the change.
 
-After a failure the console tries again after 1, 5, 15 and 30 minutes, five times in all. Then it writes `notification.failed` to
+After a failure the console tries again after 1, 5, 15 and 30 minutes, five times in all. A message that is almost two hours old
+is not sent any more. In both cases the console writes `notification.failed` to
 the audit log. `fastcluster_console_notifications_total` counts `delivered`, `retry` and `failed`. A failed message never holds a
 deletion back.
 

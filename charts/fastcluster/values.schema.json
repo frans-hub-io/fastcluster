@@ -375,10 +375,11 @@
                 },
                 "key": {
                   "type": "string",
-                  "minLength": 1
+                  "pattern": "^[-._a-zA-Z0-9]+$"
                 },
                 "caKey": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$"
                 }
               },
               "if": {

@@ -136,11 +136,7 @@ impl Provider {
         known.clone()
     }
 
-    async fn endpoint(&self) -> anyhow::Result<Arc<Endpoint>> {
-        let known = self.known();
-        if let Some(e) = known {
-            return Ok(e);
-        }
+    async fn discover(&self) -> anyhow::Result<Value> {
         let issuer = &self.settings().issuer;
         let base = issuer.trim_end_matches('/');
         let url = Url::parse(&format!("{base}/.well-known/openid-configuration"))?;
@@ -153,6 +149,20 @@ impl Provider {
         if doc["issuer"].as_str() != Some(issuer) {
             bail!("the discovery document names another issuer");
         }
+        Ok(doc)
+    }
+
+    /// Whether the provider serves its discovery document now. It says nothing about whether a sign-in succeeds.
+    pub async fn answers(&self) -> bool {
+        self.discover().await.is_ok()
+    }
+
+    async fn endpoint(&self) -> anyhow::Result<Arc<Endpoint>> {
+        let known = self.known();
+        if let Some(e) = known {
+            return Ok(e);
+        }
+        let doc = self.discover().await?;
         let url = Url::parse(doc["token_endpoint"].as_str().unwrap_or_default())
             .context("token_endpoint")?;
         if !self.allowed(&url) {
