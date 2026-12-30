@@ -22,6 +22,7 @@ import (
 
 // delete removes the host side of a cluster and then its finalizer.
 func (r *Reconciler) delete(ctx context.Context, before, vc *v1alpha1.VirtualCluster) (ctrl.Result, error) {
+	r.badActivity.Delete(vc.UID)
 	if !controllerutil.ContainsFinalizer(vc, names.Finalizer) {
 		return ctrl.Result{}, nil
 	}

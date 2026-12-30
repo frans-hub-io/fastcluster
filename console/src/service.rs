@@ -18,7 +18,8 @@ use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label, ttl_seconds};
 use crate::crd::{
     ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation,
-    KUBECONFIG_USER, LABEL_CLUSTER_UID, Owner, StorageClass, VirtualCluster, VirtualClusterSpec,
+    KUBECONFIG_USER, LABEL_CLUSTER_UID, Lifetime, Owner, StorageClass, VirtualCluster,
+    VirtualClusterSpec,
 };
 use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::limits::{self, Amount, belongs, total};
@@ -102,8 +103,8 @@ fn last_activity(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
     parse_time(annotations.get(ANNOTATION_LAST_ACTIVITY)?)
 }
 
-fn expiry(created: Option<DateTime<Utc>>, ttl: Option<&str>) -> Option<DateTime<Utc>> {
-    created?.checked_add_signed(Duration::try_seconds(ttl_seconds(ttl?)?)?)
+fn expiry(created: Option<DateTime<Utc>>, max_age: Option<&str>) -> Option<DateTime<Utc>> {
+    created?.checked_add_signed(Duration::try_seconds(ttl_seconds(max_age?)?)?)
 }
 
 pub fn expires_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
@@ -111,7 +112,10 @@ pub fn expires_at(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
         .as_ref()
         .and_then(|s| s.expires_at.as_deref())
         .and_then(parse_time)
-        .or_else(|| expiry(created_at(vc), vc.spec.ttl.as_deref()))
+        .or_else(|| {
+            let lifetime = vc.spec.lifetime.as_ref()?;
+            expiry(created_at(vc), lifetime.max_age.as_deref())
+        })
 }
 
 pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluster {
@@ -399,7 +403,9 @@ async fn create_inner(
             isolation: Some(Isolation {
                 pod_security: Some(profile.pod_security.clone()),
             }),
-            ttl: Some(profile.max_age.clone()),
+            lifetime: Some(Lifetime {
+                max_age: Some(profile.max_age.clone()),
+            }),
             storage_classes: Some(
                 profile
                     .storage_classes

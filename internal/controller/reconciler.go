@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -70,13 +71,17 @@ type Reconciler struct {
 	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
 	// ConsoleServiceAccount in the namespace of the operator may read the developer kubeconfigs. Empty means no console.
 	ConsoleServiceAccount string
-	// ConsoleLease in the namespace of the operator shows that the console is alive. It has no effect yet.
+	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
+	// ServerNow returns the time of the API server. A cluster is not deleted at its end when Now is far ahead of it.
+	ServerNow func(context.Context) (time.Time, error)
 	// MaxConcurrentUpdates limits how many clusters are in an update at one time. It has no effect yet.
 	MaxConcurrentUpdates int
 	Events               events.EventRecorder
 	Now                  func() time.Time
 	Concurrency          int
+
+	badActivity sync.Map // UID to the last annotation that was reported
 }
 
 // CacheOptions limits the cache to objects that belong to virtual clusters.
@@ -145,9 +150,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		before = vc.DeepCopy()
 	}
 
-	ended, untilEnd, err := r.lifetime(ctx, vc, now)
-	if err != nil || ended {
+	stop, untilEnd, err := r.lifetime(ctx, vc, now)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if stop {
+		return ctrl.Result{RequeueAfter: untilEnd}, nil
 	}
 	next, syncErr := r.sync(ctx, vc, now)
 	result := ctrl.Result{RequeueAfter: next}

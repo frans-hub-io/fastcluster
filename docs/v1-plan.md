@@ -36,7 +36,7 @@ running now.
 3. The permission `kubeconfig:read` is named `clusters:connect`, before any token that carries the old name is stored
    in an installation.
 4. A profile has `idleTimeout` and `maxAge` in place of `maxTtl` and `defaultTtl`, and "extend" becomes "keep"
-   (`POST /api/v1/clusters/{name}/keep`, MCP `keep_cluster`). Until [P4] the console maps `maxAge` to `spec.ttl`.
+   (`POST /api/v1/clusters/{name}/keep`, MCP `keep_cluster`). The console maps `maxAge` to `spec.lifetime.maxAge`.
 5. A cluster with a `Team` or `Robot` owner counts against the team only; one with a `User` owner counts against the
    person and, if set, the team.
 6. The branch is rebased on `main` so that `spec.nodeSelector` and its tests are not lost.

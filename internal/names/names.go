@@ -22,6 +22,8 @@ const (
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
 	AnnotationOwner = Prefix + "owner"
+	// AnnotationLastActivity is when somebody last used a VirtualCluster. The console or an administrator writes it.
+	AnnotationLastActivity = Prefix + "last-activity"
 	// AnnotationSpecHash records the hash of the desired object.
 	AnnotationSpecHash = Prefix + "spec-hash"
 	// AnnotationPKIHash rolls Pods when their certificates change.

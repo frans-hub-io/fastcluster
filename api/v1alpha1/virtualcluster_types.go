@@ -71,14 +71,9 @@ type VirtualClusterSpec struct {
 	// +kubebuilder:default={gateway: "None"}
 	Routing Routing `json:"routing,omitempty"`
 
-	// Lifetime says when the cluster ends by itself. The field has no effect yet, use ttl.
+	// Lifetime says when the cluster ends by itself.
 	// +optional
 	Lifetime Lifetime `json:"lifetime,omitempty"`
-
-	// TTL is the lifetime counted from creation, in hours or days, for example 90d. Unset means no expiry.
-	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,5}[hd]$`
-	// +optional
-	TTL string `json:"ttl,omitempty"`
 
 	// DeletionPolicy selects what survives deletion of the VirtualCluster.
 	// +kubebuilder:default={persistentVolumeClaims: "Retain"}
@@ -261,7 +256,7 @@ type Period string
 // Lifetime says when a cluster ends by itself. Without a field set it does not.
 // +kubebuilder:validation:XValidation:rule="!has(self.idleTimeout) || !has(self.maxAge) || int(self.idleTimeout.substring(0, size(self.idleTimeout) - 1)) * (self.idleTimeout.endsWith('d') ? 24 : 1) <= int(self.maxAge.substring(0, size(self.maxAge) - 1)) * (self.maxAge.endsWith('d') ? 24 : 1)",message="idleTimeout must not be above maxAge"
 type Lifetime struct {
-	// IdleTimeout ends the cluster after this time without activity.
+	// IdleTimeout ends the cluster after this time without activity and a notice period.
 	// +optional
 	IdleTimeout Period `json:"idleTimeout,omitempty"`
 	// MaxAge ends the cluster at this age.
@@ -371,7 +366,8 @@ type VirtualClusterStatus struct {
 	// Used is the budget in use, copied from the host ResourceQuota.
 	// +optional
 	Used corev1.ResourceList `json:"used,omitempty"`
-	// ExpiresAt is when the cluster will be deleted because of its lifetime.
+	// ExpiresAt is when the lifetime of the cluster is over. An idle cluster is deleted later when its notice period is
+	// not over by then.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// ExpiryReason says which rule sets expiresAt.

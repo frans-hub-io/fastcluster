@@ -129,6 +129,7 @@ func newHarness(t *testing.T) *harness {
 		Images:                controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
 		VirtualClient:         func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                   func() time.Time { return h.now },
+		ServerNow:             func(context.Context) (time.Time, error) { return h.now, nil },
 		ConsoleServiceAccount: "fastcluster-console", Events: h.events,
 	}
 	return h
@@ -274,7 +275,7 @@ func TestTeamIsSetOnce(t *testing.T) {
 			}
 		}
 		vc := cluster(name)
-		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ttl":"9d"}}`))); err != nil {
+		if err := api.Patch(t.Context(), vc, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"lifetime":{"maxAge":"9d"}}}`))); err != nil {
 			t.Errorf("%s: another field: %v", name, err)
 		}
 	}
@@ -708,24 +709,6 @@ func TestDeveloperCertificateIsRenewed(t *testing.T) {
 	}
 	if api1.ResourceVersion != api2.ResourceVersion {
 		t.Error("API server certificates were renewed too early")
-	}
-}
-
-func TestTTL(t *testing.T) {
-	h := newHarness(t)
-	vc := cluster("ttl")
-	vc.Spec.TTL = "10d"
-	h.create(vc)
-	if vc := h.mustReconcile("ttl"); meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("expiring too early")
-	}
-	h.now = h.now.Add(4 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); !meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionExpiring) {
-		t.Error("no warning")
-	}
-	h.now = h.now.Add(7 * 24 * time.Hour)
-	if vc := h.mustReconcile("ttl"); vc.DeletionTimestamp.IsZero() {
-		t.Error("not deleted after the TTL")
 	}
 }
 
