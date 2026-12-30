@@ -64,3 +64,11 @@ cargo run -- openapi --out schemas/openapi.json
 
 `hack/test.sh` starts its own etcd, API server and PostgreSQL on random ports. Without it, `cargo test` skips the
 integration tests.
+
+`test/e2e/console.sh` in the root of the repository walks the whole path over HTTP in kind, with a real identity provider:
+
+```sh
+make image console-image
+CONSOLE_IMAGE=franshub/fastcluster-console:dev test/e2e/setup.sh
+test/e2e/console.sh
+```

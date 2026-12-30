@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CLUSTER=${CLUSTER:-fastcluster-dev}
+CONTEXT=${KUBE_CONTEXT:-kind-$CLUSTER}
+IMAGE_REPOSITORY=${IMAGE_REPOSITORY:-franshub/fastcluster}
+IMAGE_TAG=${IMAGE_TAG:-dev}
+CONSOLE_REPOSITORY=${CONSOLE_REPOSITORY:-franshub/fastcluster-console}
+CONSOLE_TAG=${CONSOLE_TAG:-dev}
+DEX=${DEX_IMAGE:-docker.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab}
+POSTGRES=${POSTGRES_IMAGE:-docker.io/library/postgres:18.1-alpine@sha256:aa6eb304ddb6dd26df23d05db4e5cb05af8951cda3e0dc57731b771e0ef4ab29}
+NGINX=${PROXY_IMAGE:-docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6}
+TOOLS=${TOOLS_IMAGE:-registry.k8s.io/e2e-test-images/agnhost:2.53}
+CLASS=${STORAGE_CLASS:-standard}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+A=e2e-web
+B=e2e-agent
+NS=console-e2e
+CONSOLE=https://console.example.com
+IDP=idp.$NS.svc.cluster.local
+WORK=$(mktemp -d)
+PF_PIDS=()
+FAILED=0
+
+cleanup() {
+  for pid in "${PF_PIDS[@]:-}"; do [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true; done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+check() {
+  local name=$1
+  shift
+  if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; sed "s/^/      /" "$WORK/out"; tail -qn 3 "$WORK"/*.pf | sed "s/^/      forward: /"; FAILED=1; fi
+}
+refute() { ! "$@"; }
+eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
+long_wait() { local i; for i in $(seq 1 300); do "$@" && return 0; sleep 1; done; "$@"; }
+value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+kubectl() { command kubectl --context "$CONTEXT" "$@"; }
+forward() {
+  local name=$1 namespace=$2 service=$3 port=$4
+  ( while true; do kubectl -n "$namespace" port-forward "svc/$service" "$port:443" || true; sleep 0.2; done ) > "$WORK/$name.pf" 2>&1 < /dev/null &
+  PF_PIDS+=($!)
+  eventually grep -q Forwarding "$WORK/$name.pf"
+}
+listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04X "$1") 00000000:0000 0A" /proc/net/tcp && return 0; sleep 0.1; done; }
+
+web() {
+  listening 18452
+  listening 18453
+  curl -sS --max-time 60 --cacert "$WORK/ca.crt" --connect-to "console.example.com:443:127.0.0.1:18452" --connect-to "$IDP:443:127.0.0.1:18453" "$@"
+}
+sign_in() {
+  local who=$1 password=$2 jar=$WORK/$1.jar form
+  rm -f "$jar"
+  form=$(web -L -b "$jar" -c "$jar" -o /dev/null -w '%{url_effective}' "$CONSOLE/auth/login")
+  web -L -b "$jar" -c "$jar" -o /dev/null -w '%{url_effective}' --data-urlencode "login=$who@example.com" --data-urlencode "password=$password" "$form"
+}
+api() {
+  local who=$1 method=$2 path=$3 args=()
+  [[ -z "${4:-}" ]] || args=(-H "Content-Type: application/json" -d "$4")
+  case $who in
+    nobody) ;;
+    token) args+=(-H "Authorization: Bearer $TOKEN") ;;
+    *) args+=(-b "$WORK/$who.jar" -H "X-FransHub-Request: 1") ;;
+  esac
+  rm -f "$WORK/body" "$WORK/headers"
+  web -X "$method" "${args[@]}" -H "Accept: application/json, text/event-stream" -D "$WORK/headers" -o "$WORK/body" -w '%{http_code}' "$CONSOLE$path"
+}
+answers() { local want=$1 got; shift; got=$(api "$@"); echo "  status $got, want $want"; head -c 400 "$WORK/body"; [[ "$got" == "$want" ]]; }
+field_is() { local want=$1 filter=$2; shift 2; api "$@" > /dev/null; echo "  $(head -c 1000 "$WORK/body")"; value_is "$want" jq -r "$filter" "$WORK/body"; }
+refused() { local status=$1 code=$2; shift 2; answers "$status" "$@" && value_is "$code" jq -r .code "$WORK/body"; }
+rpc() { api "$1" POST /mcp "$(jq -cn --arg method "$2" --argjson params "$3" '{jsonrpc: "2.0", id: 1, method: $method, params: $params}')"; }
+tool_is() {
+  local want=$1 filter=$2 tool=$3 arguments=$4
+  rpc token tools/call "$(jq -cn --arg name "$tool" --argjson arguments "$arguments" '{name: $name, arguments: $arguments}')" > /dev/null
+  echo "  $(head -c 1000 "$WORK/body")"
+  value_is "$want" jq -r "$filter" "$WORK/body"
+}
+new_cluster() { jq -cn --arg name "$1" --arg team "$2" '{name: $name, team: $team, profile: "small"}'; }
+va() { listening 18454; command kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
+
+echo "== identity provider, database and proxy"
+PASSWORD=password
+SECRET=$(openssl rand -hex 24)
+DATABASE_PASSWORD=$(openssl rand -hex 24)
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=e2e" -keyout "$WORK/ca.key" -out "$WORK/ca.crt" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2> /dev/null
+openssl req -newkey rsa:2048 -nodes -subj "/CN=console.example.com" -keyout "$WORK/tls.key" -out "$WORK/tls.csr" 2> /dev/null
+openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 -out "$WORK/tls.crt" \
+  -extfile <(printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:console.example.com,DNS:%s\n' "$IDP") 2> /dev/null
+
+person() {
+  cat <<YAML
+  - email: $1@example.com
+    username: $1
+    preferredUsername: $1@example.com
+    userID: $1
+    hash: "\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    groups: [$2]
+YAML
+}
+cat > "$WORK/dex.yaml" <<YAML
+issuer: https://$IDP
+storage: {type: memory}
+web: {https: "0.0.0.0:5554", tlsCert: /tls/tls.crt, tlsKey: /tls/tls.key}
+oauth2: {skipApprovalScreen: true}
+enablePasswordDB: true
+staticClients:
+  - {id: console, name: console, secret: $SECRET, redirectURIs: ["$CONSOLE/auth/callback"]}
+staticPasswords:
+$(person ann payments; person ben shipping; person lea payments-leads; person ada platform)
+YAML
+cat > "$WORK/proxy.conf" <<'CONF'
+server {
+  listen 8443 ssl;
+  server_name console.example.com;
+  ssl_certificate /tls/tls.crt;
+  ssl_certificate_key /tls/tls.key;
+  location / {
+    proxy_pass http://fastcluster-console.fastcluster.svc.cluster.local;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+}
+CONF
+put() { "$@" --dry-run=client -o yaml | kubectl apply -f - > /dev/null; }
+kubectl delete ns "$NS" --ignore-not-found > /dev/null
+put kubectl create ns "$NS"
+put kubectl create ns fastcluster
+put kubectl -n "$NS" create secret generic tls --from-file=tls.crt="$WORK/tls.crt" --from-file=tls.key="$WORK/tls.key"
+put kubectl -n "$NS" create secret generic idp --from-file=config.yaml="$WORK/dex.yaml"
+put kubectl -n "$NS" create secret generic postgres --from-literal=password="$DATABASE_PASSWORD"
+put kubectl -n "$NS" create configmap proxy --from-file=default.conf="$WORK/proxy.conf"
+put kubectl -n fastcluster create secret generic console-oidc --from-literal=client-secret="$SECRET" --from-file=ca.crt="$WORK/ca.crt"
+put kubectl -n fastcluster create secret generic console-database \
+  --from-literal=url="postgres://postgres:$DATABASE_PASSWORD@postgres.$NS.svc.cluster.local:5432/postgres"
+kubectl -n "$NS" apply -f - > /dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: idp}
+spec:
+  selector: {matchLabels: {app: idp}}
+  template:
+    metadata: {labels: {app: idp}}
+    spec:
+      containers:
+        - name: dex
+          image: $DEX
+          command: [dex, serve, /config/config.yaml]
+          readinessProbe: {tcpSocket: {port: 5554}}
+          volumeMounts: [{name: config, mountPath: /config}, {name: tls, mountPath: /tls}]
+      volumes: [{name: config, secret: {secretName: idp}}, {name: tls, secret: {secretName: tls}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: idp}
+spec: {selector: {app: idp}, ports: [{port: 443, targetPort: 5554}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: $POSTGRES
+          env: [{name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: postgres, key: password}}}]
+          readinessProbe: {exec: {command: [pg_isready, -h, 127.0.0.1, -U, postgres]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec: {selector: {app: postgres}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: proxy}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: proxy}}
+  template:
+    metadata: {labels: {app: proxy}}
+    spec:
+      containers:
+        - name: nginx
+          image: $NGINX
+          readinessProbe: {tcpSocket: {port: 8443}}
+          volumeMounts: [{name: config, mountPath: /etc/nginx/conf.d}, {name: tls, mountPath: /tls}]
+      volumes: [{name: config, configMap: {name: proxy}}, {name: tls, secret: {secretName: tls}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: proxy}
+spec: {selector: {app: proxy}, ports: [{port: 443, targetPort: 8443}]}
+YAML
+check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
+check "the database runs" kubectl -n "$NS" rollout status deploy/postgres --timeout=180s
+
+echo "== chart"
+cat > "$WORK/values.yaml" <<YAML
+image: {repository: $IMAGE_REPOSITORY, tag: "$IMAGE_TAG"}
+console:
+  enabled: true
+  image: {repository: $CONSOLE_REPOSITORY, tag: "$CONSOLE_TAG"}
+  replicas: 2
+  publicUrl: $CONSOLE
+  trustedProxies: [10.244.0.0/16]
+  database: {existingSecret: console-database}
+  oidc:
+    issuer: https://$IDP
+    clientId: console
+    existingSecret: console-oidc
+    caKey: ca.crt
+    scopes: [openid, profile, email, groups]
+  access:
+    - {subject: "group:payments", role: developer, scopes: [payments]}
+    - {subject: "group:shipping", role: developer, scopes: [shipping]}
+    - {subject: "group:payments-leads", role: team-lead, scopes: [payments]}
+    - {subject: "group:platform", role: admin, global: true}
+  profiles:
+    - name: small
+      description: Short experiments
+      budget: {cpu: "2", memory: 2Gi, storage: 1Gi, pods: 10}
+      maxAge: 8h
+      storageClasses: [{name: $CLASS, default: true}]
+      volumes: Delete
+  limits:
+    clustersPerOwner: 2
+    totalPerOwner: {cpu: "8", memory: 16Gi, storage: 10Gi}
+    clustersPerTeam: 5
+    totalPerTeam: {cpu: "20", memory: 40Gi, storage: 20Gi}
+YAML
+check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
+  -n fastcluster -f "$WORK/values.yaml" --wait --timeout 4m
+kubectl -n fastcluster get pods
+kubectl -n "$NS" scale deploy/proxy --replicas=1 > /dev/null
+check "the proxy runs" kubectl -n "$NS" rollout status deploy/proxy --timeout=180s
+forward console "$NS" proxy 18452
+forward idp "$NS" idp 18453
+
+echo "== without a session"
+check "the image has the interface" eventually answers 200 nobody GET /
+check "it is the built one" grep -q 'src="/assets/' "$WORK/body"
+for route in info me profiles clusters "clusters/$A" "clusters/$A/events" tokens usage teams audit; do
+  check "GET /api/v1/$route is refused" refused 401 unauthorized nobody GET "/api/v1/$route"
+done
+check "GET /api/openapi.json is refused" refused 401 unauthorized nobody GET /api/openapi.json
+check "creating a cluster is refused" refused 401 unauthorized nobody POST /api/v1/clusters "$(new_cluster "$A" payments)"
+check "a kubeconfig is refused" refused 401 unauthorized nobody POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "deleting a cluster is refused" refused 401 unauthorized nobody DELETE "/api/v1/clusters/$A"
+check "MCP is refused" refused 401 unauthorized nobody POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+echo "== sign-in"
+check "a wrong password does not sign in" refute value_is "$CONSOLE/" sign_in ann wrong
+check "and gives no session" refused 401 unauthorized ann GET /api/v1/me
+for who in ann ben lea ada; do
+  check "$who signs in" value_is "$CONSOLE/" sign_in "$who" "$PASSWORD"
+  check "the console knows $who" field_is "$who@example.com session" '"\(.owner) \(.authMethod)"' "$who" GET /api/v1/me
+done
+check "a developer has the rights of the own team" field_is '["payments"]' '.permissions.scopes | keys | tojson' ann GET /api/v1/me
+
+echo "== create"
+check "ann sees the profile" field_is small '.items[].name' ann GET /api/v1/profiles
+check "no cluster outside a team" refused 403 forbidden ann POST /api/v1/clusters '{"name":"e2e-none","profile":"small"}'
+check "nor in a team of others" refused 404 not_found ann POST /api/v1/clusters "$(new_cluster e2e-none shipping)"
+check "ann creates a cluster from the profile" answers 201 ann POST /api/v1/clusters "$(new_cluster "$A" payments)"
+check "the server sets the owner" value_is "ann@example.com payments" jq -r '"\(.owner) \(.team)"' "$WORK/body"
+check "it becomes ready" long_wait field_is Ready .phase ann GET "/api/v1/clusters/$A"
+check "its history has events" eventually field_is true '.items | length > 0' ann GET "/api/v1/clusters/$A/events"
+
+echo "== use"
+check "ann takes the kubeconfig" eventually answers 200 ann POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
+( umask 077; jq -r .kubeconfig "$WORK/body" > "$WORK/$A.kubeconfig" )
+rm -f "$WORK/body"
+forward "$A" "vc-$A-system" kube-apiserver 18454
+check "the virtual cluster knows ann" eventually value_is fastcluster:ann@example.com va auth whoami -o jsonpath='{.status.userInfo.username}'
+workload() {
+  va create ns work --dry-run=client -o yaml | va apply -f - && va -n work apply -f - <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Mi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: tools}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: main
+      image: $TOOLS
+      args: [pause]
+      resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 500m, memory: 64Mi}}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: data}}]
+YAML
+}
+check "a Pod with a volume is accepted" eventually workload
+check "the Pod runs" va -n work wait pod/tools --for=condition=Ready --timeout=180s
+check "it answers" eventually value_is written va -n work exec tools -- sh -c 'echo written > /data/file && cat /data/file'
+
+echo "== usage"
+check "ann reads the own usage" eventually field_is "1 2 500m 100Mi" '"\(.quota.granted.clusters) \(.quota.granted.cpu) \(.quota.used.cpu) \(.quota.used.storage)"' ann GET /api/v1/usage
+check "ann sees no names behind the total of the team" field_is "1 null" '"\(.quota.granted.clusters) \(.members)"' ann GET /api/v1/usage?scope=team:payments
+check "the lead sees who uses the quota of the team" field_is "ann@example.com 1 500m" '.members[] | "\(.name) \(.granted.clusters) \(.used.cpu)"' lea GET /api/v1/usage?scope=team:payments
+check "but not another team" refused 404 not_found lea GET /api/v1/usage?scope=team:shipping
+check "nor everybody" refused 404 not_found lea GET /api/v1/usage?scope=all
+check "the administrator sees everybody and the host" field_is "true true" '"\([.subjects[].name] | contains(["ann@example.com", "payments", "shipping"])) \(.host.nodes > 0)"' ada GET /api/v1/usage?scope=all
+
+echo "== others"
+check "another developer has an empty list" field_is 0 '.items | length' ben GET /api/v1/clusters
+check "another developer cannot see it" refused 404 not_found ben GET "/api/v1/clusters/$A"
+check "nor its events" refused 404 not_found ben GET "/api/v1/clusters/$A/events"
+check "nor its usage" refused 404 not_found ben GET /api/v1/usage?scope=owner:ann@example.com
+check "nor the usage of the team" refused 404 not_found ben GET /api/v1/usage?scope=team:payments
+check "nor connect to it" refused 404 not_found ben POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "nor keep it" refused 404 not_found ben POST "/api/v1/clusters/$A/keep"
+check "nor delete it" refused 404 not_found ben DELETE "/api/v1/clusters/$A"
+check "nor read the audit log" refused 403 forbidden ben GET /api/v1/audit
+check "the lead sees the cluster" field_is "$A false" '"\(.name) \(.own)"' lea GET "/api/v1/clusters/$A"
+check "but cannot take its kubeconfig" refused 403 forbidden lea POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "nor can the administrator" refused 403 forbidden ada POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "a request without the header of the interface changes nothing" value_is 403 \
+  web -X DELETE -b "$WORK/ann.jar" -o /dev/null -w '%{http_code}' "$CONSOLE/api/v1/clusters/$A"
+check "the cluster is still there" field_is "Ready false" '"\(.phase) \(.deleting)"' ann GET "/api/v1/clusters/$A"
+
+echo "== API token"
+check "ann creates a token without the right to connect" answers 201 ann POST /api/v1/tokens \
+  '{"name":"agent","permissions":["clusters:read","clusters:create","clusters:delete"],"expiresInDays":1}'
+TOKEN=$(jq -r .token "$WORK/body")
+TOKEN_ID=$(jq -r .info.id "$WORK/body")
+rm -f "$WORK/body"
+check "it reads over REST" field_is "$A" '.items[].name' token GET /api/v1/clusters
+check "it cannot take the kubeconfig" refused 403 forbidden token POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "it cannot create tokens" refused 403 forbidden token POST /api/v1/tokens '{"name":"more","permissions":["clusters:read"]}'
+initialize() { rpc token initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' > /dev/null; value_is fastcluster jq -r .result.serverInfo.name "$WORK/body"; }
+check "it opens MCP" initialize
+tools() { rpc token tools/list '{}' > /dev/null; value_is 8 jq -r '.result.tools | length' "$WORK/body"; }
+check "MCP lists the tools" tools
+check "MCP reads the cluster" tool_is Ready .result.structuredContent.cluster.phase get_cluster "{\"name\":\"$A\"}"
+check "MCP gives no kubeconfig" tool_is forbidden .error.data.code get_kubeconfig "{\"name\":\"$A\"}"
+check "MCP creates the second cluster" tool_is "$B ann@example.com" '.result.structuredContent | "\(.name) \(.owner)"' create_cluster "$(new_cluster "$B" payments)"
+
+echo "== limit"
+check "the third cluster is refused" refused 409 limit_exceeded ann POST /api/v1/clusters "$(new_cluster e2e-third payments)"
+check "the refusal names the limit" value_is "clusters owner:ann@example.com" jq -r '"\(.details.limit) \(.details.of)"' "$WORK/body"
+check "over MCP too" tool_is limit_exceeded .error.data.code create_cluster "$(new_cluster e2e-third payments)"
+check "no cluster was created" refute kubectl get vc e2e-third
+check "MCP deletes only with the name repeated" tool_is confirmation_mismatch .error.data.code delete_cluster "{\"name\":\"$B\",\"confirm\":\"$A\"}"
+check "MCP deletes the second cluster" tool_is true .result.structuredContent.deleting delete_cluster "{\"name\":\"$B\",\"confirm\":\"$B\"}"
+
+echo "== revoke"
+check "another developer cannot revoke the token" refused 404 not_found ben DELETE "/api/v1/tokens/$TOKEN_ID"
+check "ann revokes it" answers 204 ann DELETE "/api/v1/tokens/$TOKEN_ID"
+revoked() { local i; for i in $(seq 1 10); do refused 401 unauthorized token GET /api/v1/clusters || return 1; done; }
+check "REST refuses it on every replica" eventually revoked
+check "MCP refuses it" refused 401 unauthorized token POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+echo "== delete"
+volumes() { kubectl get pv -o jsonpath='{range .items[*]}{.spec.claimRef.namespace}{" "}{.metadata.name}{"\n"}{end}' | awk -v a="vc-$A" -v b="vc-$A-system" '$1 == a || $1 == b {print $2}'; }
+volume_count() { volumes | grep -c .; }
+check "the cluster has a volume for its database and one for the Pod" value_is 2 volume_count
+VOLUMES=$(volumes)
+check "ann deletes the cluster" answers 202 ann DELETE "/api/v1/clusters/$A"
+for name in "$A" "$B"; do
+  check "$name is gone" long_wait refused 404 not_found ann GET "/api/v1/clusters/$name"
+  no_namespaces() { ! kubectl get ns "vc-$name" && ! kubectl get ns "vc-$name-system"; }
+  check "so are its namespaces" long_wait no_namespaces
+done
+for volume in $VOLUMES; do
+  check "volume $volume is gone" long_wait refute kubectl get pv "$volume"
+done
+check "nothing counts against ann" eventually field_is 0 .quota.granted.clusters ann GET /api/v1/usage
+
+echo "== audit"
+recorded() { field_is "$1" "[.items[] | select(.action == \"$2\") | .principal] | unique | join(\" \")" ada GET "/api/v1/audit?cluster=$A&limit=200"; }
+for action in cluster.create kubeconfig.download cluster.delete; do
+  check "$action is recorded with its person" recorded ann@example.com "$action"
+done
+check "refusals are recorded" field_is true '[.items[] | select(.action | endswith(".denied")) | .principal] | contains(["ben@example.com", "lea@example.com"])' ada GET "/api/v1/audit?cluster=$A&limit=200"
+check "with the address in front of the proxy" field_is 127.0.0.1 '[.items[].detail.clientAddress] | unique | join(" ")' ada GET "/api/v1/audit?cluster=$A&limit=200"
+console_pods() { kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o name; }
+for pod in $(console_pods); do
+  kubectl -n fastcluster logs "$pod" --tail=-1 > "$WORK/log-${pod#pod/}"
+done
+cat "$WORK"/log-* > "$WORK/log"
+serving() { grep -l 'audit event' "$WORK"/log-* | grep -c .; }
+check "both replicas served requests" value_is 2 serving
+check "the log has the events" grep -q kubeconfig.download "$WORK/log"
+check "and no secret" refute grep -qF -e "$TOKEN" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
+
+echo "== sign-out"
+check "ann signs out" answers 200 ann POST /auth/logout
+check "the session is over" refused 401 unauthorized ann GET /api/v1/me
+
+kubectl delete ns "$NS" --wait=false > /dev/null
+exit "$FAILED"

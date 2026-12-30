@@ -13,6 +13,6 @@ helm upgrade --install cilium cilium --repo https://helm.cilium.io --version "$C
   --set ipam.mode=kubernetes --set operator.replicas=1 --set envoy.enabled=false --set hubble.enabled=false
 kubectl -n kube-system rollout status ds/cilium --timeout=300s
 kubectl -n kube-system rollout status deploy/coredns --timeout=300s
-kind load docker-image --name "$CLUSTER" "$IMAGE_REPOSITORY:$IMAGE_TAG"
+kind load docker-image --name "$CLUSTER" "$IMAGE_REPOSITORY:$IMAGE_TAG" ${CONSOLE_IMAGE:+"$CONSOLE_IMAGE"}
 helm upgrade --install fastcluster "$ROOT/charts/fastcluster" -n fastcluster --create-namespace \
   --set image.repository="$IMAGE_REPOSITORY" --set image.tag="$IMAGE_TAG" --wait --timeout 3m
