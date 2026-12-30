@@ -167,12 +167,18 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
         )
         .await;
     assert_eq!(r.status, 202, "{}", r.text);
-    assert_eq!(
-        app.get(&format!("/api/v1/clusters/{name}"), &carol)
+    let mut status = 0;
+    for _ in 0..200 {
+        status = app
+            .get(&format!("/api/v1/clusters/{name}"), &carol)
             .await
-            .status,
-        404
-    );
+            .status;
+        if status == 404 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
