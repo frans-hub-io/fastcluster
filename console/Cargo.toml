@@ -14,12 +14,12 @@ name = "fastcluster-console"
 path = "src/main.rs"
 
 [dependencies]
-franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
-franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
-franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
-franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
-franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
-franshub-store-pg = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
+franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
+franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
+franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
+franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
+franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
+franshub-store-pg = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5078b3fb94f123c00f926e6cf39d8c4e2608249e" }
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["macros"] }
