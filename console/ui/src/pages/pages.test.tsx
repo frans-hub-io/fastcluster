@@ -394,8 +394,8 @@ describe('robots', () => {
 
   it('offers a lead only the permissions that they have in the team', async () => {
     state.role = 'lead';
-    const all = SCOPES.lead.payments;
-    SCOPES.lead.payments = ['clusters:read', 'clusters:update', 'clusters:delete', 'teams:lead'];
+    const all = SCOPES.lead;
+    SCOPES.lead = { payments: ['clusters:read', 'clusters:update', 'clusters:delete', 'teams:lead'] };
     try {
       const { user } = renderApp('/robots');
       await user.click(await screen.findByRole('button', { name: 'Create token for ci' }));
@@ -404,7 +404,7 @@ describe('robots', () => {
       expect(within(dialog).queryByRole('checkbox', { name: /connect|create/ })).not.toBeInTheDocument();
       expect(within(dialog).getByTestId('withheld')).toHaveTextContent('Not available: clusters:connect, clusters:create.');
     } finally {
-      SCOPES.lead.payments = all;
+      SCOPES.lead = all;
     }
   });
 
