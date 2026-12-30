@@ -1144,31 +1144,36 @@ three seconds, no side effects. Requests of the syncer and of ServiceAccounts in
 are left out: nobody reads their warnings, and a slow syncer must not slow the controllers down.
 
 The handler runs the same translator that later builds the host object, and answers "allowed" with warnings. It never
-denies. There is one place that decides, so a warning and the later refusal cannot differ. A warning is a field path
-and a fixed text, for example `spec.template.spec.hostNetwork: not available here; the Pod will not start`. It never
-repeats a value from the object: a path is followed through the Go type of the object, and a map key becomes `[*]`. At most
-eight warnings of at most 120 characters are sent, then a count of the rest; kube-apiserver cuts longer ones, so a long path
-loses its beginning. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An Ingress gets the hint
-to use an HTTPRoute when the cluster has application addresses. An object that the syncer has accepted already gets none.
+denies. The translator decides in one place, so a warning and its later refusal cannot differ. What only the host
+refuses gets no warning, above all the Pod Security level of the host namespace: with `restricted`, a Pod without the
+`securityContext` that this level asks for is refused on the host although nothing was printed. A warning is a field
+path and the fixed reason of the translator, for example `spec.template.spec.hostNetwork: not allowed; the Pod will not
+start`. It never repeats a value from the object: a path is followed through the Go type of the object, and a map key
+becomes `[*]`. At most eight warnings of about 200 characters are sent, then a count of the rest; kube-apiserver may cut
+one above 256, so a long path loses its beginning. Fields of the whole Pod come before those of containers, and list
+indexes become `[*]` when there would be more than eight lines. The claim templates of a StatefulSet and of ephemeral
+volumes are checked like claims. A field without effect, such as `spec.type: LoadBalancer`, gets a warning too. An
+Ingress gets the hint to use an HTTPRoute when the cluster has application addresses. An object that the syncer has
+accepted already gets none.
 
-What the handler cannot read, and what comes while it looks at eight other objects, gets an HTTP error and not an answer,
-because the API server ignores an error but not a denial.
+What the handler cannot read, a review above 256 KiB, and what comes while it looks at eight other objects, gets an HTTP
+error and not an answer, because the API server ignores an error but not a denial.
 
 Enforcement stays where it is: the translator when it syncs, and the host policies. A Pod that is refused still stays
 `Pending` with the reason `FastClusterRejected` and an Event (section 5).
 
 For the console, the syncer writes into its record `syncer-state` which fields are refused now, of which kind and for
-how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them
-every minute with the function that the handler uses. The operator accepts only that form, with fields that the kind has,
-and copies it to `status.refused`, so the cluster page can say "3 Pods refused: `spec.containers[*].ports[*].hostPort`"
-without reading the virtual cluster.
+how many objects, with list indexes replaced by `[*]`, at most 20 entries. It computes them every minute with the
+function that the handler uses. The operator accepts only that form, with fields that the kind has, and copies it to
+`status.refused`. A claim from a template counts as the claim that it is, once it exists. So the cluster page can say "3
+Pods refused: `spec.containers[*].ports[*].hostPort`" without reading the virtual cluster.
 
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
 warnings appear in the output of `kubectl apply`, and with the webhook server stopped the apply succeeds without them.
 
 | What somebody can try | What stops it |
 |---|---|
-| Call the handler from a webhook of their own, with any body | It changes nothing and reads nothing but the body; the body is limited to 3 MiB |
+| Call the handler from a webhook of their own, with any body | It changes nothing and reads nothing but the body; the body is limited to 256 KiB |
 | Put text into a warning that misleads a person or a model that reads it | Warnings are built from field names of Kubernetes types and fixed texts |
 | Fill the status with reasons | The form and the number of entries are checked by the operator |
 
