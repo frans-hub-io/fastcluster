@@ -47,7 +47,7 @@ eventually kubectl -n "$PLAIN" get sa default > /dev/null
 virtual() { va -n default "$@"; }
 plain() { kubectl -n "$PLAIN" "$@"; }
 identities() { kubectl get ciliumidentities -l "io.kubernetes.pod.namespace=$1" -o name | wc -l | tr -d ' '; }
-settled() { local a b; a=$(identities "$1"); while sleep 6; b=$(identities "$1"); [[ "$a" != "$b" ]]; do a=$b; done; echo "$a"; }
+settled() { local a b; a=$(identities "$1"); while sleep 12; b=$(identities "$1"); [[ "$a" != "$b" ]]; do a=$b; done; echo "$a"; }
 workload() {
   cat <<YAML
 apiVersion: apps/v1
@@ -80,7 +80,7 @@ jobs() {
 }
 relabel() {
   local i
-  for i in $(seq 1 10); do "$1" label pod db-0 "round=$i" --overwrite > /dev/null; sleep 4; done
+  for i in $(seq 1 10); do "$1" label pod db-0 "round=$i" --overwrite > /dev/null; sleep 12; done
 }
 measure() {
   local name=$1 action=$2 want_virtual=$3 want_plain=$4 side namespace before got

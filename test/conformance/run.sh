@@ -15,7 +15,7 @@ OUT=$(cd "$OUT" && pwd)
 
 case "$MODE" in
   parallel) PARALLEL=true FOCUS='\[Conformance\]' SKIP='\[Serial\]' EXTRA="--procs=$PROCS --timeout=$LIMIT" ;;
-  serial) PARALLEL=false FOCUS='\[Serial\].*\[Conformance\]' SKIP= EXTRA="--timeout=$LIMIT" ;;
+  serial) PARALLEL=false FOCUS='\[Conformance\].*\[Serial\]' SKIP= EXTRA="--timeout=$LIMIT" ;;
   *) echo "usage: $0 parallel|serial [directory]" >&2; exit 2 ;;
 esac
 
@@ -65,8 +65,9 @@ spec:
     - {name: results, emptyDir: {}}
     - {name: secret, secret: {secretName: conformance}}
 YAML
-kubectl -n fastcluster wait pod conformance --for=condition=Ready --timeout=600s
-ended() { [[ -n "$(kubectl -n fastcluster get pod conformance -o jsonpath='{.status.containerStatuses[?(@.name=="tests")].state.terminated.finishedAt}')" ]]; }
+state() { kubectl -n fastcluster get pod conformance -o jsonpath="{.status.containerStatuses[?(@.name=='$1')].state.$2}"; }
+for _ in $(seq 1 120); do [[ -n "$(state results running)" ]] && break; sleep 5; done
+ended() { [[ -n "$(state tests terminated)" ]]; }
 until ended; do
   sleep 60
   kubectl -n fastcluster logs conformance -c tests --tail=400 2> /dev/null | grep -aoE '^(ok|\[FAILED\]|•).*|Ran [0-9]+ of.*' | tail -1 || true
