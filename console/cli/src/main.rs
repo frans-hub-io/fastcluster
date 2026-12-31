@@ -13,6 +13,12 @@ use clap::{Parser, Subcommand};
 /// The API of the exec plugins of kubectl. The console writes the same into its kubeconfig.
 pub const EXEC_API: &str = "client.authentication.k8s.io/v1";
 
+/// The commit of a release. `FASTCLUSTER_COMMIT` sets it at build time.
+const COMMIT: &str = match option_env!("FASTCLUSTER_COMMIT") {
+    Some(commit) => commit,
+    None => "unknown",
+};
+
 const HELP: &str = "\
 Environment:
   FC_TOKEN       a token of a person or a robot, in place of `fastcluster login`
@@ -73,6 +79,8 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Print the version and the commit that it was built from
+    Version,
 }
 
 fn main() -> ExitCode {
@@ -92,6 +100,13 @@ fn main() -> ExitCode {
             timeout,
         } => session.create(&cluster, profile, team, wait.then_some(timeout)),
         Command::Delete { cluster, yes } => session.delete(&cluster, yes),
+        Command::Version => {
+            println!(
+                "fastcluster {} (commit {COMMIT})",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
