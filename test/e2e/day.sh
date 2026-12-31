@@ -229,7 +229,7 @@ section "the agent works"
 TOKEN=$AGENT
 check "its cluster is ready" long_wait tool_is Ready .result.structuredContent.cluster.phase get_cluster "{\"name\":\"$REVIEW\"}"
 connection() {
-  tool_is Config '.result.structuredContent.kubeconfig | capture("kind: (?<k>Config)").k' get_kubeconfig "{\"name\":\"$REVIEW\"}" || return 1
+  tool_is true '.result.structuredContent.kubeconfig | contains("kind: \"Config\"")' get_kubeconfig "{\"name\":\"$REVIEW\"}" || return 1
   jq -r .result.structuredContent.kubeconfig "$WORK/body" > "$WORK/review.kubeconfig"
 }
 check "it takes the kubeconfig" eventually connection
@@ -297,7 +297,10 @@ while ((SECONDS < LAST + 610)); do sleep 5; done
 check "it has ended after ten minutes" value_is 401 with_last
 check "kubectl of ann does not connect" refute kube ann "$NOTES" get nodes
 check "cleo still connects" use cleo "$NOTES"
-serving() { local pod; for pod in $(kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o name); do kubectl -n fastcluster logs "$pod" --tail=-1 | grep -q 'audit event' && echo "$pod"; done | wc -l | tr -d ' '; }
+for pod in $(kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o name); do
+  kubectl -n fastcluster logs "$pod" --tail=-1 > "$WORK/log-${pod#pod/}"
+done
+serving() { grep -l 'audit event' "$WORK"/log-* | grep -c .; }
 check "both replicas of the console served the day" value_is 2 serving
 section "done"
 exit "$FAILED"
