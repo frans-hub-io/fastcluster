@@ -1,6 +1,7 @@
 image:
-  repository: franshub/fastcluster
+  repository: docker.io/franshub/fastcluster
   tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 1
@@ -21,10 +22,10 @@ appGateway:
   pods: ""
 controlPlane:
   images:
-    apiServer: registry.k8s.io/kube-apiserver:v1.37.4
-    controllerManager: registry.k8s.io/kube-controller-manager:v1.37.4
-    kine: ghcr.io/k3s-io/kine:v0.17.9
-    dns: registry.k8s.io/coredns/coredns:v1.15.0
+    apiServer: registry.k8s.io/kube-apiserver:v1.37.4@sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f
+    controllerManager: registry.k8s.io/kube-controller-manager:v1.37.4@sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58
+    kine: ghcr.io/k3s-io/kine:v0.17.9@sha256:c312edab6e2793c19fb7be1acf3b2939cfc80cd0bb059d5bfad038d07912984c
+    dns: registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
 resources:
   requests:
     cpu: 50m
@@ -37,8 +38,9 @@ affinity: {}
 console:
   enabled: false
   image:
-    repository: franshub/fastcluster-console
+    repository: docker.io/franshub/fastcluster-console
     tag: ""
+    digest: ""
     pullPolicy: IfNotPresent
   replicas: 1
   publicUrl: ""

@@ -1,0 +1,10 @@
+FastCluster
+Copyright 2026 FransHub
+
+This product includes software developed at FransHub (https://franshub.io).
+FastCluster is licensed under the Apache License, Version 2.0; see the LICENSE file.
+
+The operator and the syncer contain Go modules, the console and the program fastcluster contain Rust
+crates, and the interface of the console contains npm packages and fonts of third parties, under
+permissive licences and the SIL Open Font License. THIRD-PARTY-NOTICES.txt, a file of every release
+and of every archive with the program, lists them with the texts of their licences.
