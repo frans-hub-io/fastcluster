@@ -2385,6 +2385,7 @@
           "deleting",
           "expiring",
           "volumes",
+          "egressApplied",
           "refused",
           "conditions",
           "actions"
@@ -2432,6 +2433,10 @@
                 "type": "null"
               }
             ]
+          },
+          "egressApplied": {
+            "type": "boolean",
+            "description": "Whether the operator has put egress into force for every Pod. If not, the condition EgressApplied has the reason."
           },
           "endpoint": {
             "type": [

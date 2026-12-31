@@ -228,6 +228,8 @@ pub struct Cluster {
     pub volumes: VolumePolicy,
     /// What the cluster itself has, whatever its profile says now. Null when the console cannot read it.
     pub egress: Option<Egress>,
+    /// Whether the operator has put egress into force for every Pod. If not, the condition EgressApplied has the reason.
+    pub egress_applied: bool,
     pub applications: Option<Applications>,
     pub refused: Vec<RefusedField>,
     pub conditions: Vec<Condition>,

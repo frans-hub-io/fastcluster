@@ -549,6 +549,8 @@ export interface components {
             createdAt?: string | null;
             deleting: boolean;
             egress?: components["schemas"]["Egress"] | null;
+            /** @description Whether the operator has put egress into force for every Pod. If not, the condition EgressApplied has the reason. */
+            egressApplied: boolean;
             endpoint?: string | null;
             /** Format: date-time */
             expiresAt?: string | null;

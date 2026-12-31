@@ -190,7 +190,8 @@ The limits of the owner are checked before the name.
 The console checks the ranges at start with the rules of the resource ([design.md](design.md), section 21). They go into the
 cluster when it is created; a later change of the profile changes no existing cluster. Everybody who may read profiles sees the
 ranges, over REST and MCP too. The operator applies `allow` only with `hostCIDRs`, and addresses need `appGateway`; the
-conditions `EgressApplied` and `RoutingReady` of a cluster say when something is missing.
+conditions `EgressApplied` and `RoutingReady` of a cluster say when something is missing. While `EgressApplied` is not true,
+`egressApplied` of the cluster is false over REST and MCP, and its page shows the reason beside the rules.
 
 The page **New cluster** says for each profile what the Pods reach and whether applications can have an address. The page of
 a cluster, REST and MCP (`egress`) say what this cluster has.

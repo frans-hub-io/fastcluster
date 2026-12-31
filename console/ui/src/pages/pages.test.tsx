@@ -418,6 +418,21 @@ describe('cluster', () => {
     expect(screen.queryByTestId('applications')).not.toBeInTheDocument();
   });
 
+  it('says why the rules of the network are not in force', async () => {
+    renderApp('/clusters/demo');
+    await screen.findByTestId('network');
+    expect(screen.queryByTestId('egress-problem')).not.toBeInTheDocument();
+    cleanup();
+    const message = '198.51.100.0/24 lies inside a range of the host <b>x</b>';
+    state.clusters = state.clusters.map((c) => ({ ...c, egressApplied: false, conditions: [{ type: 'EgressApplied', status: 'False', reason: 'EntryNotApplied', message, lastTransitionTime: null }] }));
+    renderApp('/clusters/demo');
+    expect(await screen.findByTestId('egress-problem')).toHaveTextContent(`EntryNotApplied: ${message}`);
+    cleanup();
+    state.clusters = state.clusters.map((c) => ({ ...c, conditions: [] }));
+    renderApp('/clusters/demo');
+    expect(await screen.findByTestId('egress-problem')).toHaveTextContent('The host has not applied them yet.');
+  });
+
   it('says so when the cluster does not exist', async () => {
     renderApp('/clusters/missing');
     expect(await screen.findByText('There is no such cluster')).toBeInTheDocument();
