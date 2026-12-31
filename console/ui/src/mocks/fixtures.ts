@@ -60,8 +60,8 @@ export function infoFor(role: MockRole): Info {
 export const ROBOT_PERMISSIONS = ['clusters:connect', 'clusters:create', 'clusters:delete', 'clusters:read', 'clusters:update'].map((name) => ({ name, description: DESCRIPTIONS[name] ?? name, default: name !== 'clusters:connect' }));
 
 export const PROFILES: Profile[] = [
-  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', idleTimeout: '1d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
-  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', idleTimeout: null, versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete' },
+  { name: 'small', description: 'One developer, short experiments', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', ephemeralStorage: '20Gi', pods: 30 }, maxAge: '7d', idleTimeout: '1d', versions: ['1.37'], podSecurity: 'baseline', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete', egress: { internet: true, allow: [] }, routing: { gateway: 'Shared' } },
+  { name: 'large', description: 'Integration environments', budget: { cpu: '8', memory: '16Gi', storage: '50Gi', ephemeralStorage: '40Gi', pods: 100 }, maxAge: '30d', idleTimeout: null, versions: ['1.37'], podSecurity: 'restricted', storageClasses: [{ name: 'standard', default: true }], volumes: 'Delete', egress: { internet: false, allow: [{ cidr: '198.51.100.0/24', ports: [{ protocol: 'TCP', port: 5432 }, { protocol: 'UDP', port: 8000, endPort: 8099 }] }, { cidr: '2001:db8:85a3::/48', ports: [] }] }, routing: { gateway: 'None' } },
 ];
 
 export const LIMITS: Totals = { clusters: 3, cpu: '12', memory: '24Gi', storage: '80Gi' };
@@ -97,6 +97,8 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     idleTimeout: profile.idleTimeout,
     lastActivity: null,
     volumes: profile.volumes,
+    applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0 } : null,
+    refused: [],
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
   };
 }
@@ -139,6 +141,11 @@ export function initialClusters(): StoredCluster[] {
   const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
   idle.used = { cpu: '0', memory: '0', storage: '6Gi', ephemeralStorage: '0', pods: '0' };
   const demo: StoredCluster = { ...ready(makeCluster('demo', NAMES.admin, small, 24, 19 * HOUR)), expiryReason: 'Idle', expiring: true };
+  demo.applications = { hostnames: ['demo.apps.example.com', 'web--demo.apps.example.com', 'payments-integration-environment-preview--demo.apps.example.com'], count: 23 };
+  demo.refused = [
+    { kind: 'Pod', field: 'spec.containers[*].ports[*].hostPort', count: 3, advice: 'Remove it. Reach the Pod through a Service, or through an HTTPRoute when the cluster has application addresses.' },
+    { kind: 'HTTPRoute', field: 'spec.hostnames[*]', count: 1, advice: 'Give 1 to 16 names. Each is the name of the cluster, or a label, two dashes and that name, directly below the domain for applications.' },
+  ];
   demo.conditions.push({ type: 'Expiring', status: 'True', reason: 'Idle', message: 'Nobody uses the cluster', lastTransitionTime: iso(-7 * HOUR) });
   return [demo, blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
 }

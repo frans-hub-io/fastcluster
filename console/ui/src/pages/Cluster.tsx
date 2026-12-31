@@ -1,11 +1,11 @@
 import { EmptyState, useMe } from '@franshub/ui-shell';
-import { Alert, Anchor, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Anchor, Button, Card, Code, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
 import { IconClockCheck, IconDownload, IconKey, IconTrash, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../api/client';
 import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig } from '../api/hooks';
-import type { Cluster, Condition, EventList } from '../api/types';
+import type { Cluster, Condition, EventList, RefusedField } from '../api/types';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
@@ -16,7 +16,7 @@ import { Records, type Column } from '../components/Records';
 import { managesRobots } from '../lib/access';
 import { saveFile } from '../lib/download';
 import { formatDateTime, formatRelative, ownerText } from '../lib/format';
-import { DOCS_URL } from '../lib/links';
+import { applicationUrl, DOCS_URL } from '../lib/links';
 import { percent } from '../lib/quantity';
 import { inTransition, pollInterval } from '../lib/phase';
 
@@ -71,6 +71,52 @@ const CONDITIONS: Column<Condition>[] = [
   { label: 'Since', render: (c) => formatDateTime(c.lastTransitionTime) },
 ];
 
+const REFUSED: Column<RefusedField>[] = [
+  { label: 'Kind', render: (f) => <b>{f.kind}</b> },
+  { label: 'Field', render: (f) => <Code className="fc-break">{f.field}</Code> },
+  { label: 'Objects', render: (f) => f.count },
+  { label: 'What to do', render: (f) => f.advice },
+];
+
+/** The names come from inside the cluster, so only one that the cluster can have becomes a link. */
+function Applications({ cluster, applications }: { cluster: Cluster; applications: NonNullable<Cluster['applications']> }) {
+  const { hostnames, count } = applications;
+  const more = count - hostnames.length;
+  if (cluster.conditions.some((c) => c.type === 'RoutingReady' && c.status === 'False')) {
+    return <Text size="sm">Applications cannot get an address now. The condition RoutingReady says why.</Text>;
+  }
+  if (count <= 0) {
+    return (
+      <Text size="sm" c="dimmed" className="fc-break">
+        No application has an address yet. Create an HTTPRoute with the parent shared in the namespace fastcluster and the host name {cluster.name} or a label, two dashes and {cluster.name}, below the domain that your administrator names.
+      </Text>
+    );
+  }
+  return (
+    <Card withBorder padding="md">
+      <Stack gap={4} component="ul" className="fc-cards" aria-label="Application addresses">
+        {hostnames.map((hostname) => {
+          const url = applicationUrl(hostname, cluster.name);
+          return (
+            <li key={hostname} className="fc-break" data-testid="application">
+              {url ? (
+                <Anchor href={url} target="_blank" rel="noopener noreferrer nofollow" size="sm" className="fc-touch-link">
+                  {hostname}
+                </Anchor>
+              ) : (
+                <Text size="sm">{hostname}</Text>
+              )}
+            </li>
+          );
+        })}
+      </Stack>
+      <Text size="xs" c="dimmed">
+        {more > 0 && `And ${String(more)} more. `}The links open in a new tab and lead to what runs in this cluster. A new address can take two minutes to appear here.
+      </Text>
+    </Card>
+  );
+}
+
 type ClusterEvent = EventList['items'][number];
 
 const EVENTS: Column<ClusterEvent>[] = [
@@ -116,7 +162,7 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
       <form onSubmit={submit} noValidate>
         <Stack gap="sm">
           <Text size="sm" className="fc-break">
-            This deletes <b>{cluster.name}</b> and everything in it. It cannot be undone.
+            This deletes <b>{cluster.name}</b> and everything in it. It cannot be undone. The name stays reserved for its owner for seven days.
           </Text>
           {!cluster.own && (
             <Alert color="orange" title={cluster.ownerKind === 'User' ? 'This is not your cluster' : 'Other people use this cluster'}>
@@ -348,6 +394,17 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
             ))}
           </SimpleGrid>
         </Card>
+        {cluster.refused.length > 0 && (
+          <Section title="Refused by the host" testId="refused">
+            <Text size="sm">The cluster has these objects, but the host does not take them because of the field. Change a Pod in the object that creates it, such as its Deployment.</Text>
+            <Records label="Refused fields" testId="refused-row" columns={REFUSED} rows={cluster.refused} rowKey={(f) => `${f.kind} ${f.field}`} />
+          </Section>
+        )}
+        {cluster.applications && (
+          <Section title="Application addresses" testId="applications">
+            <Applications cluster={cluster} applications={cluster.applications} />
+          </Section>
+        )}
         <Section title="Budget use">
           <Usage cluster={cluster} />
           <Text size="xs" c="dimmed">

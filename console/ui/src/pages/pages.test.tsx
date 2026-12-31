@@ -186,6 +186,29 @@ describe('new cluster', () => {
     expect(screen.queryByRole('option', { name: 'No team', hidden: true })).not.toBeInTheDocument();
   });
 
+  it('says what network access each profile gives', async () => {
+    const { user } = renderApp('/new');
+    expect(await screen.findByTestId('profile-large')).toHaveTextContent('Pods reach only 2 address ranges outside the cluster, not the internet. Applications have no address outside the cluster.');
+    expect(screen.getByTestId('network')).toHaveTextContent('Pods reach the internet, but no private network.Applications can have a web address. An HTTPRoute gives them one');
+    expect(screen.queryByRole('list', { name: 'Open address ranges' })).not.toBeInTheDocument();
+    expect(screen.getByText(/part of the address of every application/)).toBeInTheDocument();
+    await user.click(screen.getByTestId('profile-large'));
+    const open = within(screen.getByTestId('network')).getByRole('list', { name: 'Open address ranges' });
+    expect(within(open).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['198.51.100.0/24, TCP 5432, UDP 8000–8099', '2001:db8:85a3::/48, every port']);
+    expect(screen.getByTestId('network')).toHaveTextContent('You reach them with kubectl port-forward.');
+    expect(screen.queryByText(/part of the address of every application/)).not.toBeInTheDocument();
+  });
+
+  it('says when a reserved name is free', async () => {
+    const message = 'this cluster name is not available before 2026-03-09 10:31 UTC, because it was in use a short time ago; choose another one';
+    server.use(http.post('/api/v1/clusters', () => HttpResponse.json({ code: 'name_taken', message, details: { freeAt: '2026-03-09T10:31:00Z' } }, { status: 409 })));
+    const { user } = renderApp('/new');
+    await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'web-preview');
+    await choose(user, 'Team', 'No team');
+    await user.click(screen.getByRole('button', { name: 'Create cluster' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it('shows the server refusal', async () => {
     const { user } = renderApp('/new');
     await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'ranking');
@@ -328,6 +351,48 @@ describe('cluster', () => {
     expect(await within(dialog).findByText('robot not found')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Change owner' }));
     await waitFor(() => expect(screen.getByTestId('access')).toHaveTextContent('The robot ci and everybody who may connect in the team payments can connect.'));
+  });
+
+  it('links the addresses of applications and says what to do about refused fields', async () => {
+    renderApp('/clusters/demo');
+    const applications = await screen.findByTestId('applications');
+    const links = within(applications).getAllByRole('link');
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://demo.apps.example.com/', 'https://web--demo.apps.example.com/', 'https://payments-integration-environment-preview--demo.apps.example.com/']);
+    for (const a of links) {
+      expect(a).toHaveAttribute('rel', expect.stringContaining('noopener noreferrer'));
+      expect(a).toHaveAttribute('target', '_blank');
+    }
+    expect(applications).toHaveTextContent('And 20 more.');
+    const refused = screen.getAllByTestId('refused-row');
+    expect(refused).toHaveLength(2);
+    expect(refused[0]).toHaveTextContent('spec.containers[*].ports[*].hostPort');
+    expect(refused[0]).toHaveTextContent('Reach the Pod through a Service');
+  });
+
+  it('makes no link and no markup of a name that the cluster cannot have', async () => {
+    const names = ['javascript:alert(1)', 'other.apps.example.com', '<img src=x onerror=alert(1)>', 'demo.apps.example.com@evil.example.com'];
+    state.clusters = state.clusters.map((c) => ({ ...c, applications: { hostnames: names, count: 4 }, refused: [{ kind: 'Pod', field: '<script>x</script>', count: 1, advice: '<b>no</b>' }] }));
+    renderApp('/clusters/demo');
+    const applications = await screen.findByTestId('applications');
+    expect(within(applications).getAllByTestId('application').map((e) => e.textContent)).toEqual(names);
+    expect(within(applications).queryByRole('link')).not.toBeInTheDocument();
+    expect(applications.querySelector('img')).toBeNull();
+    expect(screen.getByTestId('refused')).toHaveTextContent('<script>x</script>');
+    expect(document.querySelector('[data-testid="refused"] script')).toBeNull();
+  });
+
+  it('explains how an application gets an address, and when none can', async () => {
+    renderApp('/clusters/checkout-tests');
+    expect(await screen.findByTestId('applications')).toHaveTextContent('No application has an address yet. Create an HTTPRoute');
+    expect(screen.queryByTestId('refused')).not.toBeInTheDocument();
+    cleanup();
+    state.clusters = state.clusters.map((c) => ({ ...c, conditions: [{ type: 'RoutingReady', status: 'False', reason: 'NoGateway', message: 'this installation has no Gateway for applications', lastTransitionTime: null }] }));
+    renderApp('/clusters/checkout-tests');
+    expect(await screen.findByTestId('applications')).toHaveTextContent('Applications cannot get an address now.');
+    cleanup();
+    renderApp('/clusters/payments-integration-environment-eu');
+    await screen.findByTestId('facts');
+    expect(screen.queryByTestId('applications')).not.toBeInTheDocument();
   });
 
   it('says so when the cluster does not exist', async () => {

@@ -3,7 +3,9 @@ import { after, blockers, bytesText, severity } from './budget';
 import { anywhere } from './access';
 import { formatRelative, ownerText } from './format';
 import { mcpConfig } from './mcpConfig';
+import { applicationUrl } from './links';
 import { clusterNameError, tokenDescriptionError, tokenNameError } from './names';
+import { networkText, rangeText } from './network';
 import { FAST_MS, phaseOf, pollInterval, SLOW_MS } from './phase';
 import { parseMilli, percent } from './quantity';
 
@@ -40,9 +42,28 @@ describe('names', () => {
   });
 });
 
+describe('addresses and network', () => {
+  it('links only host names that the cluster can have', () => {
+    expect(applicationUrl('demo.apps.example.com', 'demo')).toBe('https://demo.apps.example.com/');
+    expect(applicationUrl('web--demo.apps.example.com', 'demo')).toBe('https://web--demo.apps.example.com/');
+    const bad = ['', 'demo', 'other.example.com', 'web-demo.example.com', '--demo.example.com', 'xn--demo.example.com', 'javascript:alert(1)//demo.example.com', 'demo.example.com/x', 'demo.example.com:8443', 'demo.example.com.', 'user@demo.example.com', 'demo@evil.example.com', 'DEMO.example.com', 'demo.1.2.3', 'demo.exаmple.com', `demo.${'a.'.repeat(130)}com`];
+    for (const hostname of bad) expect(applicationUrl(hostname, 'demo'), hostname).toBeNull();
+  });
+  it('says in words what a profile opens', () => {
+    const range = { cidr: '198.51.100.0/24', ports: [{ protocol: 'TCP' as const, port: 443 }, { protocol: 'UDP' as const, port: 8000, endPort: 8099 }] };
+    const text = (internet: boolean, n: number) => networkText({ egress: { internet, allow: Array.from({ length: n }, () => range) } });
+    expect(text(true, 0)).toBe('Pods reach the internet, but no private network.');
+    expect(text(true, 1)).toBe('Pods reach the internet and 1 address range of other networks.');
+    expect(text(false, 2)).toBe('Pods reach only 2 address ranges outside the cluster, not the internet.');
+    expect(text(false, 0)).toBe('Pods reach nothing outside the cluster.');
+    expect(rangeText(range)).toBe('198.51.100.0/24, TCP 443, UDP 8000–8099');
+    expect(rangeText({ cidr: '2001:db8::/32', ports: [] })).toBe('2001:db8::/32, every port');
+  });
+});
+
 describe('budget, phase, config, me', () => {
   it('names every resource that does not fit', () => {
-    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxAge: '1d', versions: [], podSecurity: 'baseline', storageClasses: [], volumes: 'Delete' as const };
+    const profile = { name: 'p', description: '', budget: { cpu: '2', memory: '4Gi', storage: '10Gi', pods: 1 }, maxAge: '1d', versions: [], podSecurity: 'baseline', storageClasses: [], volumes: 'Delete' as const, egress: { internet: true, allow: [] }, routing: { gateway: 'None' as const } };
     expect(blockers(profile, { clusters: 1, cpu: '2000m', memory: '4096Mi', storage: '10Gi' })).toEqual([]);
     const little = { clusters: 0, cpu: '1', memory: '1Gi', storage: '1Gi' };
     expect(blockers(profile, little)).toHaveLength(4);

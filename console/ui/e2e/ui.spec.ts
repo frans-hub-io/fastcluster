@@ -92,6 +92,26 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'cluster-kept');
     });
 
+    test('network of a profile, addresses and refused fields', async ({ page }) => {
+      const phone = (page.viewportSize()?.width ?? 0) < 500;
+      if (phone) await page.setViewportSize({ width: 360, height: 800 });
+      await visit(page, '/clusters/demo');
+      await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
+      await expect(page.getByTestId('refused-row')).toHaveCount(2);
+      await expect(page.getByTestId('application')).toHaveCount(3);
+      await expect(page.getByRole('link', { name: 'web--demo.apps.example.com' })).toHaveAttribute('href', 'https://web--demo.apps.example.com/');
+      await check(page, 'addresses and refused fields');
+      await shot(page, 'cluster-addresses');
+      await visit(page, '/new');
+      await expect(page.getByTestId('network')).toContainText('Pods reach the internet, but no private network.');
+      await page.getByRole('combobox', { name: 'Team' }).click();
+      await page.getByRole('option', { name: 'No team' }).click();
+      await page.getByTestId('profile-large').click();
+      await expect(page.getByTestId('network')).toContainText('198.51.100.0/24, TCP 5432, UDP 8000–8099');
+      await check(page, 'network of a profile');
+      await shot(page, 'new-cluster-network');
+    });
+
     test('create a token and revoke it', async ({ page }) => {
       await visit(page, '/tokens');
       await expect(page.getByTestId('token-row')).toHaveCount(2);

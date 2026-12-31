@@ -462,6 +462,12 @@ export interface components {
             kubeconfig: boolean;
             owner: components["schemas"]["OwnerKind"][];
         };
+        /** @description The host names of routes that the Gateway has accepted, at most 20, and how many there are. */
+        Applications: {
+            /** Format: int32 */
+            count: number;
+            hostnames: string[];
+        };
         AuditList: {
             items: components["schemas"]["AuditRecord"][];
             /** Format: int64 */
@@ -494,10 +500,11 @@ export interface components {
         /**
          * @description expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a
          *     credential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the
-         *     two.
+         *     two. applications is null when the cluster gives applications no address.
          */
         Cluster: {
             actions: components["schemas"]["Actions"];
+            applications?: components["schemas"]["Applications"] | null;
             budget: components["schemas"]["Budget"];
             conditions: components["schemas"]["Condition"][];
             /** Format: date-time */
@@ -520,6 +527,7 @@ export interface components {
             phase?: string | null;
             podSecurity?: string | null;
             profile?: string | null;
+            refused: components["schemas"]["RefusedField"][];
             team?: string | null;
             used?: components["schemas"]["Usage"] | null;
             volumes: components["schemas"]["VolumePolicy"];
@@ -599,6 +607,24 @@ export interface components {
             code: string;
             /** @description False refuses it. */
             confirm: boolean;
+        };
+        /** @description What the Pods of a cluster may reach outside it: with internet every public address, and the ranges of allow in any case. */
+        Egress: {
+            allow: components["schemas"]["EgressRange"][];
+            internet: boolean;
+        };
+        /** @description One port, or all from port to endPort. */
+        EgressPort: {
+            /** Format: int32 */
+            endPort?: number | null;
+            /** Format: int32 */
+            port: number;
+            protocol: components["schemas"]["Protocol"];
+        };
+        /** @description Without ports every port is open. */
+        EgressRange: {
+            cidr: string;
+            ports: components["schemas"]["EgressPort"][];
         };
         /** @description tokens counts those of the person; robotTokens are those that the person created for robots. */
         EndedAccess: {
@@ -751,12 +777,14 @@ export interface components {
         Profile: {
             budget: components["schemas"]["Budget"];
             description: string;
+            egress: components["schemas"]["Egress"];
             /** @description A cluster that nobody uses for so long is deleted earlier. */
             idleTimeout?: string | null;
             /** @description The greatest age of a cluster. */
             maxAge: string;
             name: string;
             podSecurity: string;
+            routing: components["schemas"]["Routing"];
             storageClasses: components["schemas"]["StorageClass"][];
             versions: string[];
             volumes: components["schemas"]["VolumePolicy"];
@@ -769,6 +797,8 @@ export interface components {
             requireTeam: boolean;
             used: components["schemas"]["Totals"];
         };
+        /** @enum {string} */
+        Protocol: "TCP" | "UDP";
         /**
          * @description share is the highest share of the limit that is granted, in percent; it passes 100 when the limit was lowered.
          *     shareOf is the resource with that share, null when nothing is granted.
@@ -785,6 +815,14 @@ export interface components {
         };
         RedeemLogin: {
             secret: string;
+        };
+        /** @description A field that the host refuses now, on how many objects of the kind, and what to do about it. */
+        RefusedField: {
+            advice: string;
+            /** Format: int32 */
+            count: number;
+            field: string;
+            kind: string;
         };
         Resources: {
             cpu: string;
@@ -826,6 +864,14 @@ export interface components {
             name: string;
             team: string;
         };
+        Routing: {
+            gateway?: components["schemas"]["RoutingGateway"];
+        };
+        /**
+         * @description Shared gives applications an address on the Gateway that all clusters share.
+         * @enum {string}
+         */
+        RoutingGateway: "None" | "Shared";
         StartLogin: {
             /** @description The name of the machine, for the person who confirms. */
             client?: string | null;
