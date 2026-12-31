@@ -5,6 +5,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      hosts:
+        description: The minor versions of the host Kubernetes, as JSON
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -16,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["1.37", "1.36"]' || github.event.action == 'labeled' && '["1.36"]' || '["1.37"]') }}
+        host: ${{ fromJSON(inputs.hosts || github.event_name == 'workflow_dispatch' && '["1.37", "1.36"]' || github.event.action == 'labeled' && '["1.36"]' || '["1.37"]') }}
     name: day (${{ matrix.host }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45

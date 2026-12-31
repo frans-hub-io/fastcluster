@@ -95,6 +95,18 @@ fn refused(done: &Output, code: i32, says: &str) {
 }
 
 #[test]
+fn the_version_names_the_commit_and_needs_no_console() {
+    let done = run(&["version"], &[]);
+    let commit = option_env!("FASTCLUSTER_COMMIT").unwrap_or("unknown");
+    let want = format!(
+        "fastcluster {} (commit {commit})\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(done.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&done.stdout), want);
+}
+
+#[test]
 fn a_token_does_not_follow_a_redirect() {
     let (other, stolen) = server(|_| http("200 OK", "", r#"{"token": "x"}"#));
     for status in [

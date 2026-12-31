@@ -28,14 +28,14 @@ spec:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "fastcluster.image" (list . .Values.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --apiserver-image={{ .Values.controlPlane.images.apiServer }}
             - --controller-manager-image={{ .Values.controlPlane.images.controllerManager }}
             - --kine-image={{ .Values.controlPlane.images.kine }}
             - --dns-image={{ .Values.controlPlane.images.dns }}
-            - --syncer-image={{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+            - --syncer-image={{ include "fastcluster.image" (list . .Values.image) }}
             - --syncer-image-pull-policy={{ .Values.image.pullPolicy }}
             - --host-api-ports={{ join "," .Values.hostAPIPorts }}
             - --concurrency={{ .Values.concurrency }}

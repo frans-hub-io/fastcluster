@@ -40,6 +40,7 @@ RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
     esac \
  && rustup target add "${triple}" \
  && echo "${triple}" > /target-triple
+RUN cargo install --locked --version 0.7.4 cargo-auditable
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -49,14 +50,21 @@ COPY --from=ui /src/fastcluster/console/ui/dist ./ui/dist
 ENV CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 RUN triple="$(cat /target-triple)" \
  && RUSTFLAGS="--remap-path-prefix=${CARGO_HOME}=/cargo --remap-path-prefix=/src=/build -C target-feature=+crt-static" \
-    cargo build --release --locked --target "${triple}" --bin fastcluster-console \
+    cargo auditable build --release --locked --target "${triple}" --bin fastcluster-console \
  && install -D -m 0755 "target/${triple}/release/fastcluster-console" /out/fastcluster-console
 
 FROM ${RUNTIME_IMAGE}
+ARG VERSION=dev
+ARG REVISION=unknown
 LABEL org.opencontainers.image.title="FastCluster console" \
+      org.opencontainers.image.description="Console of FastCluster: web interface, REST API and MCP server for virtual Kubernetes clusters" \
+      org.opencontainers.image.url="https://fastcluster.franshub.io/" \
+      org.opencontainers.image.documentation="https://fastcluster.franshub.io/" \
       org.opencontainers.image.source="https://github.com/frans-hub-io/fastcluster" \
       org.opencontainers.image.vendor="FransHub" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 COPY --from=build /out/fastcluster-console /fastcluster-console
 USER 65532:65532
 EXPOSE 8080 9090
