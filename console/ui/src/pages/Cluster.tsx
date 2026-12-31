@@ -121,6 +121,17 @@ function Applications({ cluster, applications }: { cluster: Cluster; application
   );
 }
 
+/** What the profile says about the network does not hold until the operator has applied it. */
+function EgressProblem({ cluster }: { cluster: Cluster }) {
+  if (cluster.egressApplied || cluster.deleting) return null;
+  const condition = cluster.conditions.find((c) => c.type === 'EgressApplied');
+  return (
+    <Alert color="yellow" title="These rules are not fully in force" data-testid="egress-problem" className="fc-break">
+      {condition ? `${condition.reason}${condition.message && `: ${condition.message}`}` : 'The host has not applied them yet.'}
+    </Alert>
+  );
+}
+
 type ClusterEvent = EventList['items'][number];
 
 const EVENTS: Column<ClusterEvent>[] = [
@@ -411,6 +422,7 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         )}
         {cluster.egress && (
           <Section title="Network">
+            <EgressProblem cluster={cluster} />
             <Network egress={cluster.egress} routing={{ gateway: cluster.applications ? 'Shared' : 'None' }} />
           </Section>
         )}

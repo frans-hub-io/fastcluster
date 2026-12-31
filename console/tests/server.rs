@@ -3,7 +3,10 @@ mod common;
 use axum::http::{Method, header};
 use common::*;
 use fastcluster_console::config::Config;
+use fastcluster_console::db::Db;
+use fastcluster_console::model::Sensitive;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn code(r: &Resp) -> &str {
     r.body["code"].as_str().unwrap_or_default()
@@ -852,6 +855,7 @@ async fn no_token_reaches_beyond_the_clusters_of_its_owner() {
         "usage:read",
     ];
     let info = app.get("/api/v1/info", &admin).await;
+    assert_eq!(info.body["lifetimeHourMinutes"], 60);
     let offered: Vec<_> = info.body["tokens"]["permissions"]
         .as_array()
         .unwrap()
@@ -966,4 +970,88 @@ async fn a_change_to_a_foreign_cluster_needs_its_audit_record() {
     assert_eq!(r.body["deleting"], false, "{}", r.text);
     assert_eq!(r.body["lastActivity"], Value::Null, "{}", r.text);
     assert_eq!(app.delete(&rita, &name).await.status, 202, "their own");
+}
+
+/// The guide tells administrators to write sslmode=verify-full, so the driver has to enforce it.
+#[tokio::test]
+async fn the_database_must_have_the_certificate_that_the_url_asks_for() {
+    let env = env_or_skip!();
+    let base = env.database().await;
+    let (server, database) = base.rsplit_once('/').unwrap();
+    let database = database.split('?').next().unwrap();
+    let port = server.rsplit_once(':').unwrap().1;
+    let ca = std::env::var("FASTCLUSTER_TEST_DATABASE_CA").unwrap();
+    let other = std::env::var("FASTCLUSTER_TEST_OTHER_CA").unwrap();
+    let url = |host: &str, port: &str, root: &str| {
+        Sensitive::new(format!(
+            "postgres://postgres@{host}:{port}/{database}?sslmode=verify-full{root}"
+        ))
+    };
+    let root = |file: &str| format!("&sslrootcert={file}");
+
+    let db = Db::connect(&url("localhost", port, &root(&ca))).await;
+    let ssl: bool = sqlx::query_scalar("select ssl from pg_stat_ssl where pid = pg_backend_pid()")
+        .fetch_one(db.unwrap().pool())
+        .await
+        .unwrap();
+    assert!(ssl);
+
+    // The administrator decides about TLS, not the driver.
+    for query in [
+        "",
+        "?sslmode=",
+        "?application_name=x",
+        "?sslrootcert=ca.crt",
+    ] {
+        let url = Sensitive::new(format!("{server}/{database}{query}"));
+        let refused = Db::connect(&url).await.expect_err(query).to_string();
+        assert!(refused.contains("does not name sslmode"), "{refused}");
+        assert!(refused.contains("?sslmode=verify-full"), "{refused}");
+        assert!(!refused.contains(database), "{refused}");
+    }
+    let plain = Db::connect(&Sensitive::new(base.clone())).await.unwrap();
+    let ssl: bool = sqlx::query_scalar("select ssl from pg_stat_ssl where pid = pg_backend_pid()")
+        .fetch_one(plain.pool())
+        .await
+        .unwrap();
+    assert!(!ssl);
+
+    // A server that offers no TLS at all.
+    let plain = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let plain_port = plain.local_addr().unwrap().port().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = plain.accept().await {
+            let mut request = [0u8; 8];
+            let _ = socket.read_exact(&mut request).await;
+            let _ = socket.write_all(b"N").await;
+        }
+    });
+    for (what, url, want) in [
+        (
+            "another name",
+            url("127.0.0.1", port, &root(&ca)),
+            "certificate",
+        ),
+        (
+            "another authority",
+            url("localhost", port, &root(&other)),
+            "certificate",
+        ),
+        (
+            "a private authority",
+            url("localhost", port, ""),
+            "certificate",
+        ),
+        (
+            "no TLS",
+            url("127.0.0.1", &plain_port, &root(&ca)),
+            "does not support TLS",
+        ),
+    ] {
+        let refused = match Db::connect(&url).await {
+            Ok(_) => panic!("{what}: the console connected"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(refused.contains(want), "{what}: {refused}");
+    }
 }

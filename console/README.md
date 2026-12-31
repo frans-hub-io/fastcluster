@@ -27,12 +27,12 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
 | `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect. `https`; for development also `http://127.0.0.1:<port>`, not `localhost` |
 | `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
-| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the Gateway or of any other proxy in front, so that the limit for each client address and the audit log see the clients |
+| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients |
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
 | `server.authFailuresPerMinute` | 30 | Failed sign-ins and tokens per client address before the answer is 429. Valid ones always pass |
-| `database.urlFile` | | PostgreSQL URL |
+| `database.urlFile` | | PostgreSQL URL. It has to name `sslmode`. With `?sslmode=verify-full` the server needs a certificate for its host name, from a public authority or from the one in `sslrootcert=<file>`. `disable` is a connection without TLS |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
 | `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |
@@ -53,7 +53,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
 | `limits.reservedNamesPerOwner` | `200` | How many names of deleted clusters one person, team or robot keeps for seven days. At the bound the owner gets no further name |
 | `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
-| `lifetimeHourMinutes` | `60` | How many minutes an hour of a lifetime lasts, 1 to 60, to rehearse the end of clusters. Set it with `testing.lifetimeHourMinutes` of the chart, because the operator needs the same value |
+| `lifetimeHourMinutes` | `60` | How many minutes an hour of a lifetime lasts, 1 to 60, to rehearse the end of clusters. Set it with `testing.lifetimeHourMinutes` and `testing.deletesClustersEarly` of the chart, because the operator needs the same value |
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account

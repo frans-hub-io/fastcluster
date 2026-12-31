@@ -123,7 +123,7 @@ section "the administrator installs FastCluster"
 cat > "$WORK/values.yaml" <<YAML
 image: {repository: $IMAGE_REPOSITORY, tag: "$IMAGE_TAG"}
 hostCIDRs: [10.244.0.0/16]
-testing: {lifetimeHourMinutes: 1}
+testing: {lifetimeHourMinutes: 1, deletesClustersEarly: true}
 apiGateway: {listener: gateway/shared/api, domain: $APIS, pods: gateway/app.kubernetes.io/name=traefik}
 appGateway: {listener: gateway/shared/apps, domain: $APPS, pods: gateway/app.kubernetes.io/name=traefik}
 console:
@@ -176,6 +176,15 @@ YAML
 check "the chart installs" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" -n fastcluster \
   -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl apply -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
+kubectl -n "$NS" run visitor --image="$TOOLS" -- pause > /dev/null
+kubectl -n "$NS" wait pod/visitor --for=condition=Ready --timeout=120s > /dev/null
+CONSOLE_POD=$(kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o jsonpath='{.items[0].status.podIP}')
+visit() { kubectl -n "$NS" exec visitor -- /agnhost connect --timeout=3s "$CONSOLE_POD:$1"; }
+check "without a policy every Pod connects to the console" eventually visit 8080
+kubectl apply -f "$ROOT/examples/console-ingress.yaml" > /dev/null
+for port in 8080 9090; do
+  check "with the policy of the guide only the Gateway connects to port $port" eventually fails_with TIMEOUT visit "$port"
+done
 forward gateway gateway gateway-traefik 18452
 forward idp "$NS" idp 18453
 proxy console.example.com:443=18452 "*.$APPS:443=18452" "*.$APIS:443=18452" "$IDP:443=18453"

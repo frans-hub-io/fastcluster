@@ -28,6 +28,7 @@ Values files of development builds need these changes:
 - Every profile has `egress.internet`, `true` or `false`.
 - `routing.gateway: Shared` in a profile needs `appGateway`, and `egress.allow` needs `hostCIDRs`.
 - The host of `console.publicUrl` is outside `apiGateway.domain` and `appGateway.domain`.
+- The URL of the database in the Secret of `console.database` names `sslmode`, see [install.md](install.md), section 4.
 - `maxAge` takes the place of `maxTtl`. `defaultTtl` is gone, and `idleTimeout` is new.
 
 ## Back up
@@ -42,7 +43,8 @@ Values files of development builds need these changes:
 
 **What a backup does not do.** Version 1 cannot continue a cluster from a restored database. The syncer knows its database, and with
 another one, an older copy of the same one included, it pauses: the running Pods go on, and nothing is created or deleted. The
-cluster stays so until the known database is back or you delete the cluster. So:
+cluster stays so until the known database is back or you delete the cluster. The pause protects the
+Pods and volumes after an accident with the database. "A cluster is paused" below says what to do. So:
 
 - keep what a cluster needs outside of it: manifests in Git, data in a backup;
 - after the loss of a control plane volume, save the data in the volumes of `vc-<name>`, delete the cluster, create it again
@@ -85,12 +87,15 @@ A cluster ends after days, and you may want to see the warnings, the webhook and
 for tests set
 
 ```yaml
-testing: {lifetimeHourMinutes: 1}
+testing: {lifetimeHourMinutes: 1, deletesClustersEarly: true}
 ```
+
+The chart refuses the first value without the second.
 
 An hour in every lifetime, notice period and warning then lasts one minute: `idleTimeout: 8h` ends a cluster after eight
 minutes without use. The console still writes 8h. Never set this on an installation with clusters that matter: their ends come nearer at
-once, and what is over is deleted.
+once, and what is over is deleted. While a rehearsal is on, every page of the console says so, the operator writes it to its log at the start, and
+`fastcluster_lifetime_hour_seconds` is below 3600. Set an alert on that for installations that people work with.
 
 ## Remove FastCluster
 

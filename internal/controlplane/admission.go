@@ -299,7 +299,37 @@ metadata:
 spec:
   policyName: finalizer.static.k8s.io
   validationActions: [Deny]
-`, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: store.static.k8s.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [configmaps]
+  matchConditions:
+  - name: not-the-syncer
+    expression: "request.userInfo.username != '%[2]s'"
+  - name: the-record
+    expression: "request.namespace == 'kube-system' && (request.operation == 'DELETE' ? oldObject : object).metadata.?name.orValue('') == '%[4]s'"
+  validations:
+  - expression: "false"
+    reason: Forbidden
+    message: only the syncer writes the record of the database
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: store.static.k8s.io
+spec:
+  policyName: store.static.k8s.io
+  validationActions: [Deny]
+`, strings.Join(quoted, ", "), SyncerUser, names.HostFinalizer, names.StoreConfigMap)
 	if in.routes {
 		out = append(out, routePolicy...)
 	}

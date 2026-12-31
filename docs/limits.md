@@ -29,7 +29,7 @@ A cluster is for one group of people who trust each other: everybody who may con
 
 | Not supported | Remark |
 |---|---|
-| Continuing a cluster from a restored database, or moving its volumes to another cluster | A cluster whose database is not the known one stays paused until you delete it, see [operations.md](operations.md) |
+| Continuing a cluster from a restored database, or moving its volumes to another cluster | A cluster whose database is not the known one after an accident stays paused until the known one is back or you delete the cluster. See [operations.md](operations.md) |
 | A control plane with more than one API server | It is away for about a minute during an update or the loss of its node. Pods go on |
 | Several host clusters, own nodes for a cluster outside the host, sleeping clusters, billing | |
 | Network plugins other than Cilium | Not tested |

@@ -712,3 +712,26 @@ async fn while_the_identity_provider_is_away_the_lease_is_not_renewed() {
     app.idp.change(|d| d.fails = Some((500, "server_error")));
     assert!(turn(450).await);
 }
+
+#[tokio::test]
+async fn a_rehearsal_is_told_to_people_and_to_programs() {
+    let env = env_or_skip!();
+    for minutes in [60, 1] {
+        let app = env
+            .app_with(|c| c.lifetime_hour_minutes = minutes, Faults::default())
+            .await;
+        let ann = app.idp.jwt(&unique("ann"), &["dev"]);
+        let name = unique("life");
+        assert_eq!(app.create(&ann, &name).await.status, 201);
+        let info = app.get("/api/v1/info", &ann).await;
+        assert_eq!(info.body["lifetimeHourMinutes"], minutes);
+        for (tool, args) in [
+            ("list_clusters", json!({})),
+            ("get_cluster", json!({"name": name})),
+        ] {
+            let r = app.mcp(&ann, tool, args).await;
+            let told = &r.body["result"]["structuredContent"];
+            assert_eq!(told["lifetimeHourMinutes"], minutes, "{}", r.text);
+        }
+    }
+}

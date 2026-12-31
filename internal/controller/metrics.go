@@ -17,10 +17,22 @@ var (
 	stalledDesc  = prometheus.NewDesc("fastcluster_updates_stalled", "Virtual clusters that hold a place because they are not ready after an update.", nil, nil)
 	waitingDesc  = prometheus.NewDesc("fastcluster_updates_waiting", "Virtual clusters that wait for a place to be updated.", nil, nil)
 	stoppedDesc  = prometheus.NewDesc("fastcluster_updates_stopped", "1 while stalled clusters hold every place, so that no update starts.", nil, nil)
+	hourDesc     = prometheus.NewDesc("fastcluster_lifetime_hour_seconds", "How long an hour of a lifetime lasts. Below 3600 a rehearsal deletes clusters early.", nil, nil)
 )
 
 // updateMetrics computes the metrics about updates when somebody reads them.
 type updateMetrics struct{ *Reconciler }
+
+// hourMetric tells whether the end of clusters is rehearsed.
+type hourMetric struct{ *Reconciler }
+
+// Describe implements prometheus.Collector.
+func (m hourMetric) Describe(out chan<- *prometheus.Desc) { out <- hourDesc }
+
+// Collect implements prometheus.Collector.
+func (m hourMetric) Collect(out chan<- prometheus.Metric) {
+	out <- prometheus.MustNewConstMetric(hourDesc, prometheus.GaugeValue, m.hour().Seconds())
+}
 
 // Describe implements prometheus.Collector.
 func (m updateMetrics) Describe(out chan<- *prometheus.Desc) {

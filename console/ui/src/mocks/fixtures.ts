@@ -46,6 +46,7 @@ export function infoFor(role: MockRole): Info {
     features: { oidc: true, mcp: true },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
+    lifetimeHourMinutes: 60,
     tokens: {
       prefix: 'fc_',
       maxDays: 90,
@@ -100,6 +101,7 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     lastActivity: null,
     volumes: profile.volumes,
     egress: profile.egress,
+    egressApplied: false,
     applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0, domain: APP_DOMAIN } : null,
     refused: [],
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
@@ -123,6 +125,7 @@ export function ready(c: StoredCluster): StoredCluster {
   return {
     ...c,
     phase: 'Ready',
+    egressApplied: true,
     endpoint: `https://${c.name}.clusters.example.com:6443`,
     used: { cpu: '750m', memory: '1536Mi', storage: '2Gi', ephemeralStorage: '1Gi', pods: '9' },
     conditions: [

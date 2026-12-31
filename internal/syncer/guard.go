@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	storeName   = "fastcluster-store"
+	storeName   = names.StoreConfigMap
 	keySystem   = "kubeSystemUID"
 	keyEpoch    = "epoch"
 	keyNext     = "next"

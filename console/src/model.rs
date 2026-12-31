@@ -228,6 +228,8 @@ pub struct Cluster {
     pub volumes: VolumePolicy,
     /// What the cluster itself has, whatever its profile says now. Null when the console cannot read it.
     pub egress: Option<Egress>,
+    /// Whether the operator has put egress into force for every Pod. If not, the condition EgressApplied has the reason.
+    pub egress_applied: bool,
     pub applications: Option<Applications>,
     pub refused: Vec<RefusedField>,
     pub conditions: Vec<Condition>,
@@ -388,6 +390,9 @@ pub struct Info {
     pub features: Features,
     pub kubernetes_versions: Vec<String>,
     pub mcp_url: String,
+    /// How many minutes an hour of a lifetime lasts. Below 60 the administrator rehearses the end of clusters, and they are
+    /// deleted long before the time that people chose.
+    pub lifetime_hour_minutes: u32,
     pub tokens: TokenSettings,
 }
 

@@ -337,6 +337,7 @@ async fn a_cluster_gets_the_network_of_its_profile_and_nobody_chooses_another() 
         assert_eq!(r.body["applications"].is_null(), gateway == "None");
         let seen = app.get(&format!("/api/v1/clusters/{name}"), &ann).await;
         assert_eq!(seen.body["egress"], *egress, "{}", seen.text);
+        assert_eq!(seen.body["egressApplied"], false, "{}", seen.text);
         for (field, value) in [
             ("egress", &open),
             ("routing", &json!({"gateway": "Shared"})),
@@ -661,5 +662,44 @@ async fn the_record_of_a_creation_says_what_the_cluster_may_reach() {
         r#""gateway":"Shared""#,
     ] {
         assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_cluster_says_why_its_network_is_not_in_force() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann = app.idp.jwt(&unique("ann"), &["dev"]);
+    let name = unique("net");
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    let api: Api<VirtualCluster> = Api::all(app.admin.clone());
+    let text = "198.51.100.0/24 lies inside a range of the host";
+    for (status, reason, message, applied) in [
+        ("False", "EntryNotApplied", text, false),
+        ("Unknown", "Waiting", "", false),
+        ("True", "Applied", "", true),
+    ] {
+        let condition = json!({"type": "EgressApplied", "status": status, "reason": reason, "message": message,
+            "lastTransitionTime": "2026-01-01T00:00:00Z"});
+        let patch = json!({"status": {"conditions": [condition]}});
+        api.patch_status(&name, &Default::default(), &kube::api::Patch::Merge(patch))
+            .await
+            .unwrap();
+        let mut seen = app.get(&format!("/api/v1/clusters/{name}"), &ann).await;
+        for _ in 0..100 {
+            if seen.body["conditions"][0]["reason"] == reason {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            seen = app.get(&format!("/api/v1/clusters/{name}"), &ann).await;
+        }
+        assert_eq!(seen.body["conditions"][0]["reason"], reason);
+        assert_eq!(seen.body["conditions"][0]["message"], message);
+        assert_eq!(seen.body["egressApplied"], applied, "{}", seen.text);
+        let r = app.mcp(&ann, "get_cluster", json!({"name": name})).await;
+        let told = &r.body["result"]["structuredContent"];
+        assert_eq!(told["cluster"]["egressApplied"], applied, "{}", r.text);
+        let conditions = &told["untrusted"]["conditions"];
+        assert_eq!(conditions[0]["message"], message, "{}", r.text);
     }
 }

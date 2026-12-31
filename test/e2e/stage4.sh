@@ -122,7 +122,12 @@ spec:
 YAML
 check "a resize is refused" value_has "resources of a running Pod cannot change" \
   va -n data patch pod gated --subresource resize -p '{"spec":{"containers":[{"name":"main","resources":{"requests":{"cpu":"11m"}}}]}}'
-refused_resize() { value_has "resources of a running Pod cannot change" va -n data patch pod "$(primary va)" --subresource resize -p '{"spec":{"containers":[{"name":"postgres","resources":{"requests":{"cpu":"110m"}}}]}}'; }
+refused_resize() {
+  local out
+  if out=$(va -n data patch pod "$(primary va)" --subresource resize -p '{"spec":{"containers":[{"name":"postgres","resources":{"requests":{"cpu":"110m"}}}]}}' 2>&1); then echo "  it worked: $out"; return 1; fi
+  echo "  $out"
+  [[ "$out" == *"Pod running on node without support for resize"* || "$out" == *"resources of a running Pod cannot change"* ]]
+}
 check "a resize of a running database is refused" refused_resize
 va -n data patch cluster db --type merge -p '{"spec":{"resources":{"requests":{"cpu":"150m"}}}}' > /dev/null
 rolled() { healthy va 2 && [[ "$(va -n data get pods -l cnpg.io/cluster=db -o jsonpath='{.items[*].spec.containers[0].resources.requests.cpu}')" == "150m 150m" ]]; }

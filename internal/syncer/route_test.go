@@ -683,7 +683,7 @@ func TestRoutesSurviveAnUnknownDatabase(t *testing.T) {
 	w.must(w.virtual.Create(t.Context(), route(w.namespace, "web", w.hostname("web"))))
 	w.eventually("the route is on the host", func() bool { return w.hostRoute("web") != nil })
 	w.stop()
-	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.forgetDatabase()
 	w.must(w.virtual.Delete(t.Context(), w.virtualRoute("web")))
 	w.start()
 	state := &corev1.ConfigMap{}

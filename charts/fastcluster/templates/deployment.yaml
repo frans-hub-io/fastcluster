@@ -41,6 +41,9 @@ spec:
             - --concurrency={{ .Values.concurrency }}
             - --max-concurrent-updates={{ .Values.maxConcurrentUpdates }}
             {{- if lt (int .Values.testing.lifetimeHourMinutes) 60 }}
+            {{- if not .Values.testing.deletesClustersEarly }}
+            {{- fail "testing.lifetimeHourMinutes below 60 deletes the clusters of this installation long before their time: set testing.deletesClustersEarly: true as well, only on an installation for tests" }}
+            {{- end }}
             - --lifetime-hour={{ .Values.testing.lifetimeHourMinutes }}m
             {{- end }}
             {{- with .Values.hostCIDRs }}

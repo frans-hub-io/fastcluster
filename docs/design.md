@@ -474,6 +474,7 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
   into EndpointSlices. The translator writes a selector for every Service (section 7).
 - The syncer adds no finalizer and no owner to any object, because a finalizer would hold the deletion of the cluster. There
   are two exceptions: the Pod that owns the Secret with its tokens, and the finalizer that the API server gives to every claim.
+  The policy `fastcluster-syncer-records` says the same, without exceptions, for the record and the Lease in the system namespace.
 - NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, all with our prefix. The syncer
   adds no more than four field managers, each with a short list of managed fields.
 - What a controller of the host has added stays, and the syncer can still change the object.
@@ -548,7 +549,12 @@ length. Conditions follow within two minutes.
 
 **The end of a pause.** Version 1 cannot accept another database, an older copy of the same one included. A paused cluster goes on
 when the known database is back, for example after a wrong volume was mounted. Otherwise it stays paused until the administrator
-deletes it.
+of the host deletes it.
+
+**What the pause is for.** It protects the Pods and volumes of a cluster after an accident with its database: a volume that is lost,
+exchanged or restored. The administrator puts the known volume back, or saves the data and deletes the cluster
+([operations.md](operations.md)). A static policy of the virtual API server lets only the syncer create, change and delete the record
+`kube-system/fastcluster-store`.
 
 **Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
 exception: the syncer deletes them when a live read shows that the virtual object is gone and the database is the known one.
@@ -1243,7 +1249,9 @@ without `lifetime` does not end by itself.
 An administrator can rehearse the end of a cluster: with `testing.lifetimeHourMinutes` below 60, an hour of every
 lifetime, of the notice periods and of the warnings lasts so many minutes, in the operator and in the console. Clocks,
 the Lease and the pause between two activities stay as they are. It is for an installation without clusters that matter:
-the ends of the existing ones come nearer at once, and what is over then is deleted.
+the ends of the existing ones come nearer at once, and what is over then is deleted. So the chart wants the second value
+`testing.deletesClustersEarly: true`, and the log and the metric `fastcluster_lifetime_hour_seconds` of the operator, the notes of the
+chart, `GET /api/v1/info` and every page of the console show a rehearsal.
 
 ### What counts as activity
 

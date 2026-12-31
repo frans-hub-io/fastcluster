@@ -395,3 +395,46 @@ metadata:
 spec:
   policyName: fastcluster-syncer-objects
   validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastcluster-syncer-records
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: fastcluster.franshub.io/system
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["leases"]
+  matchConditions:
+    - name: syncer
+      expression: request.userInfo.username.startsWith('system:serviceaccount:vc-') && request.userInfo.username.endsWith('-system:syncer')
+  variables:
+    - name: old
+      expression: "request.operation == 'UPDATE' ? oldObject.metadata : {}"
+  validations:
+    - expression: >-
+        object.metadata.?finalizers.orValue([]).all(f, f in variables.old.?finalizers.orValue([])) && object.metadata.?ownerReferences.orValue([]).all(o, o in variables.old.?ownerReferences.orValue([]))
+      message: the syncer adds no finalizers and owners
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastcluster-syncer-records
+  labels:
+    {{- include "fastcluster.labels" . | nindent 4 }}
+spec:
+  policyName: fastcluster-syncer-records
+  validationActions: ["Deny"]

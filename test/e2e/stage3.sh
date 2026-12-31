@@ -26,6 +26,7 @@ long_wait() { local i; for i in $(seq 1 240); do "$@" && return 0; sleep 1; done
 count_is() { local want=$1 got; shift; got=$("$@" -o name) || { echo "  the command failed"; return 1; }; got=$(grep -c . <<< "$got" || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
 absent() { local out; if out=$("$@" 2>&1); then echo "  still there: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"(NotFound)"* ]]; }
 value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+fails_with() { local want=$1 out; shift; if out=$("$@" 2>&1); then echo "  it worked: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"$want"* ]]; }
 value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 vc() {
@@ -297,6 +298,9 @@ spec:
       volumes: [{name: data, persistentVolumeClaim: {claimName: late}}]
 YAML
 }
+check "the syncer has made its record of the database" eventually va -n kube-system get configmap fastcluster-store
+check "nobody else changes the record" fails_with "only the syncer writes the record" va -n kube-system annotate configmap fastcluster-store example.com/x=y
+check "nobody else deletes the record" fails_with "only the syncer writes the record" va -n kube-system delete configmap fastcluster-store
 uids() { kubectl -n "vc-$A" get pods,pvc,svc -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort; }
 kubectl -n fastcluster scale deploy --all --replicas=0 > /dev/null
 stop_api

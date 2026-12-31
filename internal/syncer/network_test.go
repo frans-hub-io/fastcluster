@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -776,6 +777,47 @@ func TestSyncerAddsNoFinalizersAndOwners(t *testing.T) {
 	}
 }
 
+// TestSyncerAddsNoFinalizersAndOwnersToItsRecords has the two objects that the syncer writes in the system namespace.
+func TestSyncerAddsNoFinalizersAndOwnersToItsRecords(t *testing.T) {
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	system := names.SystemNamespace(w.Name)
+	for kind, obj := range map[string]client.Object{
+		"record": &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: system, Name: names.StateConfigMap}},
+		"lease":  &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: system, Name: names.ComponentSyncer}},
+	} {
+		change := func(edit func(client.Object), opts ...client.UpdateOption) error {
+			w.must(w.host.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+			changed := obj.DeepCopyObject().(client.Object)
+			edit(changed)
+			return syncer.Update(t.Context(), changed, opts...)
+		}
+		refused := func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "adds no finalizers and owners")
+		}
+		finalizer := func(o client.Object) { o.SetFinalizers(append(o.GetFinalizers(), "example.com/x")) }
+		w.eventually(kind+": a finalizer is refused", func() bool { return refused(change(finalizer, client.DryRunAll)) })
+		if err := change(func(o client.Object) {
+			o.SetOwnerReferences(append(o.GetOwnerReferences(), metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "one", UID: "one"}))
+		}); !refused(err) {
+			t.Errorf("%s: an owner: %v", kind, err)
+		}
+		if err := change(func(o client.Object) { o.SetAnnotations(map[string]string{names.Prefix + "x": "y"}) }); err != nil {
+			t.Errorf("%s: the syncer cannot change it: %v", kind, err)
+		}
+		// What the host has added stays, and the syncer still writes.
+		w.must(w.host.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+		finalizer(obj)
+		w.must(w.host.Update(t.Context(), obj))
+		if err := change(func(o client.Object) { o.SetAnnotations(nil) }); err != nil {
+			t.Errorf("%s: with a finalizer of the host: %v", kind, err)
+		}
+		w.must(w.host.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+		obj.SetFinalizers(nil)
+		w.must(w.host.Update(t.Context(), obj))
+	}
+}
+
 // TestHostPolicyForSizes uses the rights of the syncer directly. The operator reads these objects of every cluster.
 func TestHostPolicyForSizes(t *testing.T) {
 	w := newWorld(t)
@@ -1043,8 +1085,7 @@ func TestAddressesAreRemovedWhilePaused(t *testing.T) {
 	w := newWorld(t)
 	w.serve()
 	w.copied()
-	// The developer can delete the record at any time.
-	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.forgetDatabase()
 	w.stop()
 	w.start()
 	state := &corev1.ConfigMap{}

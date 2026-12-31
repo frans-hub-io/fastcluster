@@ -199,6 +199,11 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
             .egress
             .clone()
             .and_then(|e| serde_json::from_value(e).ok()),
+        egress_applied: status
+            .conditions
+            .iter()
+            .flatten()
+            .any(|c| c.r#type == "EgressApplied" && c.status == "True"),
         applications: applications(vc, s.cfg.applications.domain.as_deref()),
         refused: refusals::view(status.refused.unwrap_or_default()),
         conditions: status

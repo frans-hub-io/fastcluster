@@ -82,6 +82,8 @@ const (
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.
 	StateConfigMap = "syncer-state"
+	// StoreConfigMap is the record of the database in the virtual kube-system. Only the syncer writes it.
+	StoreConfigMap = "fastcluster-store"
 	// These are the keys of StateConfigMap that the operator reads.
 	StatePaused    = "paused"
 	StateHeld      = "held"
