@@ -4,7 +4,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use franshub_auth::ApiToken;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::model::Sensitive;
@@ -149,6 +149,20 @@ fn names_sslmode(text: &str) -> bool {
         u.query_pairs()
             .any(|(k, v)| k == "sslmode" && !v.is_empty())
     })
+}
+
+/// The query of `Db::active_tokens`, also for a transaction.
+pub async fn held_tokens(
+    db: impl PgExecutor<'_>,
+    person: Option<&str>,
+) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+    sqlx::query(tokens!(active!(), " and ($1::text is null or case when g.robot_id is null then g.owner else t.created_by end = $1) order by g.token_id desc"))
+        .bind(person)
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(token)
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -319,13 +333,7 @@ impl Db {
         &self,
         person: Option<&str>,
     ) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
-        sqlx::query(tokens!(active!(), " and ($1::text is null or case when g.robot_id is null then g.owner else t.created_by end = $1) order by g.token_id desc"))
-            .bind(person)
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(token)
-            .collect()
+        held_tokens(&self.pool, person).await
     }
 
     /// Every active token of a robot, whoever created it.

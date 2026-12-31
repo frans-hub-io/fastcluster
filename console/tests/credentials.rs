@@ -401,6 +401,122 @@ async fn who_left_the_company_loses_sessions_and_tokens_without_an_administrator
     assert_eq!(r.status, 200, "a robot has no provider: {}", r.text);
 }
 
+/// Whoever made a token of a robot knows its value. It ends with their access, and the tokens of others stay.
+#[tokio::test]
+async fn a_refusal_ends_the_robot_tokens_that_the_person_made() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let kim = app.idp.jwt(&unique("kim"), &["pay", "pay-lead"]);
+    app.robot(&kim, &app.pay, "ci").await;
+    let foreign = app.robot_token(&kim, &app.pay, "ci", CONNECT).await;
+    for mix_up in [false, true] {
+        let lea = unique("lea");
+        let cookie = app.idp.sign_in(&app, &lea, &["pay", "pay-lead"]).await;
+        let bearer = app.idp.jwt(&lea, &["pay", "pay-lead"]);
+        let first = app.robot_token(&bearer, &app.pay, "ci", CONNECT).await;
+        let second = app.robot_token(&bearer, &app.pay, "ci", CONNECT).await;
+        for token in [&first, &second] {
+            assert_eq!(app.get("/api/v1/clusters", token).await.status, 200);
+        }
+        app.idp.change(|d| match mix_up {
+            true => d.mix_up = Some("sub-somebody-else".into()),
+            false => drop(d.people.remove(&format!("sub-{lea}"))),
+        });
+        app.age(&lea, 61).await;
+        assert_eq!(code(&me(&app, &cookie).await), "sign_in_again");
+        for token in [&first, &second] {
+            let r = app.get("/api/v1/clusters", token).await;
+            assert_eq!(r.status, 401, "{}", r.text);
+        }
+        let r = app.get("/api/v1/clusters", &foreign).await;
+        assert_eq!(r.status, 200, "made by somebody else: {}", r.text);
+        let events = app.audit_events("auth.unconfirmed").await;
+        let event = events.iter().find(|e| e["principal"] == lea).unwrap();
+        let ended = event["detail"]["robotTokens"].as_array().unwrap();
+        assert_eq!(ended.len(), 2, "{event}");
+        assert_eq!(ended[0]["name"], "pipeline", "{event}");
+        assert_eq!(
+            ended[0]["robot"],
+            json!({"team": app.pay, "name": "ci"}),
+            "{event}"
+        );
+    }
+}
+
+/// Only a clear answer about the person ends anything. An outage, an error in the settings and a refresh token that got
+/// lost in an outage say nothing about them.
+#[tokio::test]
+async fn a_failure_of_the_provider_ends_no_robot_token() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let lea = unique("lea");
+    let groups = &["pay", "pay-lead"];
+    let mut cookie = app.idp.sign_in(&app, &lea, groups).await;
+    let bearer = app.idp.jwt(&lea, groups);
+    app.robot(&bearer, &app.pay, "ci").await;
+    let robot = app.robot_token(&bearer, &app.pay, "ci", CONNECT).await;
+    let works = async |when: &str| {
+        let r = app.get("/api/v1/clusters", &robot).await;
+        assert_eq!(r.status, 200, "{when}: {}", r.text);
+    };
+    for (status, error) in [
+        (500, "server_error"),
+        (503, "invalid_grant"),
+        (401, "invalid_client"),
+        (429, "slow_down"),
+        (400, "temporarily_unavailable"),
+        (400, "server_error"),
+        (400, "invalid_scope"),
+        (400, "invalid_request"),
+    ] {
+        app.idp.change(|d| d.fails = Some((status, error)));
+        app.age(&lea, 61).await;
+        assert_ne!(me(&app, &cookie).await.status, 200, "{error}");
+        works(error).await;
+        app.idp.change(|d| d.fails = None);
+        cookie = app.idp.sign_in(&app, &lea, groups).await;
+    }
+
+    // The provider takes the refresh token, and its answer with the next one does not arrive.
+    app.idp.change(|d| d.fails = Some((500, "server_error")));
+    app.age(&lea, 61).await;
+    assert_eq!(me(&app, &cookie).await.status, 503);
+    app.idp.change(|d| {
+        d.fails = None;
+        d.refresh.clear();
+    });
+    app.age(&lea, 61).await;
+    assert_eq!(code(&me(&app, &cookie).await), "sign_in_again");
+    works("after a lost answer").await;
+
+    // The same when the console stopped before the end of its own attempt.
+    cookie = app.idp.sign_in(&app, &lea, groups).await;
+    app.idp.change(|d| d.refresh.clear());
+    app.age(&lea, 61).await;
+    app.sql("update console_people set trying = true, tried_at = now() - interval '1 minute'")
+        .await;
+    assert_eq!(code(&me(&app, &cookie).await), "sign_in_again");
+    works("after a lost attempt").await;
+    let events = app.audit_events("auth.unconfirmed").await;
+    for event in events.iter().filter(|e| e["principal"] == lea) {
+        assert_eq!(event["detail"]["robotTokens"], json!([]), "{event}");
+    }
+
+    // A confirmation settles the doubt, and a refusal after it counts.
+    cookie = app.idp.sign_in(&app, &lea, groups).await;
+    app.idp.change(|d| d.fails = Some((500, "server_error")));
+    app.age(&lea, 61).await;
+    assert_eq!(me(&app, &cookie).await.status, 503);
+    app.idp.change(|d| d.fails = None);
+    app.age(&lea, 61).await;
+    assert_eq!(me(&app, &cookie).await.status, 200);
+    app.idp
+        .change(|d| drop(d.people.remove(&format!("sub-{lea}"))));
+    app.age(&lea, 61).await;
+    assert_eq!(code(&me(&app, &cookie).await), "sign_in_again");
+    assert_eq!(app.get("/api/v1/clusters", &robot).await.status, 401);
+}
+
 #[tokio::test]
 async fn without_refresh_tokens_a_sign_in_lasts_one_hour() {
     let env = env_or_skip!();

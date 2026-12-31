@@ -33,6 +33,9 @@ const (
 
 	// SyncerUser cannot collide with a user of the console: their names start with fastcluster:.
 	SyncerUser = "system:fastcluster:syncer"
+
+	controllerManagerUser = "system:kube-controller-manager"
+	operatorUser          = "fastcluster-operator"
 )
 
 // cas are the certificate authorities, by the key prefix in the PKI Secret.
@@ -161,7 +164,7 @@ func SyncerSecret(vc *v1beta1.VirtualCluster, addresses Addresses, trust Trust, 
 // ControllerManagerSecret returns the files of the controller manager.
 func ControllerManagerSecret(vc *v1beta1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
-		pki.Request{CommonName: "system:kube-controller-manager", Validity: componentCertValidity}, now)
+		pki.Request{CommonName: controllerManagerUser, Validity: componentCertValidity}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +198,7 @@ func DeveloperSecret(vc *v1beta1.VirtualCluster, s Settings, root, current map[s
 // OperatorCert returns a short-lived administrator certificate that is never stored.
 func OperatorCert(root map[string][]byte, now time.Time) (pki.KeyPair, error) {
 	return ca(root, "client-ca").Issue(pki.Request{
-		CommonName:   "fastcluster-operator",
+		CommonName:   operatorUser,
 		Organization: []string{"system:masters"},
 		Validity:     operatorValidity,
 	}, now)

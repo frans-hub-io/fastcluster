@@ -513,3 +513,18 @@ pub async fn revoke_active(
     }
     (ids, Ok(()))
 }
+
+/// Forgets robot tokens that the database has just revoked, and returns them as the audit log names them.
+pub fn ended(s: &AppState, tokens: &[(Grant, ApiToken)]) -> Vec<model::RevokedRobotToken> {
+    let named = |(grant, token): &(Grant, ApiToken)| {
+        if let Ok(svc) = service(s) {
+            svc.forget(&token.sha256);
+        }
+        Some(model::RevokedRobotToken {
+            id: grant.token_id,
+            name: grant.name.clone(),
+            robot: grant.robot.clone()?.into(),
+        })
+    };
+    tokens.iter().filter_map(named).collect()
+}

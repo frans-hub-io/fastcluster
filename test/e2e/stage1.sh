@@ -108,6 +108,22 @@ sleep 25
 versions > "$WORK/after"
 check "a full reconcile after an operator restart changes no object" diff <(sed '$d' "$WORK/before") <(sed '$d' "$WORK/after")
 
+echo "== audit events of the virtual API server"
+audit() { kubectl -n "vc-$A-system" logs sts/apiserver -c kube-apiserver "$@" | grep '"apiVersion":"audit.k8s.io/v1"' || true; }
+quiet() {
+  local events
+  events=$(audit --since=60s)
+  echo "  $(grep -c . <<< "$events") events in a minute"
+  grep -oE '"verb":"[^"]*"|"username":"[^"]*"|"requestURI":"[^"?]*' <<< "$events" | paste - - - | sort | uniq -c | sort -rn | head -20
+  (($(grep -c . <<< "$events") <= 10))
+}
+sleep 60
+check "a cluster that nobody uses writes almost none" quiet
+virtual "$A" 18443 -n shop create secret generic audited --from-literal=password=not-for-the-log > /dev/null
+recorded() { audit --since=5m > "$WORK/audit"; grep '"resource":"secrets"' "$WORK/audit" | grep '"name":"audited"' | grep '"verb":"create"' | grep '"level":"Metadata"'; }
+check "a change by a person is recorded" bash -c "$(declare -f audit recorded); A=$A WORK=$WORK; for i in \$(seq 1 20); do recorded && exit 0; sleep 1; done; exit 1"
+check "without the content" refused_with "^$" grep -E "not-for-the-log|bm90LWZvci10aGUtbG9n|requestObject|responseObject" "$WORK/audit"
+
 echo "== isolation"
 probe_pod "vc-$A"
 probe_pod "vc-$B"
@@ -155,6 +171,10 @@ denied() { local answer; answer=$(kubectl auth can-i "$@" 2> /dev/null) || true;
 AS_OPERATOR=(--as "system:serviceaccount:${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator")
 check "the operator cannot read Secrets of the host" denied get secrets -n kube-system "${AS_OPERATOR[@]}"
 check "the operator reads Secrets of its own cluster" kubectl auth can-i get secrets -n "vc-$A-system" "${AS_OPERATOR[@]}"
+bind_host() { kubectl create clusterrolebinding extra --clusterrole="$1" --serviceaccount="$2" --dry-run=server "${AS_OPERATOR[@]}"; }
+only="only to the ServiceAccount and in the namespace that need it"
+check "the operator does not bind its role for the whole host" refused_with "$only" bind_host fastcluster-tenant-operator "${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator"
+check "nor the role of a syncer" refused_with "$only" bind_host fastcluster-syncer-workload "vc-$A-system:syncer"
 check "a NodePort Service is refused" refused_with "only Services of the type ClusterIP" kubectl -n "vc-$A" create service nodeport bad --tcp=80 --dry-run=server
 vc "$A-system" Delete > "$WORK/bad.yaml"
 check "a name ending in -system is refused" refused_with "must not end with -system" kubectl apply --dry-run=server -f "$WORK/bad.yaml"

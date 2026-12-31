@@ -62,21 +62,22 @@ type staticInput struct {
 	routes bool
 }
 
-// staticFiles are the files of the admission configuration: the key in the Secret, the path below the directory and the
-// function that builds the file. Each kind of webhook and policy has a directory of its own.
+// staticFiles are the files of the admission configuration and the audit policy: the key in the Secret, the path below
+// the directory and the function that builds the file. Each kind of webhook and policy has a directory of its own.
 var staticFiles = []struct {
 	key, path string
 	build     func(staticInput) []byte
 }{
 	{"admission.yaml", "admission.yaml", admissionConfiguration},
+	{"audit.yaml", "audit.yaml", auditPolicy},
 	{"policies.yaml", "policies/policies.yaml", builtinPolicies},
 	{"warnings.yaml", "warnings/warnings.yaml", warningWebhook},
 	{"webhook-client.yaml", "webhook-client.yaml", webhookClient},
 	{"webhooks.yaml", "webhooks/webhooks.yaml", serviceWebhook},
 }
 
-// AdmissionFiles returns the admission configuration of the virtual API server, by the key in its Secret. The objects in
-// it are loaded from files, so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
+// AdmissionFiles returns the admission configuration and the audit policy of the virtual API server, by the key in its
+// Secret. The objects in it are loaded from files, so a cluster-admin can neither see nor remove them. dir is where the files are mounted, host
 // is the address and port of the webhook. routes adds what a cluster with application addresses needs.
 func AdmissionFiles(dir, host string, servingCA []byte, client pki.KeyPair, routes bool) map[string][]byte {
 	out := map[string][]byte{}
@@ -210,6 +211,44 @@ webhooks:
     operations: [CREATE, UPDATE]
     resources: [httproutes]
 `, in.host, base64.StdEncoding.EncodeToString(in.servingCA), SyncerUser)
+}
+
+// auditPolicy records who did what, never the content of an object. Left out is what the components do all the time without
+// anybody asking. Their names come from certificates of the operator, so no user of the cluster can have one of them, and
+// an impersonated name does not count here.
+func auditPolicy(staticInput) []byte {
+	return fmt.Appendf(nil, `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+- level: None
+  nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/version*", "/api*", "/openapi*"]
+- level: None
+  users: ["system:apiserver"]
+- level: None
+  users: [%[1]q, %[2]q, %[3]q, %[4]q]
+  verbs: [get, list, watch]
+- level: None
+  users: [%[1]q]
+  verbs: [create]
+  resources:
+  - group: ""
+    resources: [serviceaccounts/token]
+- level: None
+  users: [%[2]q]
+  verbs: [update]
+  namespaces: [kube-system]
+  resources:
+  - group: ""
+    resources: [configmaps]
+    resourceNames: [%[5]q]
+- level: None
+  verbs: [get, update, patch]
+  resources:
+  - group: coordination.k8s.io
+    resources: [leases]
+- level: Metadata
+`, controllerManagerUser, SyncerUser, DNSUser, operatorUser, names.StoreConfigMap)
 }
 
 // builtinPolicies guard the API groups of Kubernetes, the resources of running Pods, our finalizer and HTTPRoute.

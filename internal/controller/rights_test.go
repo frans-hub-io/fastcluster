@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -54,6 +56,164 @@ func TestOperatorStaysInItsNamespaces(t *testing.T) {
 	}
 	refused(t, "delete a foreign vc- namespace", "does not belong to a virtual cluster", asOperator.Delete(ctx, foreign))
 	refused(t, "write into a foreign vc- namespace", "does not belong to a virtual cluster", asOperator.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: foreign.Name, Name: "x"}}))
+}
+
+// TestOperatorBindsEachRoleOnlyWhereItIsNeeded: a role of the chart goes to one ServiceAccount, in the namespaces of a
+// cluster. Only the role without namespaced resources is bound for the whole host.
+func TestOperatorBindsEachRoleOnlyWhereItIsNeeded(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("bind"))
+	h.ready("bind")
+	h.create(cluster("bind-other"))
+	h.ready("bind-other")
+	ctx := t.Context()
+	const reason = "only to the ServiceAccount and in the namespace that need it"
+	workload, system := names.WorkloadNamespace("bind"), names.SystemNamespace("bind")
+	account := func(namespace, name string) rbacv1.Subject {
+		return rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: namespace, Name: name}
+	}
+	operator, syncer := account(operatorNamespace, operatorAccount), account(system, names.ComponentSyncer)
+	role := func(name string) rbacv1.RoleRef {
+		return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}
+	}
+	inNamespace := func(namespace, name string, subjects ...rbacv1.Subject) client.Object {
+		return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "extra"}, RoleRef: role(name), Subjects: subjects}
+	}
+	onHost := func(binding, name string, subjects ...rbacv1.Subject) client.Object {
+		return &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: binding}, RoleRef: role(name), Subjects: subjects}
+	}
+
+	for name, obj := range map[string]client.Object{
+		"operator in the workload namespace": inNamespace(workload, names.RoleTenantOperator, operator),
+		"operator in the system namespace":   inNamespace(system, names.RoleTenantOperator, operator),
+		"syncer in the workload namespace":   inNamespace(workload, names.RoleSyncerWorkload, syncer),
+		"syncer in the system namespace":     inNamespace(system, names.RoleSyncerSystem, syncer),
+		"syncer of the next cluster":         onHost("fastcluster-syncer-next", names.RoleSyncerCluster, account("vc-next-system", names.ComponentSyncer)),
+	} {
+		if err := asOperator.Create(ctx, obj, client.DryRunAll); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, obj := range map[string]client.Object{
+		"operator for the whole host":         onHost("extra", names.RoleTenantOperator, operator),
+		"operator under the name of a syncer": onHost("fastcluster-syncer-next", names.RoleTenantOperator, operator),
+		"workload role for the whole host":    onHost("fastcluster-syncer-next", names.RoleSyncerWorkload, account("vc-next-system", names.ComponentSyncer)),
+		"system role for the whole host":      onHost("fastcluster-syncer-next", names.RoleSyncerSystem, account("vc-next-system", names.ComponentSyncer)),
+		"node role for the operator":          onHost("fastcluster-syncer-next", names.RoleSyncerCluster, operator),
+		"node role under another name":        onHost("extra", names.RoleSyncerCluster, syncer),
+		"node role for another cluster":       onHost("fastcluster-syncer-next", names.RoleSyncerCluster, syncer),
+		"node role for a second subject":      onHost("fastcluster-syncer-next", names.RoleSyncerCluster, account("vc-next-system", names.ComponentSyncer), syncer),
+		"another account":                     inNamespace(workload, names.RoleTenantOperator, account("default", "default")),
+		"another account of the system":       inNamespace(workload, names.RoleSyncerWorkload, account(system, "helper")),
+		"a syncer as operator":                inNamespace(workload, names.RoleTenantOperator, syncer),
+		"the operator as syncer":              inNamespace(workload, names.RoleSyncerWorkload, operator),
+		"the syncer of another cluster":       inNamespace(workload, names.RoleSyncerWorkload, account(names.SystemNamespace("bind-other"), names.ComponentSyncer)),
+		"workload role in the system":         inNamespace(system, names.RoleSyncerWorkload, syncer),
+		"system role in the workload":         inNamespace(workload, names.RoleSyncerSystem, syncer),
+		"node role in a namespace":            inNamespace(workload, names.RoleSyncerCluster, syncer),
+		"a user":                              inNamespace(workload, names.RoleTenantOperator, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorAccount}),
+		"a group":                             inNamespace(workload, names.RoleTenantOperator, rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts"}),
+	} {
+		refused(t, name, reason, asOperator.Create(ctx, obj, client.DryRunAll))
+	}
+	refused(t, "its role in its own namespace", "manages no", asOperator.Create(ctx, inNamespace(operatorNamespace, names.RoleTenantOperator, operator), client.DryRunAll))
+
+	// The rules hold for changes too, and a binding with an old subject can be put right.
+	binding := &rbacv1.RoleBinding{}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: workload, Name: "operator"}, binding); err != nil {
+		t.Fatal(err)
+	}
+	wider := binding.DeepCopy()
+	wider.Subjects = append(wider.Subjects, account("default", "default"))
+	refused(t, "a second subject later", reason, asOperator.Update(ctx, wider, client.DryRunAll))
+	binding.Subjects = []rbacv1.Subject{account("earlier", "earlier-operator")}
+	if err := api.Update(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("bind")
+	if err := api.Get(ctx, client.ObjectKeyFromObject(binding), binding); err != nil || len(binding.Subjects) != 1 || binding.Subjects[0] != operator {
+		t.Errorf("the binding after a change of the release: %v, %v", binding.Subjects, err)
+	}
+	node := &rbacv1.ClusterRoleBinding{}
+	if err := api.Get(ctx, client.ObjectKey{Name: "fastcluster-syncer-bind"}, node); err != nil {
+		t.Fatal(err)
+	}
+	node.Subjects = nil
+	if err := api.Update(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile("bind")
+	if err := api.Get(ctx, client.ObjectKeyFromObject(node), node); err != nil || len(node.Subjects) != 1 || node.Subjects[0] != syncer {
+		t.Errorf("the binding of the syncer after a repair: %v, %v", node.Subjects, err)
+	}
+}
+
+// TestOperatorKeepsPodSecurityAndMakesNoTokens: the other ways to more rights than those of a cluster stay closed too.
+func TestOperatorKeepsPodSecurityAndMakesNoTokens(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("levels"))
+	h.ready("levels")
+	ctx := t.Context()
+	workload, system := names.WorkloadNamespace("levels"), names.SystemNamespace("levels")
+
+	const enforce = "pod-security.kubernetes.io/enforce"
+	namespace := func(change func(map[string]string)) *corev1.Namespace {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vc-levels-next", Labels: map[string]string{names.LabelClusterUID: "x", enforce: "baseline"}}}
+		change(ns.Labels)
+		return ns
+	}
+	if err := asOperator.Create(ctx, namespace(func(map[string]string) {}), client.DryRunAll); err != nil {
+		t.Errorf("a namespace with a level: %v", err)
+	}
+	const level = "enforces the level baseline or restricted"
+	refused(t, "a namespace without a level", level, asOperator.Create(ctx, namespace(func(l map[string]string) { delete(l, enforce) }), client.DryRunAll))
+	refused(t, "a privileged namespace", level, asOperator.Create(ctx, namespace(func(l map[string]string) { l[enforce] = "privileged" }), client.DryRunAll))
+	live := &corev1.Namespace{}
+	if err := api.Get(ctx, client.ObjectKey{Name: workload}, live); err != nil {
+		t.Fatal(err)
+	}
+	change := func(as client.Client, set map[string]string) error {
+		updated := live.DeepCopy()
+		for k, v := range set {
+			updated.Labels[k] = v
+		}
+		return as.Patch(ctx, updated, client.MergeFrom(live))
+	}
+	refused(t, "a level taken away", level, change(asOperator, map[string]string{enforce: "privileged"}))
+	// An administrator decided so. The operator can still mark, repair and delete the namespace.
+	if err := change(api, map[string]string{enforce: "privileged"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Get(ctx, client.ObjectKey{Name: workload}, live); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(asOperator, map[string]string{"example.com/mark": "x"}); err != nil {
+		t.Errorf("a namespace with a level of the administrator: %v", err)
+	}
+	h.mustReconcile("levels")
+	if err := api.Get(ctx, client.ObjectKey{Name: workload}, live); err != nil || live.Labels[enforce] != "baseline" {
+		t.Errorf("the level after a reconcile: %q, %v", live.Labels[enforce], err)
+	}
+
+	refused(t, "a token Secret", "no ServiceAccount tokens", asOperator.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: system, Name: "token", Annotations: map[string]string{corev1.ServiceAccountNameKey: names.ComponentSyncer}},
+		Type:       corev1.SecretTypeServiceAccountToken,
+	}, client.DryRunAll))
+
+	// In its own namespace are the Secrets and the ServiceAccount of the console.
+	for name, obj := range map[string]client.Object{
+		"a ServiceAccount": &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: "extra"}},
+		"a Service":        &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: "extra"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}},
+		"a Deployment": &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: "extra"}, Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"a": "b"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "x"}}}},
+		}},
+	} {
+		refused(t, name+" in its own namespace", "manages no", asOperator.Create(ctx, obj, client.DryRunAll))
+	}
+	if err := asOperator.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: "extra"}}, client.DryRunAll); err != nil {
+		t.Errorf("a Lease in its own namespace: %v", err)
+	}
 }
 
 // TestHostPolicies plays a syncer with a bug: an administrator who sends what the translator would never send.

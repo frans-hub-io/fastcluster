@@ -5,6 +5,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -26,14 +27,26 @@ import (
 type copies struct{ sync.Map }
 
 // syncCopies brings the Secrets and ConfigMaps of a Pod to the host. A missing one is not an error: the kubelet waits
-// for it or starts without it, as on any cluster.
+// for it or starts without it, as on any cluster. One that waits for its turn does not hold up the others, and the error
+// names the first turn.
 func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *translate.Pod) error {
+	var first *delayedError
+	later := func(err error) error {
+		var delayed *delayedError
+		if !errors.As(err, &delayed) {
+			return err
+		}
+		if first == nil || delayed.wait < first.wait {
+			first = delayed
+		}
+		return nil
+	}
 	for _, name := range pod.Secrets {
 		source := &corev1.Secret{}
 		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "Secret", source, func() client.Object {
 			return translate.Secret(source, r.Cluster.options())
 		})
-		if err != nil {
+		if err := later(err); err != nil {
 			return err
 		}
 	}
@@ -42,11 +55,30 @@ func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *t
 		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "ConfigMap", source, func() client.Object {
 			return translate.ConfigMap(source, r.Cluster.options())
 		})
-		if err != nil {
+		if err := later(err); err != nil {
 			return err
 		}
 	}
+	if first != nil {
+		return first
+	}
 	return nil
+}
+
+// delayed reports a copy that waits for its turn and returns when to look again, or the error when it is another one.
+func (r *PodReconciler) delayed(ctx context.Context, virtual *corev1.Pod, err error) (time.Duration, error) {
+	var delayed *delayedError
+	if !errors.As(err, &delayed) {
+		return 0, err
+	}
+	markUnsynced(ctx)
+	delayedMetric.WithLabelValues(delayed.kind).Inc()
+	if r.late.first(virtual, reasonDelayed, r.Now()) {
+		r.event(virtual, corev1.EventTypeWarning, reasonDelayed, fmt.Sprintf(
+			"this cluster writes its Secrets and ConfigMaps faster than the host takes them (%d KiB per second); a %s of this Pod is copied later, now in about %s",
+			copyRate>>10, delayed.kind, max(time.Second, delayed.wait.Round(time.Second))))
+	}
+	return delayed.wait, nil
 }
 
 func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind string, source client.Object, build func() client.Object) error {
@@ -58,18 +90,23 @@ func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind
 	if version, ok := r.copies.Load(cacheKey); ok && known.ResourceVersion != "" && version == known.ResourceVersion {
 		return nil
 	}
+	if wait := r.budget.left(turnKey(kind, translate.HostName(key.Namespace, key.Name)), r.Now()); wait > 0 {
+		return &delayedError{kind, wait} // Without reading it, however often it changes.
+	}
 	if found, err := live(ctx, r.Virtual.Live, key.Namespace, key.Name, source); err != nil || !found {
 		return err
 	}
 	if !validIdentity(source) {
 		return fmt.Errorf("%s %.300q has an invalid identity", kind, key)
 	}
-	if err := r.applyData(ctx, build()); err != nil {
+	if err := r.applyData(ctx, build(), false); err != nil {
 		return err
 	}
 	r.copies.Store(cacheKey, source.GetResourceVersion())
 	return nil
 }
+
+func turnKey(kind, hostName string) string { return kind + "/" + hostName }
 
 func copyKey(kind string, key client.ObjectKey) string { return kind + "/" + key.String() }
 
@@ -79,15 +116,32 @@ func metadata(kind string) *metav1.PartialObjectMetadata {
 	return m
 }
 
-// applyData creates or updates a host Secret or ConfigMap that is ours.
-func (r *PodReconciler) applyData(ctx context.Context, desired client.Object) error {
+// applyData creates or updates a host Secret or ConfigMap that is ours, or returns a delayedError. Only a write needs a
+// turn, so a restart of the syncer, which compares every copy, costs nothing. An urgent write pays, but does not wait.
+func (r *PodReconciler) applyData(ctx context.Context, desired client.Object, urgent bool) error {
 	current := desired.DeepCopyObject().(client.Object)
 	found, err := live(ctx, r.Host.Live, desired.GetNamespace(), desired.GetName(), current)
 	if err != nil {
 		return err
 	}
+	write := func(obj client.Object, do func() error) error {
+		kind := "Secret"
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			kind = "ConfigMap"
+		}
+		key := turnKey(kind, obj.GetName())
+		size, now := obj.(interface{ Size() int }).Size(), r.Now()
+		if wait := r.budget.wait(key, size, now); wait > 0 && !urgent {
+			return &delayedError{kind, wait}
+		}
+		err := do()
+		if err != nil {
+			r.budget.failed(key, size, now)
+		}
+		return err
+	}
 	if !found {
-		return r.Host.Create(ctx, desired)
+		return write(desired, func() error { return r.Host.Create(ctx, desired) })
 	}
 	if !r.Cluster.owns(current) {
 		return fmt.Errorf("%s belongs to somebody else", desired.GetName())
@@ -100,10 +154,12 @@ func (r *PodReconciler) applyData(ctx context.Context, desired client.Object) er
 	case *corev1.Secret:
 		if d.Type != current.(*corev1.Secret).Type {
 			// The type is immutable. Mounted volumes keep their files until the kubelet reads the new object.
-			if err := r.Host.Delete(ctx, current, client.Preconditions{UID: new(current.GetUID())}); client.IgnoreNotFound(err) != nil {
-				return err
-			}
-			return r.Host.Create(ctx, desired)
+			return write(desired, func() error {
+				if err := r.Host.Delete(ctx, current, client.Preconditions{UID: new(current.GetUID())}); client.IgnoreNotFound(err) != nil {
+					return err
+				}
+				return r.Host.Create(ctx, desired)
+			})
 		}
 		current.(*corev1.Secret).Data = d.Data
 		// A token Secret may still belong to the previous Pod of this name, and would be collected with it.
@@ -114,7 +170,7 @@ func (r *PodReconciler) applyData(ctx context.Context, desired client.Object) er
 	if equality.Semantic.DeepEqual(before, current) {
 		return nil
 	}
-	return r.Host.Patch(ctx, current, client.MergeFrom(before))
+	return write(current, func() error { return r.Host.Patch(ctx, current, client.MergeFrom(before)) })
 }
 
 // tokenTimes says when the tokens of a Pod are renewed, and when the first of them ends.
@@ -190,7 +246,8 @@ func (r *PodReconciler) writeTokens(ctx context.Context, virtual *corev1.Pod, po
 	if host != nil {
 		secret.OwnerReferences = []metav1.OwnerReference{podOwner(host)}
 	}
-	if err := r.applyData(ctx, secret); err != nil {
+	// A running Pod cannot wait for its next token.
+	if err := r.applyData(ctx, secret, host != nil); err != nil {
 		return 0, err
 	}
 	r.renew.Store(virtual.UID, tokenTimes{next, expires})

@@ -54,6 +54,7 @@ var (
 	hostAPI       client.Client
 	virtualConfig *rest.Config
 	virtualAPI    client.Client
+	virtualEnv    *envtest.Environment
 	haveServers   bool
 	clusters      atomic.Int64
 	serverDir     string
@@ -68,7 +69,8 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	haveServers = true
-	hostEnv, virtualEnv := &envtest.Environment{}, &envtest.Environment{}
+	hostEnv := &envtest.Environment{}
+	virtualEnv = &envtest.Environment{}
 	for _, resource := range []string{"httproutes", "referencegrants", "gatewayclasses"} {
 		path, err := testenv.GatewayCRD(resource)
 		if err != nil {
@@ -85,7 +87,8 @@ func TestMain(m *testing.M) {
 	if err := writeFiles(dir); err != nil {
 		panic(err)
 	}
-	virtualEnv.ControlPlane.GetAPIServer().Configure().Set("admission-control-config-file", filepath.Join(dir, "admission.yaml"))
+	virtualEnv.ControlPlane.GetAPIServer().Configure().Set("admission-control-config-file", filepath.Join(dir, "admission.yaml")).
+		Set("audit-policy-file", filepath.Join(dir, "audit.yaml")).Set("audit-log-path", filepath.Join(dir, "audit.log"))
 	if hostConfig, err = hostEnv.Start(); err != nil {
 		panic(err)
 	}
@@ -205,6 +208,8 @@ type world struct {
 	// transport changes the answers of the virtual API server to the syncer.
 	transport   func(http.RoundTripper) http.RoundTripper
 	syncTimeout time.Duration
+	// copyBudget replaces the limit on what copies write.
+	copyBudget *copyBudget
 }
 
 // internet is what a cluster without spec.egress gets.
@@ -329,6 +334,9 @@ func (w *world) start() {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)
+	if w.copyBudget != nil {
+		w.sweeper.Pods.budget = w.copyBudget
+	}
 	trimmed := w.trim(ctx)
 	done := make(chan struct{})
 	go func() {

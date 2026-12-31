@@ -43,6 +43,7 @@ const (
 	reasonHostNode = "HostNodeUnreachable"
 	reasonDebug    = "EphemeralContainerRejected"
 	reasonOpen     = "NetworkPolicyNotApplied"
+	reasonDelayed  = "CopyDelayed"
 )
 
 // PodReconciler moves one Pod, in both directions, each time either side changes.
@@ -54,8 +55,10 @@ type PodReconciler struct {
 	Now           func() time.Time
 
 	copies  copies
+	budget  *copyBudget
 	notices notices
 	open    notices
+	late    notices
 	debug   refusals
 	renew   sync.Map // virtual Pod UID to tokenTimes
 	// copying is held for reading while a Pod is created, so that its copies are not taken for unused ones.
@@ -105,6 +108,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 func (r *PodReconciler) forget(key types.NamespacedName) {
 	r.notices.forget(key)
 	r.open.forget(key)
+	r.late.forget(key)
 	r.debug.Delete(key)
 }
 
@@ -272,12 +276,17 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 	if len(problems) > 0 {
 		return ctrl.Result{}, nil // It ran with an earlier version of the rules and keeps running.
 	}
-	if err := r.syncCopies(ctx, virtual.Namespace, pod); err != nil {
+	// A copy that waits for its turn holds up neither the tokens nor the changes of the Pod.
+	copied, err := r.delayed(ctx, virtual, r.syncCopies(ctx, virtual.Namespace, pod))
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	next, err := r.writeTokens(ctx, virtual, pod, host)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if copied > 0 && (next == 0 || copied < next) {
+		next = copied
 	}
 	if len(refused) > 0 {
 		if note := strings.Join(refused, "; "); r.notices.first(virtual, note, r.Now()) {
@@ -529,6 +538,9 @@ func (r *PodReconciler) refuse(ctx context.Context, virtual *corev1.Pod, reason,
 
 // hostRefusal shows the developer the refusals that are about the developer's own Pod and hides the others.
 func (r *PodReconciler) hostRefusal(ctx context.Context, virtual *corev1.Pod, err error) (ctrl.Result, error) {
+	if wait, err := r.delayed(ctx, virtual, err); err == nil {
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
 	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
 		return ctrl.Result{}, err
 	}

@@ -34,6 +34,9 @@ var (
 	rejectedMetric = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "fastcluster_syncer_pod_refusals_total", Help: "Refused attempts to run a virtual Pod on the host, one for each refused field.",
 	}, []string{"reason", "field"})
+	delayedMetric = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "fastcluster_syncer_copy_delays_total", Help: "Times that a copy had to wait because of the limit on what copies write to the host.",
+	}, []string{"kind"})
 	webhookMetric = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "fastcluster_syncer_webhook_duration_seconds", Help: "Time to answer an admission request for a Service.",
 		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
@@ -47,7 +50,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(pausedMetric, epochMetric, epochTimeMetric, heldMetric, rejectedMetric, webhookMetric, syncState)
+	metrics.Registry.MustRegister(pausedMetric, epochMetric, epochTimeMetric, heldMetric, rejectedMetric, delayedMetric, webhookMetric, syncState)
 }
 
 var brackets = regexp.MustCompile(`\[[^\]]*\]`)

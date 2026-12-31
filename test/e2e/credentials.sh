@@ -136,6 +136,9 @@ check "nothing of the second cluster restarted" value_is "$BEFORE_B" restarts "$
 ka() { listening "$PORT"; kubectl --kubeconfig /dev/null --server "https://127.0.0.1:$PORT" --tls-server-name "$A.$DOMAIN" --certificate-authority "$WORK/$A.crt" --token "$TOKEN_A" "$@"; }
 check "kubectl shows the user" eventually value_has "fastcluster:user:e2e" ka auth whoami
 check "and is administrator" eventually value_is yes ka auth can-i '*' '*'
+credential_id() { cut -d. -f2 <<< "$TOKEN_A" | tr '_-' '/+' | awk '{while (length % 4) $0 = $0 "="; print}' | base64 -d | grep -oE '"jti":"[^"]*"' | cut -d'"' -f4; }
+audited() { kubectl -n "vc-$A-system" logs sts/apiserver -c kube-apiserver --since=5m | grep '"apiVersion":"audit.k8s.io/v1"' | grep '"username":"fastcluster:user:e2e"' | grep -oE "\"authentication.kubernetes.io/credential-id\":\[\"JTI=$(credential_id)\"\]"; }
+check "the audit events of the cluster name the credential" eventually audited
 create_pod() { ka -n default run web --image="$TOOLS" --dry-run=client -o yaml -- netexec --http-port=8080 | ka apply -f -; }
 check "a Pod is created" eventually create_pod
 check "it runs" eventually ka -n default wait pod web --for=condition=Ready --timeout=180s

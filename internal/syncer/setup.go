@@ -118,7 +118,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 	guard := &Guard{Cluster: c, Host: hostSide, Virtual: virtualSide}
 	pods := &PodReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now,
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now, budget: newCopyBudget(copyRate, copyBurst),
 	}
 	syncState.watchTokens(&pods.renew)
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}

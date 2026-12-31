@@ -20,6 +20,18 @@ spec:
       expression: request.resource.group == '' && request.resource.resource == 'namespaces'
     - name: isBinding
       expression: request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource in ['rolebindings', 'clusterrolebindings']
+    - name: role
+      expression: "object.roleRef.kind == 'ClusterRole' ? object.roleRef.name : ''"
+    - name: holder
+      expression: >-
+        request.resource.resource == 'clusterrolebindings'
+        ? (variables.role == 'fastcluster-syncer-cluster' && object.metadata.name.startsWith('fastcluster-syncer-') ? object.metadata.name.replace('fastcluster-syncer-', 'vc-', 1) + '-system/syncer' : '')
+        : !request.namespace.startsWith('vc-') ? ''
+        : variables.role == 'fastcluster-tenant-operator' ? '{{ .Release.Namespace }}/{{ include "fastcluster.name" . }}'
+        : variables.role == 'fastcluster-syncer-system' && request.namespace.endsWith('-system') ? request.namespace + '/syncer'
+        : variables.role == 'fastcluster-syncer-workload' && !request.namespace.endsWith('-system') ? request.namespace + '-system/syncer' : ''
+    - name: level
+      expression: object.metadata.?labels[?'pod-security.kubernetes.io/enforce'].orValue('')
   validations:
     - expression: >-
         !variables.isNamespace || request.name.startsWith('vc-')
@@ -28,14 +40,23 @@ spec:
         !variables.isNamespace || request.operation == 'CREATE' || 'fastcluster.franshub.io/cluster-uid' in oldObject.metadata.?labels.orValue({})
       message: the namespace does not belong to a virtual cluster
     - expression: >-
+        !variables.isNamespace || request.operation == 'DELETE' || variables.level in ['baseline', 'restricted'] || (request.operation == 'UPDATE' && variables.level == oldObject.metadata.?labels[?'pod-security.kubernetes.io/enforce'].orValue(''))
+      message: a namespace of a virtual cluster enforces the level baseline or restricted
+    - expression: >-
         variables.isNamespace || request.?namespace.orValue('') == '' || request.namespace == '{{ .Release.Namespace }}' || (request.namespace == 'default' && request.resource.resource == 'events') || 'fastcluster.franshub.io/cluster-uid' in namespaceObject.metadata.?labels.orValue({})
       message: the namespace does not belong to a virtual cluster
     - expression: >-
-        !variables.isBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ['fastcluster-tenant-operator', 'fastcluster-syncer-workload', 'fastcluster-syncer-system', 'fastcluster-syncer-cluster'] && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount'))
-      message: the operator may bind only the roles of its chart to ServiceAccounts
+        request.?namespace.orValue('') != '{{ .Release.Namespace }}' || variables.isNamespace || request.resource.resource in ['events', 'leases', 'secrets']
+      message: the operator manages no objects of this kind in its own namespace
+    - expression: >-
+        !variables.isBinding || request.operation == 'DELETE' || (variables.holder != '' && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount' && s.?namespace.orValue('') + '/' + s.name == variables.holder))
+      message: the operator binds a role of its chart only to the ServiceAccount and in the namespace that need it
     - expression: >-
         request.resource.group != '' || request.resource.resource != 'secrets' || request.namespace != '{{ .Release.Namespace }}' || request.operation == 'DELETE' || (request.name == 'fastcluster-credential-key' && object.type == 'Opaque')
       message: the only Secret of the operator in its own namespace is the key for credentials
+    - expression: >-
+        request.resource.group != '' || request.resource.resource != 'secrets' || request.operation == 'DELETE' || object.?type.orValue('') != 'kubernetes.io/service-account-token'
+      message: the operator makes no ServiceAccount tokens
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

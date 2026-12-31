@@ -274,5 +274,5 @@ func (r *PodReconciler) serviceLinks(ctx context.Context, namespace string) (str
 		ObjectMeta: metav1.ObjectMeta{Namespace: r.Cluster.workload(), Name: translate.ServiceLinksName(namespace), Labels: r.Cluster.labels(), Annotations: map[string]string{translate.AnnotationNamespace: namespace}},
 		Data:       translate.ServiceLinks(services.Items),
 	}
-	return links.Name, r.applyData(ctx, links)
+	return links.Name, r.applyData(ctx, links, false)
 }
