@@ -24,7 +24,7 @@ The [console](docs/console.md) lets people make clusters themselves. The program
 
 ```sh
 fastcluster login --console https://console.example.com
-fastcluster create demo --wait
+fastcluster create demo --team payments --wait
 fastcluster kubeconfig demo
 kubectl apply -f examples/application.yaml
 kubectl get pods
