@@ -52,6 +52,12 @@ kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
 kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
 ```
 
+## Good to know as a developer
+
+Finished Pods count: a cluster holds at most the Pods of its budget and 500 more that have ended. When that many are left, no new Pod
+starts, and an Event says so. Set `ttlSecondsAfterFinished` on Jobs, so that they and their Pods are removed, and delete failed and
+evicted Pods that you do not need any more.
+
 ## Requirements
 
 - Host Kubernetes 1.36 or 1.37. The tests run on 1.37.

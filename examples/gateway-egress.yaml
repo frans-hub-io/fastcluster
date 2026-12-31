@@ -11,6 +11,14 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.cilium.k8s.namespace.labels.fastcluster.franshub.io/workload: "true"
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.cilium.k8s.namespace.labels.fastcluster.franshub.io/system: "true"
+            k8s:fastcluster.franshub.io/component: apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
     - toEntities:
         - kube-apiserver
     - toEndpoints:

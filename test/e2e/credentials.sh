@@ -107,6 +107,18 @@ PF_PIDS+=($!)
 eventually grep -q Forwarding "$WORK/gateway.pf"
 check "the address answers and knows nobody" eventually value_is 401 call "$A" "$A" nobody
 
+echo "== the egress of the Gateway is limited"
+kubectl -n gateway run twin --image="$TOOLS" --labels=app.kubernetes.io/name=traefik -- pause > /dev/null
+kubectl -n gateway wait pod twin --for=condition=Ready --timeout=180s > /dev/null
+from_gateway() { kubectl -n gateway exec twin -- /agnhost connect --timeout=3s "$1"; }
+dns=$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[0].status.podIP}')
+check "without a policy the Gateway reaches another port of the DNS server" eventually from_gateway "$dns:9153"
+kubectl apply -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
+check "with the policy of the example it does not" eventually value_has TIMEOUT from_gateway "$dns:9153"
+kubectl -n gateway delete pod twin --now > /dev/null
+check "the address of the first cluster still answers" eventually value_is 401 call "$A" "$A" nobody
+check "and the one of the second" eventually value_is 401 call "$B" "$B" nobody
+
 echo "== credentials"
 BEFORE_A=$(restarts "$A")
 BEFORE_B=$(restarts "$B")
@@ -183,6 +195,7 @@ check "the old one ends" eventually value_is 401 call "$A" "$A" "$TOKEN_A"
 check "still nothing restarted" value_is "$BEFORE_A" restarts "$A"
 check "nor in the other cluster" value_is "$BEFORE_B" restarts "$B"
 
+kubectl delete -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 upgrade --set console.enabled=false,apiGateway.listener=,apiGateway.domain=,apiGateway.pods= > /dev/null
 helm uninstall gateway -n gateway --wait > /dev/null

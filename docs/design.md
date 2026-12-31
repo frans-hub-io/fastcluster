@@ -393,7 +393,8 @@ All are Secrets in the system namespace. Leaf certificates rotate at two thirds 
 **Quota.** `ResourceQuota` in `vc-<name>`: `requests` and `limits` for CPU, memory and ephemeral storage,
 `requests.storage`, `pods`, zero NodePort and LoadBalancer, and counts: 100 PVCs, 1000 Secrets, 1000 ConfigMaps, 200
 Services, 200 NetworkPolicies, 400 EndpointSlices and 50 HTTPRoutes. `pods` counts only Pods that have not ended, so
-`count/pods` limits all Pod objects to the budget and 500 more.
+`count/pods` limits all Pod objects to the budget and 500 more. Finished Pods stay until somebody deletes them; a Job with
+`ttlSecondsAfterFinished` removes its own.
 `LimitRange` supplies default requests and limits, because a compute quota refuses Pods without them. The control plane
 has its own fixed limits, outside the budget. The administrator sees both in the capacity calculation.
 
@@ -556,8 +557,9 @@ only the host, so it also works while the syncer is paused or the virtual API se
 
 **Deletion of a cluster.** The operator first takes the rights of the syncer in `vc-<name>` away and deletes the Pods with 30
 seconds to stop, whatever they ask for themselves. The namespace goes with the next look, a few seconds later, when no Pod can
-be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. A Pod that was stopping before keeps its time, because a kubelet does not shorten it once it has begun. So
-`terminationGracePeriodSeconds` is at most one hour, and so is the time in a request to delete a Pod. With
+be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. Pods that
+were stopping before finish in the time that they had. `terminationGracePeriodSeconds` is at most one hour, and so is the time in a
+request to delete a Pod, so an administrator can expect the end of a deletion within about an hour, and usually within minutes. With
 `persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not from the
 administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
 
@@ -964,9 +966,10 @@ Requirements on the host:
    `__Host-`, which binds them to its own host name. When clusters must not share them at all, enter the domain into the
    Public Suffix List or give the groups their own installation.
 6. It is separate from the API domain (section 19).
-7. The Gateway itself can connect only to the namespaces with the label `fastcluster.franshub.io/workload`, to the host API and
-   to DNS. The policies in those namespaces say what it reaches there; only a policy at the Gateway can say where else it
-   does not go. [host-requirements.md](host-requirements.md) has an example and the check.
+7. The Gateway itself can connect only to the namespaces with the label `fastcluster.franshub.io/workload`, to the host API,
+   to DNS, and to the virtual API servers when it also serves API addresses (section 19). The policies in those namespaces
+   say what it reaches there; only a policy at the Gateway can say where else it does not go.
+   [host-requirements.md](host-requirements.md) has an example and the check.
 
 ### Host names
 
