@@ -201,7 +201,7 @@ function ConnectDialog({ cluster, onClose }: { cluster: Cluster; onClose: () => 
         </Step>
         <Step title="In a pipeline or for an agent">
           <Text size="sm" data-testid="connect-robot">
-            Nobody signs in there. Use the same file and put the token of a robot into the variable FC_TOKEN. The robot must own the cluster, and its token needs clusters:connect.
+            Nobody signs in there. Use the same file and set two variables: FC_CONSOLE to {window.location.origin} and FC_TOKEN to the token of a robot. The robot must own the cluster, and its token needs clusters:connect.
             {!robots && ' A lead of your team creates robots and their tokens.'}
           </Text>
           {robots && (

@@ -185,7 +185,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address. */
+        /** @description Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address, and not for a page in a browser: a request with Origin is refused. */
         post: operations["start_login"];
         delete?: never;
         options?: never;
@@ -716,8 +716,11 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             permissions: string[];
-            /** @description Whether the program and the browser have the same address. */
-            sameAddress: boolean;
+            /**
+             * @description Whether the program and the browser have the same address, for IPv6 the same /64. Missing when the console sees
+             *     only the address of a proxy.
+             */
+            sameAddress?: boolean | null;
             /** Format: date-time */
             startedAt: string;
             /** Format: int32 */
@@ -1654,6 +1657,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

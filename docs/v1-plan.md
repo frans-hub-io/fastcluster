@@ -138,7 +138,7 @@ package changes.
   does not, and no leader election uses this Lease.
 - **C3**: `login`, `logout`, `kubeconfig`, `credential`, `keep`, `create --wait`, `delete`. Exit: on a clean machine,
   `fastcluster login`, `fastcluster kubeconfig demo` and `kubectl get nodes` work, and no file but the credential
-  cache holds a secret; the same with only `FC_TOKEN` set.
+  cache holds a secret; the same with only `FC_TOKEN` and `FC_CONSOLE` set.
 - **C4** Exit: the console tests of section 22; a webhook receiver in the test gets each warning once, signed.
 - **C5** Exit: a profile without `egress.internet` is refused at start; the cluster page shows the host names and the
   refused fields from the status; a name is refused to another owner for seven days after deletion.

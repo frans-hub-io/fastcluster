@@ -77,6 +77,12 @@ impl Origin {
                 "the console needs an https address; http works only for a console on this machine",
             );
         }
+        if !tls && host == "localhost" {
+            return fail(
+                USAGE,
+                "without https the console needs an address of this machine, such as http://127.0.0.1:8080, because the name localhost can lead elsewhere",
+            );
+        }
         let scheme = if tls { "https" } else { "http" };
         let port = port.map(|p| format!(":{p}")).unwrap_or_default();
         Ok(Self {
@@ -113,7 +119,7 @@ mod tests {
                 "https://console.example.com:8443",
                 "https://console.example.com:8443",
             ),
-            ("http://localhost:8080/", "http://localhost:8080"),
+            ("https://localhost:8080/", "https://localhost:8080"),
             ("http://127.0.0.1:80", "http://127.0.0.1"),
             ("http://[::1]:8080", "http://[::1]:8080"),
             ("https://[2001:DB8:0::1]", "https://[2001:db8::1]"),
@@ -129,6 +135,7 @@ mod tests {
             "console.example.com",
             "http://console.example.com",
             "http://127.0.0.1.example.com",
+            "http://localhost:8080",
             "http://localhost.example.com",
             "http://198.51.100.1",
             "http://[2001:db8::1]",

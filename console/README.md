@@ -24,7 +24,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | Key | Default | Meaning |
 |---|---|---|
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
-| `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect |
+| `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect. `https`; for development also `http://127.0.0.1:<port>`, not `localhost` |
 | `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
 | `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the Gateway or of any other proxy in front, so that the limit for each client address and the audit log see the clients |
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |

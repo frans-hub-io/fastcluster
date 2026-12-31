@@ -219,7 +219,7 @@ The kubeconfig has the address of the cluster (`status.endpoint`), its certifica
 interface give the same text. It needs `clusters:connect`.
 
 For every command kubectl asks the program `fastcluster` for a credential, and the program gets one from
-`POST /api/v1/clusters/{name}/credential` with the sign-in of the person, or with the token in `FC_TOKEN`. It is valid for ten
+`POST /api/v1/clusters/{name}/credential` with the sign-in of the person, or with the token in `FC_TOKEN` when `FC_CONSOLE` names the console. It is valid for ten
 minutes and for this cluster only. Issuing is audited without the token and counts as activity of the cluster. Section 19 of
 [design.md](design.md) has the details.
 
@@ -236,13 +236,19 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 | `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
 
 Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
-the sign-in, for pipelines and agents. Such a token goes only to the console that `--console` or `FC_CONSOLE` names, and when
-both are set they must agree. Set `FC_CONSOLE` wherever a kubeconfig comes from somebody else.
+the sign-in, for pipelines and agents. Such a token goes only to the console in `FC_CONSOLE`, whatever `--console` or a
+kubeconfig says, so set both variables. Without `FC_CONSOLE` a command that needs the token ends with exit code 2.
+
+The program takes the address and the certificate authority of a cluster from the console and writes the rest of the
+kubeconfig itself. The address needs https and the authority has to be certificates. In a file with other clusters it
+changes only the lines of its own entry and `current-context`; everything else stays to the letter, with its comments. When
+that is not possible, for example in a file in JSON, the program leaves the file as it is and names `--output`.
 
 The sign-in and the credentials are in `$XDG_CACHE_HOME/fastcluster/credentials.json`, or in `~/.cache`, on Windows in
 `%LOCALAPPDATA%`. Only the user can read the file; one that others can read is not used. No other file and no message has a
 secret, and there is no option for a token, because other users of a machine see arguments. The program trusts the
-certificate authorities of the system, and `SSL_CERT_FILE` on Linux.
+certificate authorities of the system, and `SSL_CERT_FILE` on Linux. Without https it talks only to an address of this
+machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
 
 | Exit code | Meaning |
 |---|---|
@@ -289,7 +295,15 @@ token for its secret.
   code in from an address, so a link alone confirms nothing.
 - The end of access, a release of the name or a person whom the identity provider refuses also ends a sign-in between
   confirmation and token.
-- A person can look at 20 codes in ten minutes. Starts, questions and wrong secrets are limited for each client address.
+- When the program runs at another address than the browser, the page shows that address in a red box, and the person has to
+  tick that they ran the command there. Addresses of one IPv6 /64 count as the same; IPv4 and IPv6 do not. When a request
+  comes through a proxy that `server.trustedProxies` does not name, the console says that it does not know the address and asks
+  for the same tick. It recognizes such a proxy only by its forwarding header, so a load balancer in front must pass on the
+  address of the client.
+- A person can look at 20 codes in ten minutes. Starts, questions and wrong secrets are limited for each client address,
+  starts over IPv6 for each /48. Requests from web pages (`Origin`) are refused. When 10 000 sign-ins wait, new ones get `503`, with a
+  line in the log and the metric `fastcluster_console_logins_full_total`.
+- A confirmation needs its audit record, like a new token.
 - A token can always revoke itself, so `fastcluster logout` needs no further permission.
 
 The person must check that they started the sign-in themselves: whoever confirms the code of somebody else gives that person their
@@ -311,7 +325,7 @@ own access.
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (no secret inside) | no | `clusters:connect` |
 
-An agent works inside the cluster with `kubectl`, the kubeconfig and a token in `FC_TOKEN`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
+An agent works inside the cluster with `kubectl`, the kubeconfig, a token in `FC_TOKEN` and the console in `FC_CONSOLE`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
 virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit

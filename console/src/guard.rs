@@ -76,6 +76,10 @@ pub fn too_many(seconds: u64) -> ApiError {
 #[derive(Clone, Copy, Debug)]
 pub struct ClientAddr(pub IpAddr);
 
+/// Whether `ClientAddr` is known to be the address of the client.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientKnown(pub bool);
+
 impl ClientAddr {
     pub fn of(extensions: &Extensions) -> IpAddr {
         extensions
@@ -93,6 +97,28 @@ pub fn client_key(ip: IpAddr) -> String {
             format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
         }
     }
+}
+
+/// A site has many networks of IPv6, so what nobody has signed in for counts for the whole site.
+pub fn site_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+    }
+}
+
+/// Whether `client` is the address of the client and not of a proxy that says nothing about it, or that
+/// `trustedProxies` does not name.
+fn is_client(trusted: &[IpNet], peer: IpAddr, client: IpAddr, headers: &HeaderMap) -> bool {
+    let trusts = |ip: IpAddr| trusted.iter().any(|n| n.contains(&ip));
+    if trusts(peer.to_canonical()) {
+        return !trusts(client);
+    }
+    let forwarded = ["x-forwarded-for", "x-real-ip", "forwarded", "via"];
+    !forwarded.iter().any(|h| headers.contains_key(*h))
 }
 
 pub fn forwarded_client(trusted: &[IpNet], peer: IpAddr, headers: &HeaderMap) -> IpAddr {
@@ -128,7 +154,9 @@ pub async fn client_addr(State(s): State<AppState>, mut req: Request, next: Next
         .map(|c| c.0.ip())
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let ip = forwarded_client(&s.cfg.server.trusted_proxies, peer, req.headers());
+    let known = is_client(&s.cfg.server.trusted_proxies, peer, ip, req.headers());
     req.extensions_mut().insert(ClientAddr(ip));
+    req.extensions_mut().insert(ClientKnown(known));
     crate::audit::CLIENT.scope(ip, next.run(req)).await
 }
 
@@ -196,6 +224,39 @@ mod tests {
             forwarded_client(&trusted, ip("203.0.113.1"), &h),
             ip("203.0.113.1")
         );
+    }
+
+    #[test]
+    fn the_address_of_a_proxy_is_not_taken_for_the_client() {
+        let trusted: Vec<IpNet> = vec!["198.51.100.0/24".parse().unwrap()];
+        let known = |peer: &str, forwarded: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(f) = forwarded {
+                h.insert("x-forwarded-for", HeaderValue::from_static(f));
+            }
+            let peer = peer.parse().unwrap();
+            is_client(&trusted, peer, forwarded_client(&trusted, peer, &h), &h)
+        };
+        assert!(known("203.0.113.1", None));
+        assert!(known("198.51.100.1", Some("203.0.113.7")));
+        assert!(!known("203.0.113.1", Some("203.0.113.7")), "not trusted");
+        assert!(!known("198.51.100.1", None), "says nothing");
+        assert!(!known("198.51.100.1", Some("x")), "says nonsense");
+    }
+
+    #[test]
+    fn addresses_of_one_network_or_site_count_together() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let (a, b, c) = (
+            ip("2001:db8:1:2::3"),
+            ip("2001:db8:1:2:9::"),
+            ip("2001:db8:1:3::"),
+        );
+        assert_eq!(client_key(a), client_key(b));
+        assert_ne!(client_key(a), client_key(c));
+        assert_eq!(site_key(a), site_key(c));
+        assert_ne!(site_key(a), site_key(ip("2001:db8:2:2::3")));
+        assert_eq!(site_key(ip("::ffff:203.0.113.7")), "203.0.113.7");
     }
 
     #[tokio::test(start_paused = true)]

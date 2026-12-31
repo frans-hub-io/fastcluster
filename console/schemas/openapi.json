@@ -895,7 +895,7 @@
         "tags": [
           "logins"
         ],
-        "description": "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address.",
+        "description": "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address, and not for a page in a browser: a request with Origin is refused.",
         "operationId": "start_login",
         "requestBody": {
           "content": {
@@ -918,6 +918,15 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -3070,7 +3079,6 @@
         "type": "object",
         "required": [
           "address",
-          "sameAddress",
           "startedAt",
           "expiresAt",
           "permissions",
@@ -3098,8 +3106,11 @@
             }
           },
           "sameAddress": {
-            "type": "boolean",
-            "description": "Whether the program and the browser have the same address."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the program and the browser have the same address, for IPv6 the same /64. Missing when the console sees\nonly the address of a proxy."
           },
           "startedAt": {
             "type": "string",

@@ -1,7 +1,7 @@
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use franshub_auth::AuthMethod;
@@ -11,7 +11,7 @@ use crate::access::{self, Caller, owner_name_supported};
 use crate::app::AppState;
 use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
-use crate::guard::ClientAddr;
+use crate::guard::{ClientAddr, ClientKnown};
 use crate::model::*;
 use crate::{logins, people, robots, service, tokens, usage};
 
@@ -318,14 +318,16 @@ pub async fn revoke_tokens(
 }
 
 #[utoipa::path(post, path = "/api/v1/logins", tag = "logins", security(()),
-    description = "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address.",
+    description = "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address, and not for a page in a browser: a request with Origin is refused.",
     request_body = StartLogin,
-    responses((status = 201, body = StartedLogin), (status = 400, body = ErrorBody), (status = 404, description = "sso_disabled", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
+    responses((status = 201, body = StartedLogin), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, description = "sso_disabled", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn start_login(
     State(s): State<AppState>,
     Extension(ClientAddr(address)): Extension<ClientAddr>,
+    headers: HeaderMap,
     b: Body<StartLogin>,
 ) -> ApiResult<Response> {
+    logins::no_page(&headers)?;
     let started = logins::start(&s, address, body(b)).await?;
     Ok(no_store(StatusCode::CREATED, started))
 }
@@ -347,8 +349,10 @@ pub async fn start_login(
 pub async fn redeem_login(
     State(s): State<AppState>,
     Extension(ClientAddr(address)): Extension<ClientAddr>,
+    headers: HeaderMap,
     b: Body<RedeemLogin>,
 ) -> ApiResult<Response> {
+    logins::no_page(&headers)?;
     Ok(match logins::redeem(s, address, body(b)).await? {
         Some(token) => no_store(StatusCode::OK, token),
         None => StatusCode::ACCEPTED.into_response(),
@@ -361,10 +365,11 @@ pub async fn redeem_login(
     responses((status = 200, body = PendingLogin), (status = 401, body = ErrorBody), (status = 403, description = "forbidden, sign_in_required", body = ErrorBody), (status = 404, description = "not_found: unknown, over or used", body = ErrorBody), (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn find_login(
     State(s): State<AppState>,
+    Extension(ClientKnown(known)): Extension<ClientKnown>,
     caller: Caller,
     b: Body<LoginCode>,
 ) -> ApiResult<Response> {
-    let found = logins::find(&s, &caller, body(b)).await?;
+    let found = logins::find(&s, &caller, known, body(b)).await?;
     Ok(no_store(StatusCode::OK, found))
 }
 

@@ -132,14 +132,24 @@ impl Session {
         self.store.as_ref().map(Store::read).unwrap_or_default()
     }
 
-    /// The console of the option, of the environment, or of the last sign-in. A token of the environment never goes to
-    /// the last one by itself, because it may belong to another console.
+    /// The console of the option, of the environment, or of the last sign-in. A token of the environment goes only to
+    /// the one in `FC_CONSOLE`, because a kubeconfig can name any other.
     fn origin(&self, token: Option<&Identity>) -> Result<Origin> {
         let variable = env("FC_CONSOLE").filter(|c| !c.trim().is_empty());
         let variable = variable.map(|c| Origin::parse(&c)).transpose()?;
+        if let Some(Source::Variable(name)) = token.map(|t| &t.source)
+            && variable.is_none()
+        {
+            return fail(
+                USAGE,
+                format!(
+                    "{name} is set, but FC_CONSOLE is not. Set FC_CONSOLE to the console that the token is from, such as https://console.example.com"
+                ),
+            );
+        }
         if let Some(text) = &self.console {
             let origin = Origin::parse(text)?;
-            if token.is_some() && variable.as_ref().is_some_and(|v| *v != origin) {
+            if token.is_some() && variable.as_ref() != Some(&origin) {
                 return fail(
                     USAGE,
                     format!(
@@ -154,8 +164,8 @@ impl Session {
             return Ok(origin);
         }
         match self.content().console {
-            Some(last) if token.is_none() => Origin::parse(&last),
-            _ => fail(USAGE, "name the console with --console or FC_CONSOLE"),
+            Some(last) => Origin::parse(&last),
+            None => fail(USAGE, "name the console with --console or FC_CONSOLE"),
         }
     }
 
@@ -308,7 +318,7 @@ impl Session {
         let text = answer
             .text("kubeconfig")
             .ok_or_else(|| client.unexpected())?;
-        let file = Kubeconfig::check(text, client.origin.as_str(), cluster)?;
+        let file = Kubeconfig::new(text, client.origin.as_str(), cluster)?;
         // A credential for an earlier cluster of the same name does not work for this one.
         self.forget_credentials(&client.origin, cluster);
         match output {
@@ -492,6 +502,15 @@ fn wait_for_login(
             }
             403 if a.text("code") == Some("login_refused") => {
                 return fail(SIGN_IN, "the sign-in was refused in the browser");
+            }
+            401 if a.text("code") == Some("sign_in_again") => {
+                return fail(
+                    SIGN_IN,
+                    format!(
+                        "your organisation has not confirmed your account within the last hour. Sign in at {} in a browser, then run fastcluster login again",
+                        client.origin.as_str()
+                    ),
+                );
             }
             401 => {
                 return fail(

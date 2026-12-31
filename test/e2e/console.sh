@@ -86,7 +86,7 @@ new_cluster() { jq -cn --arg name "$1" --arg team "$2" '{name: $name, team: $tea
 as() {
   local who=$1 vars=()
   shift
-  [[ "$who" != token ]] || vars=("FC_TOKEN=$TOKEN")
+  [[ "$who" != token ]] || vars=("FC_TOKEN=$TOKEN" "FC_CONSOLE=$CONSOLE")
   mkdir -p "$WORK/home/$who"
   listening 18452
   env -u FC_TOKEN -u FC_TOKEN_FILE -u FC_CONSOLE -u XDG_CACHE_HOME HOME="$WORK/home/$who" PATH="$WORK/bin:$PATH" KUBECONFIG="$WORK/$who.kubeconfig" \
@@ -102,6 +102,7 @@ login() {
   eventually grep -Eq '^    [A-Z]{4}-[A-Z]{4}$' "$WORK/$who.login" || return 1
   code=$(sed -n 's/^    //p' "$WORK/$who.login")
   answers 200 "$who" POST /api/v1/logins/find "{\"code\":\"$code\"}" || return 1
+  value_is true jq -r .sameAddress "$WORK/body" || return 1
   answers 204 "$who" POST /api/v1/logins/decide "{\"code\":\"$code\",\"confirm\":true}" || return 1
   wait "$pid" || { cat "$WORK/$who.login"; return 1; }
   grep "as $who@example.com until" "$WORK/$who.login" && [[ ! -s "$WORK/$who.out" ]]
@@ -454,12 +455,13 @@ check "nor over MCP" tool_is not_found .error.data.code get_cluster "{\"name\":\
 check "nor delete it" refused 404 not_found token DELETE "/api/v1/clusters/$A"
 check "the lead gives it a cluster" owner_is "Robot ci payments" lea PUT "/api/v1/clusters/$C/owner" '{"kind":"Robot","name":"ci"}'
 check "the robot gets a credential for it" answers 200 token POST "/api/v1/clusters/$C/credential"
-check "with only FC_TOKEN the program takes the kubeconfig" long_wait as token fastcluster kubeconfig "$C" --console "$CONSOLE"
+check "a token without FC_CONSOLE goes nowhere" exits 2 as token env -u FC_CONSOLE fastcluster kubeconfig "$C" --console "$CONSOLE"
+check "with only FC_TOKEN and FC_CONSOLE the program takes the kubeconfig" long_wait as token fastcluster kubeconfig "$C"
 forward "$C" "vc-$C-system" kube-apiserver 18456
 robot_nodes() { listening 18456; as token kubectl --server https://127.0.0.1:18456 --tls-server-name localhost get nodes; }
 check "and kubectl reads the nodes" eventually robot_nodes
 check "the token is in no file" refute grep -rqF -e "$TOKEN" "$WORK/home/token" "$WORK/token.kubeconfig"
-check "that one the robot deletes" as token fastcluster delete "$C" --yes --console "$CONSOLE"
+check "that one the robot deletes" as token fastcluster delete "$C" --yes
 check "the lead deletes the robot" answers 204 lea DELETE /api/v1/robots/payments/ci
 check "its token ends on every replica" revoked
 
