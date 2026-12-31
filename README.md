@@ -12,7 +12,7 @@ upstream Kubernetes conformance tests run against a virtual cluster on host Kube
 
 ## What you get
 
-- **For a developer:** a cluster in about a minute, with Pods, Services, volumes, custom resources, webhooks and operators, and
+- **For a developer:** a cluster of their own, with Pods, Services, volumes, custom resources, webhooks and operators, and
   a web address for applications. `kubectl` works as with any cluster.
 - **For a team:** clusters that belong to the team and not to a person, robots for pipelines, and an MCP server for agents.
 - **For an administrator:** a budget for each cluster and limits for each person and team, networks that are apart, clusters that end
@@ -86,7 +86,7 @@ has no rights there.
 
 ## Try it without the console
 
-You need Docker, kind, Helm, kubectl, Go and make. This makes a local kind cluster with Cilium:
+You need Docker, kind, Helm, kubectl, Go and make, and a clone of the repository. This makes a local kind cluster with Cilium:
 
 ```sh
 make image
@@ -103,6 +103,17 @@ kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
 kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
 ```
 
+Clean up. The example deletes its volumes with the cluster:
+
+```sh
+kill %1
+kubectl delete -f examples/virtualcluster.yaml
+rm anna.kubeconfig
+```
+
+After that you can apply the example again. `kind delete cluster --name fastcluster-dev` removes everything, and you can start
+from the top.
+
 ## Good to know as a developer
 
 - **A cluster ends.** Its page says when. If the reason is that nobody uses it, a `kubectl` command, **Keep** or `fastcluster keep`
@@ -118,8 +129,8 @@ kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-serve
 | For | Read |
 |---|---|
 | People who use a cluster | [Your first cluster](docs/first-cluster.md), [pipelines and agents](docs/pipelines-and-agents.md), [the console](docs/console.md) |
-| Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [releases and signatures](docs/releases.md), [settings of the console](console/README.md) |
-| Everybody, before a decision | [What is not supported](docs/limits.md), [conformance](docs/conformance.md) |
+| Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [conditions of a cluster](docs/conditions.md), [sizing](docs/sizing.md), [chart values](docs/values.md), [settings of the console](console/README.md), [releases and signatures](docs/releases.md) |
+| Everybody, before a decision | [What is not supported](docs/limits.md), [tested with](docs/tested.md), [versions and support](docs/versions.md), [conformance](docs/conformance.md) |
 | People who change FastCluster | [The design](docs/design.md), [changelog](CHANGELOG.md) |
 
 ## Development

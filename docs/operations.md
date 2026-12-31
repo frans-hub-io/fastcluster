@@ -7,8 +7,10 @@ For the administrator of the host, after the [installation](install.md).
 1. Read the notes below for the version, and render the chart with your values first:
    `helm template fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster --version <new version> -n fastcluster --kube-version <version of the host> -f values.yaml > /dev/null`.
    It refuses values that the installation cannot serve and names them.
-2. Look for clusters that are not in order: `kubectl get virtualclusters` and the metric `fastcluster_updates_stalled`. Each one holds
-   a place in the update.
+2. Look for clusters that are not in order: the columns `Ready`, `Current` and `Paused` of
+   `kubectl get virtualclusters -o wide`, and the metric `fastcluster_updates_stalled` of the operator. Do not go by `Phase`, which
+   stays `Ready` once a cluster has been ready. [Conditions](conditions.md) says what each state means. A stalled cluster holds a
+   place in the update.
 3. Follow "Before an upgrade" in [the host requirements](host-requirements.md).
 4. `helm upgrade` with the same chart, version and values. The chart updates the resource definition too. The operator then updates the control planes, at most
    `maxConcurrentUpdates` at a time. The API server of a cluster is away for about a minute; its Pods go on.
@@ -41,7 +43,7 @@ Values files of development builds need these changes:
 | The volumes of the control planes, `kubectl get pvc -A --field-selector metadata.name=state` | To read objects of a cluster after its volume is lost | Snapshots of the storage driver |
 | The volumes of the applications, in `vc-<name>` | The data of the developers | Snapshots, or a backup inside the cluster that the developer makes |
 
-**What a backup does not do.** Version 1 cannot continue a cluster from a restored database. The syncer knows its database, and with
+**What a backup does not do.** FastCluster 0.1 cannot continue a cluster from a restored database. The syncer knows its database, and with
 another one, an older copy of the same one included, it pauses: the running Pods go on, and nothing is created or deleted. The
 cluster stays so until the known database is back or you delete the cluster. The pause protects the
 Pods and volumes after an accident with the database. "A cluster is paused" below says what to do. So:
@@ -50,12 +52,19 @@ Pods and volumes after an accident with the database. "A cluster is paused" belo
 - after the loss of a control plane volume, save the data in the volumes of `vc-<name>`, delete the cluster, create it again
   and deploy again.
 
+!!! warning "Before you restore the database of the host"
+
+    A restore of etcd of the host, or of its objects with a backup tool, takes the records of the clusters back in time while their
+    volumes stay as they are. Test your restore first, on a copy or on an installation for tests, and see whether the clusters work
+    afterwards. Save the data of clusters separately, so that you can create them again.
+
 The Secret `fastcluster-credential-key` needs no backup. When it is gone the operator makes a new one, and `kubectl` gets new
 credentials by itself.
 
 ## A cluster is paused
 
-The condition `SyncPaused` is true and its message has the reason. `fastcluster_syncer_paused` is 1.
+The column `Paused` of `kubectl get virtualclusters -o wide` shows it: the condition `SyncPaused` is true and its message has
+the reason.
 
 1. Ask whether somebody has replaced or restored the volume `state` in `vc-<name>-system`. If the original still exists, put
    it back; the cluster goes on by itself.
@@ -67,9 +76,19 @@ Its lifetime goes on during a pause.
 
 ## Volumes that were kept
 
-With `Retain`, the default of a cluster that you make with `kubectl`, the namespace `vc-<name>` stays with its volumes, and the
-name cannot be used again until you delete the namespace:
-`kubectl get namespaces -l fastcluster.franshub.io/retained=true`.
+`Retain` is the default of a cluster that you make with `kubectl`; clusters of the console always use `Delete`. When a cluster
+with `Retain` is deleted, its workloads are removed and these namespaces stay:
+
+- `vc-<name>-system`, always, with the database volume of the control plane;
+- `vc-<name>`, when it has volume claims.
+
+The name cannot be used again until you delete them. A new cluster of the name is `Blocked` until then. List them, save what you
+need, and delete them, which deletes their claims:
+
+```sh
+kubectl get namespaces -l fastcluster.franshub.io/retained=true
+kubectl delete namespace vc-demo-system vc-demo
+```
 
 ## A person leaves
 
@@ -106,3 +125,5 @@ kubectl delete crd virtualclusters.fastcluster.franshub.io
 ```
 
 Wait until the first command is done. Without the operator nothing removes the namespaces of the clusters.
+
+Clusters with `Retain` leave their [namespaces and volumes](#volumes-that-were-kept). These commands do not delete them.

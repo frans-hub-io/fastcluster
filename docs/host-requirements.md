@@ -109,7 +109,7 @@ These hold when `appGateway` is set. Section 20 of the design describes the feat
 
 | Requirement | Check |
 |---|---|
-| Gateway API 1.5 or newer, standard channel | `kubectl get crd httproutes.gateway.networking.k8s.io -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}'` |
+| Gateway API 1.5 or newer, standard channel. The [tests](tested.md) use 1.7.0 with Traefik | `kubectl get crd httproutes.gateway.networking.k8s.io -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}'` |
 | The proxies of the Gateway are Pods on the Pod network, and only they have the labels in `appGateway.pods` | `kubectl -n <namespace> get pods -l <selector> -o custom-columns=NAME:.metadata.name,HOST:.spec.hostNetwork` |
 | One HTTPS listener with the host name `*.<domain>` that takes routes only from namespaces with the label `fastcluster.franshub.io/workload` | `kubectl -n <namespace> get gateway <name> -o jsonpath='{.spec.listeners[*].allowedRoutes}'` |
 | No other listener of this Gateway takes routes from those namespaces | The same output |
@@ -150,11 +150,14 @@ These hold when `apiGateway` is set. Section 19 of the design describes the feat
 
 ## Operation
 
+The metrics `fastcluster_updates_*` and `fastcluster_lifetime_hour_seconds` are on port 8080 of the operator Pods. The chart makes
+no Service and no monitor object for them.
+
 | Requirement | Check |
 |---|---|
 | An alert when updates of control planes stop | `fastcluster_updates_stopped` is 1 for 15 minutes |
 | An alert when a rehearsal is left on, see [the operation guide](operations.md) | `fastcluster_lifetime_hour_seconds` is below 3600 |
-| Alerts for a cluster that is paused or holds objects | The conditions `SyncPaused` and `HostObjectsHeld`; `fastcluster_syncer_paused`, `fastcluster_syncer_held_objects` |
+| Alerts for a cluster that is down, paused or holds objects | The [conditions](conditions.md) `Ready`, `SyncPaused` and `HostObjectsHeld` of the `VirtualCluster` objects |
 | Clocks of all nodes and API servers are synchronized, because certificates, credentials and lifetimes depend on them | `timedatectl` on each node shows `System clock synchronized: yes`; an alert on `node_timex_sync_status` of the node exporter |
 | Only administrators can change `VirtualCluster` objects, the namespace of the operator and the namespaces `vc-*` | `kubectl auth can-i update virtualclusters --as=<user>` |
 

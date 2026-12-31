@@ -12,6 +12,7 @@ spec:
     pods: 100
   isolation:
     podSecurity: baseline
+  storageClasses: [{name: standard, default: true}]
   lifetime: {idleTimeout: 14d, maxAge: 90d}
   deletionPolicy:
-    persistentVolumeClaims: Retain
+    persistentVolumeClaims: Delete

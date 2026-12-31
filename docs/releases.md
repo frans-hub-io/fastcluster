@@ -1,8 +1,9 @@
 # Releases and verification
 
 Every release is built from a tag `vX.Y.Z` on `main` by the
-[release workflow](https://github.com/frans-hub-io/fastcluster/blob/main/.github/workflows/release.yml), after all tests on the
-same commit. Then the workflow follows the [installation guide](install.md) on a new cluster with what it has published. Release
+[release workflow](https://github.com/frans-hub-io/fastcluster/blob/main/.github/workflows/release.yml). Before it publishes, it
+runs on the same commit the unit and integration tests, the end-to-end tests on host Kubernetes 1.37, the test of a whole day of
+use on 1.37 and 1.36, and the build and check of the packages. The upstream [conformance tests](conformance.md) run separately. Then the workflow follows the [installation guide](install.md) on a new cluster with what it has published. Release
 candidates, `vX.Y.Z-rc.N`, go the same way and are marked as pre-releases.
 
 ## What a release has

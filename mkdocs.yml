@@ -105,9 +105,14 @@ nav:
       - Releases and verification: releases.md
       - Host requirements: host-requirements.md
       - Operation: operations.md
+      - Conditions of a cluster: conditions.md
+      - Sizing: sizing.md
       - Settings of the console: console-settings.md
   - Reference:
       - Console, REST and MCP: console.md
+      - Chart values: values.md
+      - Tested with: tested.md
+      - Versions and support: versions.md
       - Conformance: conformance.md
       - Design: design.md
   - Release notes: release-notes.md

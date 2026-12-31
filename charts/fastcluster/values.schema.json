@@ -4,9 +4,11 @@
   "additionalProperties": false,
   "properties": {
     "global": {
+      "description": "Values that Helm shares between charts. This chart reads none.",
       "type": "object"
     },
     "image": {
+      "description": "The image of the operator and the syncer.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -14,17 +16,21 @@
       ],
       "properties": {
         "repository": {
+          "description": "Registry and repository of the image.",
           "type": "string",
           "minLength": 1
         },
         "tag": {
+          "description": "Tag. Empty means the version of the chart.",
           "type": "string"
         },
         "digest": {
+          "description": "`sha256:…` digest. A released chart sets it.",
           "type": "string",
           "pattern": "^(sha256:[0-9a-f]{64})?$"
         },
         "pullPolicy": {
+          "description": "Image pull policy.",
           "enum": [
             "Always",
             "IfNotPresent",
@@ -34,20 +40,24 @@
       }
     },
     "imagePullSecrets": {
+      "description": "Pull secrets of the operator and console Pods. The Pods of virtual clusters get none, see Private registries in the installation guide.",
       "type": "array",
       "items": {
         "type": "object"
       }
     },
     "replicas": {
+      "description": "Replicas of the operator. One leads, the others wait.",
       "type": "integer",
       "minimum": 1
     },
     "concurrency": {
+      "description": "Virtual clusters that the operator works on at the same time.",
       "type": "integer",
       "minimum": 1
     },
     "hostAPIPorts": {
+      "description": "Ports of the host API server. The network policy of each syncer allows them.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -57,6 +67,7 @@
       }
     },
     "hostCIDRs": {
+      "description": "Pod range, node range and every other address range of the platform. Developer Pods do not reach them. Needed for `egress.allow` in a profile.",
       "type": "array",
       "items": {
         "type": "string",
@@ -64,37 +75,45 @@
       }
     },
     "maxConcurrentUpdates": {
+      "description": "Virtual clusters whose control planes are updated at the same time. Stalled updates count too.",
       "type": "integer",
       "minimum": 1
     },
     "testing": {
+      "description": "For a rehearsal of the end of clusters, on an installation for tests only. See the operation guide.",
       "type": "object",
       "additionalProperties": false,
       "required": ["lifetimeHourMinutes"],
       "properties": {
         "lifetimeHourMinutes": {
+          "description": "Minutes that one hour of a lifetime lasts. 60 is normal.",
           "type": "integer",
           "minimum": 1,
           "maximum": 60
         },
         "deletesClustersEarly": {
+          "description": "Confirms a value below 60. Without it the chart refuses such a value.",
           "type": "boolean"
         }
       }
     },
     "apiGateway": {
+      "description": "The Gateway for cluster APIs. Set all three keys or none.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "listener": {
+          "description": "`<namespace>/<Gateway>/<listener>` of the listener for cluster APIs.",
           "type": "string",
           "pattern": "^([^/]+/[^/]+/[^/]+)?$"
         },
         "domain": {
+          "description": "The domain for cluster APIs. Nothing else uses it. The two Gateway domains are not equal or one inside the other, and the console has its host outside both.",
           "type": "string",
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "pods": {
+          "description": "`<namespace>/<label selector>` of the proxy Pods of this Gateway.",
           "type": "string",
           "pattern": "^([^/]+/.+)?$"
         }
@@ -134,18 +153,22 @@
       ]
     },
     "appGateway": {
+      "description": "The Gateway for applications. Set all three keys or none.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "listener": {
+          "description": "`<namespace>/<Gateway>/<listener>` of the listener for applications.",
           "type": "string",
           "pattern": "^([^/]+/[^/]+/[^/]+)?$"
         },
         "domain": {
+          "description": "The domain for applications. Nothing else uses it. The two Gateway domains are not equal or one inside the other, and the console has its host outside both.",
           "type": "string",
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
         },
         "pods": {
+          "description": "`<namespace>/<label selector>` of the proxy Pods of this Gateway.",
           "type": "string",
           "pattern": "^([^/]+/.+)?$"
         }
@@ -185,10 +208,12 @@
       ]
     },
     "controlPlane": {
+      "description": "The control plane of every virtual cluster.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "images": {
+          "description": "Full references of the control plane images.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -199,18 +224,22 @@
           ],
           "properties": {
             "apiServer": {
+              "description": "Image of the virtual kube-apiserver.",
               "type": "string",
               "minLength": 1
             },
             "controllerManager": {
+              "description": "Image of the virtual kube-controller-manager.",
               "type": "string",
               "minLength": 1
             },
             "kine": {
+              "description": "Image of kine, which stores the virtual cluster in SQLite.",
               "type": "string",
               "minLength": 1
             },
             "dns": {
+              "description": "Image of CoreDNS of the virtual cluster.",
               "type": "string",
               "minLength": 1
             }
@@ -219,25 +248,32 @@
       }
     },
     "resources": {
+      "description": "Requests and limits of the operator.",
       "type": "object"
     },
     "nodeSelector": {
+      "description": "Node selector of the operator and console Pods. It does not place virtual clusters.",
       "type": "object"
     },
     "tolerations": {
+      "description": "Tolerations of the operator and console Pods.",
       "type": "array"
     },
     "affinity": {
+      "description": "Affinity of the operator Pods.",
       "type": "object"
     },
     "console": {
+      "description": "The console: web interface, REST API, sign-in and MCP server.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": {
+          "description": "Installs the console. It needs `publicUrl`, `database`, `oidc` and `access`.",
           "type": "boolean"
         },
         "image": {
+          "description": "The image of the console.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -245,17 +281,21 @@
           ],
           "properties": {
             "repository": {
+              "description": "Registry and repository of the image.",
               "type": "string",
               "minLength": 1
             },
             "tag": {
+              "description": "Tag. Empty means the version of the chart.",
               "type": "string"
             },
             "digest": {
+              "description": "`sha256:…` digest. A released chart sets it.",
               "type": "string",
               "pattern": "^(sha256:[0-9a-f]{64})?$"
             },
             "pullPolicy": {
+              "description": "Image pull policy.",
               "enum": [
                 "Always",
                 "IfNotPresent",
@@ -265,13 +305,16 @@
           }
         },
         "replicas": {
+          "description": "Replicas of the console.",
           "type": "integer",
           "minimum": 1
         },
         "publicUrl": {
+          "description": "`https://` address of the console, outside both Gateway domains.",
           "type": "string"
         },
         "trustedProxies": {
+          "description": "Address ranges of the proxies in front of the console. It takes the address of the client from what they send.",
           "type": "array",
           "items": {
             "type": "string",
@@ -279,39 +322,49 @@
           }
         },
         "database": {
+          "description": "The PostgreSQL database.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "existingSecret": {
+              "description": "Secret in the release namespace with the URL of the database, which names `sslmode`.",
               "type": "string"
             },
             "key": {
+              "description": "Key of the URL in that Secret.",
               "type": "string",
               "minLength": 1
             }
           }
         },
         "oidc": {
+          "description": "The identity provider.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "issuer": {
+              "description": "Issuer URL.",
               "type": "string"
             },
             "clientId": {
+              "description": "Client ID of the console.",
               "type": "string"
             },
             "existingSecret": {
+              "description": "Secret with the client secret.",
               "type": "string"
             },
             "key": {
+              "description": "Key of the client secret in that Secret.",
               "type": "string",
               "minLength": 1
             },
             "caKey": {
+              "description": "Key in that Secret with the PEM certificate of a private authority. Empty means public authorities.",
               "type": "string"
             },
             "scopes": {
+              "description": "Scopes to ask for. `offline_access` gives a refresh token at many providers.",
               "type": "array",
               "items": {
                 "type": "string",
@@ -319,14 +372,17 @@
               }
             },
             "usernameClaim": {
+              "description": "Claim with the user name, when it is not the usual one.",
               "type": "string"
             },
             "groupsClaim": {
+              "description": "Claim with the groups, when it is not the usual one.",
               "type": "string"
             }
           }
         },
         "access": {
+          "description": "Who may do what. A team exists when a binding names it. At least one binding with the console.",
           "type": "array",
           "items": {
             "type": "object",
@@ -347,10 +403,18 @@
               }
             ],
             "properties": {
+              "role": {
+                "description": "`viewer`, `developer`, `team-lead`, `auditor` or `admin`."
+              },
+              "subject": {
+                "description": "`group:<name>` or `user:<name>`."
+              },
               "global": {
+                "description": "The role holds everywhere. A binding has this or `scopes`. `team-lead` cannot be global.",
                 "type": "boolean"
               },
               "scopes": {
+                "description": "Teams in which the role holds. `\"*\"` means every team that a binding names.",
                 "type": "array",
                 "minItems": 1,
                 "items": {
@@ -362,45 +426,55 @@
           }
         },
         "tokens": {
+          "description": "API tokens.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "maxDays": {
+              "description": "Longest lifetime of a token, in days.",
               "type": "integer",
               "minimum": 1
             }
           }
         },
         "audit": {
+          "description": "The audit log.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "retentionDays": {
+              "description": "Days that audit records stay in the database.",
               "type": "integer",
               "minimum": 1
             }
           }
         },
         "notifications": {
+          "description": "Messages about clusters that end.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "webhook": {
+              "description": "A signed webhook before and after a cluster ends.",
               "type": "object",
               "additionalProperties": false,
               "properties": {
                 "url": {
+                  "description": "HTTPS address of the receiver. Empty means no webhook.",
                   "type": "string",
                   "pattern": "^(https://[^/@]+(/.*)?)?$"
                 },
                 "existingSecret": {
+                  "description": "Secret with the signing key, at least 32 characters. Needed with `url`.",
                   "type": "string"
                 },
                 "key": {
+                  "description": "Key of the signing key in that Secret.",
                   "type": "string",
                   "pattern": "^[-._a-zA-Z0-9]+$"
                 },
                 "caKey": {
+                  "description": "Key in that Secret with the PEM certificate of a private authority.",
                   "type": "string",
                   "pattern": "^[-._a-zA-Z0-9]*$"
                 }
@@ -425,6 +499,7 @@
           }
         },
         "profiles": {
+          "description": "What people can choose for a new cluster. A list in your values replaces this one.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -436,7 +511,20 @@
               "egress"
             ],
             "properties": {
+              "podSecurity": {
+                "description": "`baseline` (default) or `restricted`."
+              },
+              "versions": {
+                "description": "Kubernetes versions of the virtual cluster that the profile offers."
+              },
+              "description": {
+                "description": "Shown to people who choose."
+              },
+              "name": {
+                "description": "Name of the profile."
+              },
               "egress": {
+                "description": "What developer Pods reach outside the cluster.",
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
@@ -444,12 +532,22 @@
                 ],
                 "properties": {
                   "internet": {
+                    "description": "Whether Pods reach public addresses. Required in every profile.",
                     "type": "boolean"
                   },
                   "allow": {
+                    "description": "Address ranges that are open in any case. Needs `hostCIDRs`.",
                     "type": "array",
                     "maxItems": 32,
                     "items": {
+                      "properties": {
+                        "cidr": {
+                          "description": "The range in canonical form."
+                        },
+                        "ports": {
+                          "description": "Ports, each with `protocol`, `port` and optionally `endPort`. Without them every port."
+                        }
+                      },
                       "type": "object",
                       "required": [
                         "cidr"
@@ -459,10 +557,12 @@
                 }
               },
               "routing": {
+                "description": "Addresses of applications.",
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "gateway": {
+                    "description": "`Shared` lets applications have a web address and needs `appGateway`.",
                     "enum": [
                       "None",
                       "Shared"
@@ -471,6 +571,24 @@
                 }
               },
               "budget": {
+                "properties": {
+                  "cpu": {
+                    "description": "CPU. Kubernetes quantity."
+                  },
+                  "memory": {
+                    "description": "Memory. Kubernetes quantity."
+                  },
+                  "storage": {
+                    "description": "Total size of volume claims. `\"0\"` means no volumes; any other value needs `storageClasses`."
+                  },
+                  "ephemeralStorage": {
+                    "description": "Disk of the nodes for `emptyDir` and container layers. Kubernetes quantity."
+                  },
+                  "pods": {
+                    "description": "Number of Pods."
+                  }
+                },
+                "description": "Budget of the cluster.",
                 "type": "object",
                 "required": [
                   "cpu",
@@ -480,6 +598,7 @@
                 ]
               },
               "storageClasses": {
+                "description": "Host StorageClasses that the cluster may use.",
                 "type": "array",
                 "maxItems": 20,
                 "items": {
@@ -490,25 +609,30 @@
                   ],
                   "properties": {
                     "name": {
+                      "description": "Name of the StorageClass.",
                       "type": "string",
                       "minLength": 1
                     },
                     "default": {
+                      "description": "Used by claims that name no class.",
                       "type": "boolean"
                     }
                   }
                 }
               },
               "volumes": {
+                "description": "Volumes are deleted with the cluster. The console allows no other value.",
                 "enum": [
                   "Delete"
                 ]
               },
               "maxAge": {
+                "description": "The cluster is deleted at this age, such as `12h` or `7d`.",
                 "type": "string",
                 "pattern": "^[1-9][0-9]{0,5}[hd]$"
               },
               "idleTimeout": {
+                "description": "The cluster is deleted earlier when nobody uses it for this long. At most `maxAge`.",
                 "type": "string",
                 "pattern": "^[1-9][0-9]{0,5}[hd]$"
               }
@@ -553,9 +677,11 @@
           }
         },
         "hostCapacity": {
+          "description": "Shows what the nodes can allocate. `false` needs no right to list nodes.",
           "type": "boolean"
         },
         "limits": {
+          "description": "Limits for each person and team.",
           "type": "object",
           "required": [
             "clustersPerOwner",
@@ -564,17 +690,21 @@
           "additionalProperties": false,
           "properties": {
             "requireTeam": {
+              "description": "Refuses a cluster without a team.",
               "type": "boolean"
             },
             "clustersPerOwner": {
+              "description": "Clusters of one person or robot.",
               "type": "integer",
               "minimum": 0
             },
             "reservedNamesPerOwner": {
+              "description": "Names of deleted clusters that one owner can hold for seven days.",
               "type": "integer",
               "minimum": 1
             },
             "totalPerOwner": {
+              "description": "Sum of the budgets of all clusters of one owner.",
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -584,24 +714,29 @@
               ],
               "properties": {
                 "cpu": {
+                  "description": "CPU. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 },
                 "memory": {
+                  "description": "Memory. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 },
                 "storage": {
+                  "description": "Storage. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 }
               }
             },
             "clustersPerTeam": {
+              "description": "Clusters of one team.",
               "type": "integer",
               "minimum": 0
             },
             "totalPerTeam": {
+              "description": "Sum of the budgets of all clusters of one team.",
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -611,20 +746,24 @@
               ],
               "properties": {
                 "cpu": {
+                  "description": "CPU. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 },
                 "memory": {
+                  "description": "Memory. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 },
                 "storage": {
+                  "description": "Storage. Kubernetes quantity.",
                   "type": "string",
                   "minLength": 1
                 }
               }
             },
             "teams": {
+              "description": "Other limits for single teams, by team name.",
               "type": "object",
               "propertyNames": {
                 "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
@@ -640,18 +779,22 @@
                 ],
                 "properties": {
                   "clusters": {
+                    "description": "Clusters of this team.",
                     "type": "integer",
                     "minimum": 0
                   },
                   "cpu": {
+                    "description": "CPU. Kubernetes quantity.",
                     "type": "string",
                     "minLength": 1
                   },
                   "memory": {
+                    "description": "Memory. Kubernetes quantity.",
                     "type": "string",
                     "minLength": 1
                   },
                   "storage": {
+                    "description": "Storage. Kubernetes quantity.",
                     "type": "string",
                     "minLength": 1
                   }
@@ -661,13 +804,16 @@
           }
         },
         "otlpEndpoint": {
+          "description": "OTLP endpoint of your collector. The audit records of the console go there too. Empty means none.",
           "type": "string"
         },
         "httpRoute": {
+          "description": "A route to the console.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "parentRefs": {
+              "description": "Parents of an `HTTPRoute` for the host of `publicUrl`. Empty means that the chart makes no route.",
               "type": "array",
               "items": {
                 "type": "object"
@@ -676,6 +822,7 @@
           }
         },
         "resources": {
+          "description": "Requests and limits of each console Pod.",
           "type": "object"
         }
       },

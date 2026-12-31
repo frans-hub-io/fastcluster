@@ -1,7 +1,7 @@
 # FastCluster design
 
-How FastCluster works and why, for people who change it or decide whether to trust it. It describes version 1 as it is
-built. To install it, read [the installation guide](install.md); what it does not do is in [the list of limits](limits.md).
+How FastCluster works and why, for people who change it or decide whether to trust it. It describes FastCluster 0.1
+as it is built. To install it, read [the installation guide](install.md); what it does not do is in [the list of limits](limits.md).
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -70,9 +70,10 @@ section says who may set a field, it means which rule of the console leads to it
 | `status.used` | Copied from the host `ResourceQuota` status |
 
 `Retain` conflicts with deleting the workload namespace, because namespace deletion removes every PVC in it. With
-`Retain` the operator deletes everything except the PVCs and leaves `vc-<name>`, labelled
-`fastcluster.franshub.io/retained=true` with the original owner and UID. A new cluster of the same name does not adopt
-that namespace. Its condition `NamespaceConflict` is true, with the reason `NamespaceRetained`, until the administrator has saved the
+`Retain` the operator removes the workloads and keeps each namespace of the cluster that has a claim, labelled
+`fastcluster.franshub.io/retained=true` with the owner: always `vc-<name>-system`, which has the database volume, and `vc-<name>`
+when the developer has claims there. A new cluster of the same name does not adopt such a
+namespace. Its condition `NamespaceConflict` is true, with the reason `NamespaceRetained`, until the administrator has saved the
 data and deleted the namespace. The reason `NamespaceForeign` says that the namespace never belonged to a virtual cluster.
 The control plane PVC holds the virtual database and follows the same policy.
 
@@ -86,8 +87,8 @@ a kubeconfig needs), `routing`, `refused` (section 24).
 
 A name must not contain `--`: host names of applications use it as the separator (section 20).
 
-Retained namespaces are counted in the metric `fastcluster_retained_namespaces` and listed with
-`kubectl get namespaces -l fastcluster.franshub.io/retained=true`; each carries the kind and name of the last owner.
+Retained namespaces are listed with `kubectl get namespaces -l fastcluster.franshub.io/retained=true`; each carries the kind and
+name of the last owner.
 
 The console (web UI, MCP server, sign-in, audit) builds on this CRD alone; see [the console guide](console.md).
 
@@ -394,9 +395,9 @@ has its own fixed limits, outside the budget. The administrator sees both in the
 
 **Pod Security Admission.** `vc-<name>` enforces `isolation.podSecurity`. `vc-<name>-system` enforces `restricted`.
 
-**NetworkPolicy.** Both namespaces deny ingress and egress by default. Standard NetworkPolicy is used where it is
-enough. Access to the host API needs a `CiliumNetworkPolicy` with the `kube-apiserver` entity, because in Cilium an
-`ipBlock` does not match node addresses by default.
+**NetworkPolicy.** Both namespaces deny ingress and egress by default. All policies are standard
+NetworkPolicy objects. The rule for the host API goes by the ports in `hostAPIPorts`, because in Cilium an `ipBlock` does not match node
+addresses by default.
 
 | From | Allowed to |
 |---|---|
@@ -545,7 +546,7 @@ another one. The new process starts with new caches and a new check.
 `held` and `heldCount`, condition `HostObjectsHeld`. The operator treats the record as untrusted text and limits its form and
 length. Conditions follow within two minutes.
 
-**The end of a pause.** Version 1 cannot accept another database, an older copy of the same one included. A paused cluster goes on
+**The end of a pause.** FastCluster 0.1 cannot accept another database, an older copy of the same one included. A paused cluster goes on
 when the known database is back, for example after a wrong volume was mounted. Otherwise it stays paused until the administrator
 of the host deletes it.
 
@@ -571,7 +572,9 @@ a request to delete a Pod, so an administrator can expect the end of a deletion 
 minutes. With `persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not
 from the administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
 
-**Metrics.** Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
+**Metrics.** Each syncer serves them in its Pod. The network policy of the cluster admits only its virtual API server there, so a
+scraper of the host does not reach them; the conditions of the `VirtualCluster` say when a cluster is paused or holds objects.
+Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
 with the host and the age of the oldest, refused Pods by field, the remaining life of the ServiceAccount token that ends
 first, and the duration of the Service webhook. No label has a name from the virtual cluster as its value.
 

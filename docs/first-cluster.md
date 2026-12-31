@@ -11,7 +11,7 @@ web address. The example below needs one with storage and web addresses.
 
 ![FastCluster new cluster: team, who uses it, what is left of the limits, and the profiles](assets/screens/new-cluster.webp)
 
-After about a minute the page of the cluster says `Ready`.
+The control plane of the cluster starts. When it runs, the page of the cluster says `Ready`.
 
 ## 2. Connect
 
