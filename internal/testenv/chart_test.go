@@ -214,10 +214,10 @@ func TestNotesOfTheChart(t *testing.T) {
 		}
 		return string(out)
 	}
-	if text := notes("--set", "testing.lifetimeHourMinutes=2,testing.deletesClustersEarly=true"); !strings.Contains(text, "REHEARSAL: an hour of every lifetime lasts 2 min.") {
+	if text := notes("--set", "testing.lifetimeHourMinutes=2,testing.deletesClustersEarly=true", "--set-json", `hostCIDRs=["198.51.100.0/24"]`); !strings.Contains(text, "REHEARSAL: an hour of every lifetime lasts 2 min.") || strings.Contains(text, "hostCIDRs") {
 		t.Errorf("a rehearsal:\n%s", text)
 	}
-	if text := notes(); strings.Contains(text, "REHEARSAL") {
+	if text := notes(); strings.Contains(text, "REHEARSAL") || !strings.Contains(text, "hostCIDRs is empty") {
 		t.Errorf("without values:\n%s", text)
 	}
 }

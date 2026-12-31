@@ -4,12 +4,16 @@ FastCluster {{ .Chart.AppVersion }} runs in the namespace {{ .Release.Namespace 
 REHEARSAL: an hour of every lifetime lasts {{ .Values.testing.lifetimeHourMinutes }} min. Clusters are deleted with their data long before the time that
 people chose. Remove the values under testing before anybody works here.
 {{- end }}
+{{- if not .Values.hostCIDRs }}
+
+hostCIDRs is empty. The Pods of virtual clusters reach no private address, but if your nodes or Pods have public ones, name their ranges there.
+{{- end }}
 {{- if .Values.console.enabled }}
 
 Console: {{ .Values.console.publicUrl }}
 {{- if not .Values.console.trustedProxies }}
 
-Behind a Gateway or another proxy, set console.trustedProxies to the addresses from which it connects, for example
+Behind a Gateway or another proxy, set console.trustedProxies to the addresses of its proxies and no others, for example
 ["203.0.113.0/24"]. The console then sees the addresses of the clients. The audit log shows them, and
 the limit of failed sign-ins counts for each of them.
 {{- end }}
