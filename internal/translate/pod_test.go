@@ -233,7 +233,7 @@ func TestForbidden(t *testing.T) {
 		"spec.hostIPC":                       func(s *corev1.PodSpec) { s.HostIPC = true },
 		"spec.runtimeClassName":              func(s *corev1.PodSpec) { s.RuntimeClassName = new("x") },
 		"spec.resources":                     func(s *corev1.PodSpec) { s.Resources = &corev1.ResourceRequirements{} },
-		"spec.terminationGracePeriodSeconds": func(s *corev1.PodSpec) { s.TerminationGracePeriodSeconds = new(int64(86401)) },
+		"spec.terminationGracePeriodSeconds": func(s *corev1.PodSpec) { s.TerminationGracePeriodSeconds = new(int64(MaxGracePeriod + 1)) },
 		"spec.schedulerName":                 func(s *corev1.PodSpec) { s.SchedulerName = "x" },
 		"spec.nodeSelector[role]":            func(s *corev1.PodSpec) { s.NodeSelector = map[string]string{"role": "x"} },
 		"spec.volumes[0].hostPath": func(s *corev1.PodSpec) {
@@ -267,6 +267,9 @@ func TestForbidden(t *testing.T) {
 		"ports[0].hostPort": func(c *corev1.Container) { c.Ports = []corev1.ContainerPort{{ContainerPort: 80, HostPort: 80}} },
 		"resources.limits[nvidia.com/gpu]": func(c *corev1.Container) {
 			c.Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+		},
+		"livenessProbe.terminationGracePeriodSeconds": func(c *corev1.Container) {
+			c.LivenessProbe = &corev1.Probe{TerminationGracePeriodSeconds: new(int64(MaxGracePeriod + 1))}
 		},
 		"livenessProbe.httpGet.host": func(c *corev1.Container) {
 			c.LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Host: "198.51.100.9"}}}

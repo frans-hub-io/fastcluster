@@ -21,6 +21,9 @@ import (
 // BudgetName is the name of the ResourceQuota and the LimitRange.
 const BudgetName = "budget"
 
+// finishedPods is how many Pods of a cluster can stay after they have ended. The budget for Pods counts only the others.
+const finishedPods = 500
+
 // Quota enforces the budget where the developer cannot change it.
 func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
 	b := vc.Spec.Budget
@@ -35,6 +38,7 @@ func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
 			corev1.ResourceLimitsEphemeralStorage:        b.EphemeralStorage,
 			corev1.ResourceRequestsStorage:               b.Storage,
 			corev1.ResourcePods:                          *resource.NewQuantity(int64(b.Pods), resource.DecimalSI),
+			"count/pods":                                 *resource.NewQuantity(int64(b.Pods)+finishedPods, resource.DecimalSI),
 			corev1.ResourcePersistentVolumeClaims:        resource.MustParse("100"),
 			corev1.ResourceServices:                      resource.MustParse("200"),
 			corev1.ResourceServicesNodePorts:             resource.MustParse("0"),

@@ -3,7 +3,7 @@
 License: Apache-2.0, fully open source. Stages 1 to 4 of 9 are implemented: control plane, Pods, nodes,
 tokens, Services, DNS, volumes, logs, exec and NetworkPolicy. A stage number in brackets, such as [3], marks planned work.
 Sections 18 to 25 describe the rest of version 1. Their work is cut into packages in [v1-plan.md](v1-plan.md), and a
-package in brackets, such as [P8], marks what it delivers.
+package in brackets, such as [P8b], marks what it delivers.
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -143,7 +143,7 @@ states this, since annotations are metadata and rejecting them would break most 
 | Live | `Failed` (kubelet eviction) | Copy the status only |
 | Live, bound, not finished | Absent | Set `Failed`, reason `HostPodLost`; delete it if it has a controller. It is never created again, because its volumes may be in use |
 | Finished | Absent | Nothing |
-| Deleting | Exists | Delete with grace `max(1, virtual grace)`. Grace 0 would free the name before the kubelet has stopped the containers |
+| Deleting | Exists | Delete with the virtual grace, at least 1 second and at most 1 hour. Grace 0 would free the name before the kubelet has stopped the containers |
 | Deleting | Absent | Remove the finalizer, so the virtual Pod goes |
 | Absent | Exists | Hold and report; see section 13 |
 
@@ -177,7 +177,7 @@ The translator builds a new Pod from an empty struct. It never copies and strips
 by reflection and fails when a field has no entry in the table, so a dependency bump cannot let a new field through.
 The virtual API server is pinned to the same minor as `k8s.io/api`, so unknown JSON fields cannot be stored.
 
-**Allowed, copied:** `restartPolicy`, `terminationGracePeriodSeconds`, `activeDeadlineSeconds`, `hostAliases`,
+**Allowed, copied:** `restartPolicy`, `terminationGracePeriodSeconds` (at most one hour, also in probes), `activeDeadlineSeconds`, `hostAliases`,
 `shareProcessNamespace`, `setHostnameAsFQDN` (false only), `os` (linux only), pod-level `resources`,
 `topologySpreadConstraints` (selectors translated).
 
@@ -347,6 +347,12 @@ points to the syncer Service. The syncer serves the kubelet paths `/containerLog
 3. It opens the same subresource on the host API with its own Role and joins the two streams. The host request is built from
    parsed options. Of the headers only those of the protocol upgrade are passed on. Errors show the virtual names.
 
+Logs, exec, attach and port-forward need the syncer and the host API server. While either is away or restarts, the virtual
+API server answers these requests with an error, and no Service can be created (section 7); running Pods, existing
+Services, DNS and the rest of the virtual API go on. When the host API server is away, the syncer loses its Lease,
+restarts once and then waits for that server. Without this wait it would fail at every start, and the kubelet would
+restart it after pauses of up to five minutes.
+
 A node that no longer qualifies stays visible while a Pod of the cluster runs on it. A node that left the host shows
 `Ready=Unknown` until no Pod refers to it.
 
@@ -385,7 +391,10 @@ All are Secrets in the system namespace. Leaf certificates rotate at two thirds 
 ## 11. Host isolation
 
 **Quota.** `ResourceQuota` in `vc-<name>`: `requests` and `limits` for CPU, memory and ephemeral storage,
-`requests.storage`, `pods`, counts for PVC, Secrets, ConfigMaps and Services, zero NodePort and LoadBalancer.
+`requests.storage`, `pods`, zero NodePort and LoadBalancer, and counts: 100 PVCs, 1000 Secrets, 1000 ConfigMaps, 200
+Services, 200 NetworkPolicies, 400 EndpointSlices and 50 HTTPRoutes. `pods` counts only Pods that have not ended, so
+`count/pods` limits all Pod objects to the budget and 500 more. Finished Pods stay until somebody deletes them; a Job with
+`ttlSecondsAfterFinished` removes its own.
 `LimitRange` supplies default requests and limits, because a compute quota refuses Pods without them. The control plane
 has its own fixed limits, outside the budget. The administrator sees both in the capacity calculation.
 
@@ -467,9 +476,11 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
 - No object carries the component label, which marks the objects of the operator.
 - A Service has a selector, at most 1000 ports and at most 64 labels, so its endpoints come from the host and fit
   into EndpointSlices. The translator writes a selector for every Service (section 7).
+- The syncer adds no finalizer and no owner to any object, because a finalizer would hold the deletion of the cluster. There
+  are two exceptions: the Pod that owns the Secret with its tokens, and the finalizer that the API server gives to every claim.
 - NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, all with our prefix. The syncer
-  adds no finalizer, no owner and no more than four field managers, each with a short list of managed fields. What a
-  controller of the host has added stays, and the syncer can still change the object.
+  adds no more than four field managers, each with a short list of managed fields.
+- What a controller of the host has added stays, and the syncer can still change the object.
 
 **Sizes.** The operator serves all clusters from one process, so it never holds more than a few objects that a syncer wrote.
 Its cache has only the metadata of NetworkPolicies, reduced to the labels and the mark of a translated one, and of Services
@@ -478,6 +489,11 @@ Gateway has changed, lists their metadata 50 at a time, and reads routes ten at 
 route has at most 64 KiB as JSON. A larger route is refused; a larger policy becomes one without rules that closes all
 Pods of its virtual namespace, because its own selector may be what is large. Both are reported by an Event and a
 warning. The host policies bound the same objects by the number and the length of their parts, without the translator.
+
+**Requirements on the host.** [host-requirements.md](host-requirements.md) lists what an administrator provides and how to
+check it. Two of them carry the isolation: the network plugin enforces NetworkPolicy, and every label with the prefix
+`fastcluster.franshub.io/` or `v.fastcluster.franshub.io/` is part of the identity from which it computes the rules, because
+a virtual policy can select any label of a virtual Pod.
 
 **Load.** Each syncer limits its own request rate. The fair queuing built into Kubernetes separates them on the host.
 
@@ -541,6 +557,18 @@ exception: the syncer deletes them when a live read shows that the virtual objec
 An address in a host EndpointSlice goes even earlier: as soon as no running Pod of the cluster has it. That check reads
 only the host, so it also works while the syncer is paused or the virtual API server does not answer.
 
+**Deletion of a cluster.** The operator first takes the rights of the syncer in `vc-<name>` away and deletes the Pods with 30
+seconds to stop, whatever they ask for themselves. An API server learns from a watch that the rights are gone, so the
+operator counts the Pods at the earliest three seconds later. The annotation `fastcluster.franshub.io/syncer-revoked` on the
+namespace has the time, for another process of the operator too. After that no Pod can be new any more, and the namespace
+goes when all have stopped. It does not go earlier: its deletion gives each Pod the time that the Pod asks for, and the
+namespace controller of the host plans its looks by that time, so it would come back minutes after the Pods have stopped.
+Until then the condition `Ready` names the namespace that the deletion waits for and a few of its Pods. Pods that were
+stopping before finish in the time that they had. `terminationGracePeriodSeconds` is at most one hour, and so is the time in
+a request to delete a Pod, so an administrator can expect the end of a deletion within about an hour, and usually within
+minutes. With `persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not
+from the administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
+
 **Metrics.** Besides the two above, the syncer reports the epoch and the time of its last check, objects that are not in step
 with the host and the age of the oldest, refused Pods by field, the remaining life of the ServiceAccount token that ends
 first, and the duration of the Service webhook. No label has a name from the virtual cluster as its value.
@@ -577,7 +605,10 @@ Found during design, and visible to developers:
 | Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work | 3 |
 | Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail | 1, 3 |
 | Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
-| Crash safety | The process ends after the n-th write, for every n, during create and delete | 2 |
+| Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator | 2, 5 |
+| Failures | The operator, the syncer, the virtual or the host API server is away while objects change on both sides: no running Pod is replaced or deleted, and afterwards both sides agree | 5 |
+| Deletion is quick | A Pod that asks for an hour to stop gets 30 seconds; no Pod gets more than an hour; the syncer creates no Pod after the first step | 5 |
+| Finished Pods are limited | Pods that have ended count in the quota of the cluster | 5 |
 | Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host | 4 |
 | Operators cope | A changed resource request replaces the Pods; a cordon moves the primary | 4 |
 | Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files | 4 |
@@ -593,7 +624,7 @@ Found during design, and visible to developers:
 | Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
 | Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector | P7 |
-| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB | P7 |
+| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB; with four clusters full of the largest admitted ones the heap stays below half of the limit in the chart | P7, P8 |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
 
 ## 16. Open questions
@@ -956,6 +987,10 @@ Requirements on the host:
    Public Suffix List or give the groups their own installation.
 6. It is separate from the API domain (section 19). The host of the console is in neither of the two, because a cluster could
    have the same name below them; the chart refuses such values.
+7. The Gateway itself can connect only to the namespaces with the label `fastcluster.franshub.io/workload`, to the host API,
+   to DNS, and to the virtual API servers when it also serves API addresses (section 19). The policies in those namespaces
+   say what it reaches there; only a policy at the Gateway can say where else it does not go.
+   [host-requirements.md](host-requirements.md) has an example and the check.
 
 ### Host names
 

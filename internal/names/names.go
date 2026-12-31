@@ -24,6 +24,8 @@ const (
 	LabelRetained = Prefix + "retained"
 	// AnnotationOwner records the owner, as kind/name, on a retained namespace.
 	AnnotationOwner = Prefix + "owner"
+	// AnnotationSyncerRevoked is on the workload namespace of a deleted cluster and says when its syncer lost its rights there.
+	AnnotationSyncerRevoked = Prefix + "syncer-revoked"
 	// AnnotationLastActivity is when somebody last used a VirtualCluster. The console or an administrator writes it.
 	AnnotationLastActivity = Prefix + "last-activity"
 	// AnnotationRouteDomain and AnnotationRouteParent, as <namespace>/<name>/<listener>, are on the namespace of a cluster with

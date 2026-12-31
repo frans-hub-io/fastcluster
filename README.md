@@ -71,10 +71,19 @@ out `login`. There is no release yet. Build the program with Rust 1.99:
 cargo install --locked --path console/cli
 ```
 
+## Good to know as a developer
+
+Finished Pods count: a cluster holds at most the Pods of its budget and 500 more that have ended. When that many are left, no new Pod
+starts, and an Event says so. Set `ttlSecondsAfterFinished` on Jobs, so that they and their Pods are removed, and delete failed and
+evicted Pods that you do not need any more.
+
 ## Requirements
 
 - Host Kubernetes 1.36 or 1.37. The tests run on 1.37.
 - Cilium. Other network plugins are not tested.
+
+[docs/host-requirements.md](docs/host-requirements.md) has the full list with a check for each requirement.
+[docs/conformance.md](docs/conformance.md) says what the virtual clusters support of Kubernetes, by the upstream conformance tests.
 
 ## Development
 

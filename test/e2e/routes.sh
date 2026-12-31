@@ -253,6 +253,7 @@ check "a Pod next to the Gateway does not" value_has TIMEOUT kubectl -n gateway 
 kubectl -n gateway delete pod stranger --now > /dev/null
 
 echo "== what the Gateway can reach"
+restart_gateway() { kubectl -n gateway rollout restart deploy/gateway-traefik && kubectl -n gateway rollout status deploy/gateway-traefik --timeout=180s; }
 pod_ip() { kubectl -n "vc-$1" get pods -o json | jq -r --arg name "$2" '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] == $name) | .status.podIP'; }
 app private > "$WORK/private.yaml"
 check "the second cluster has a Pod without a route" eventually apply_to vb "$WORK/private.yaml"
@@ -264,6 +265,15 @@ check "it answers inside its cluster" eventually vb exec other -- /agnhost conne
 kubectl -n gateway run twin --image="$TOOLS" --labels=app.kubernetes.io/name=traefik -- pause > /dev/null
 kubectl -n gateway wait pod twin --for=condition=Ready --timeout=180s > /dev/null
 from_gateway() { kubectl -n gateway exec twin -- /agnhost connect --timeout=3s "$1"; }
+kubectl create namespace e2e-outside > /dev/null
+kubectl -n e2e-outside run outside --image="$TOOLS" -- netexec --http-port=8080 > /dev/null
+kubectl -n e2e-outside wait pod outside --for=condition=Ready --timeout=180s > /dev/null
+outside=$(kubectl -n e2e-outside get pod outside -o jsonpath='{.status.podIP}')
+check "without a limit of its egress the Gateway reaches a Pod outside the clusters" eventually from_gateway "$outside:8080"
+kubectl apply -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
+check "with the policy of the example it does not" eventually value_has TIMEOUT from_gateway "$outside:8080"
+check "the Gateway starts with this policy" restart_gateway
+check "the application answers through it" long_wait value_is web get "web--$A.$DOMAIN" hostname
 check "a Pod with the labels of the Gateway reaches the routed port" eventually from_gateway "$web:8080"
 check "and the one of the second cluster" eventually from_gateway "$other:8080"
 check "no other port of the same Pod" value_has TIMEOUT from_gateway "$web:9090"
@@ -283,6 +293,8 @@ check "the feature is switched off" eventually value_is 0 host_routes "$B"
 check "the address of the second cluster is gone" eventually value_is 404 code "good--$B.$DOMAIN"
 check "the Gateway cannot connect to it any more" eventually value_has TIMEOUT from_gateway "$other:8080"
 kubectl -n gateway delete pod twin --now > /dev/null
+kubectl delete -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
+kubectl delete namespace e2e-outside --wait=false > /dev/null
 
 kubectl delete vc "$A" "$B" --wait=false > /dev/null
 upgrade --set appGateway.listener=,appGateway.domain=,appGateway.pods= > /dev/null

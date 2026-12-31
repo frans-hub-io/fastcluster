@@ -20,6 +20,7 @@ jobs:
       - run: make vet
       - run: make generate && git diff --exit-code
       - run: make test
+      - run: make load
       - run: make lint-chart
   e2e:
     runs-on: ubuntu-24.04
@@ -31,8 +32,8 @@ jobs:
           go-version: 1.27.5
       - name: Install kind
         run: |
-          curl -fsSLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
+          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
           sudo install kind /usr/local/bin/kind
       - run: make image
       - run: test/e2e/setup.sh
@@ -45,6 +46,29 @@ jobs:
       - run: test/e2e/warnings.sh
       - run: test/e2e/credentials.sh
       - run: test/e2e/routes.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get vc,pods,events -A || true
+          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
+  e2e-failures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.27.5
+      - name: Install kind
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
+          sudo install kind /usr/local/bin/kind
+      - run: make image
+      - run: test/e2e/setup.sh
+      - run: test/e2e/failures.sh
+      - run: test/e2e/identities.sh
+        if: success() || failure()
       - name: Diagnostics
         if: failure()
         run: |
@@ -149,8 +173,8 @@ jobs:
           go-version: 1.27.5
       - name: Install kind
         run: |
-          curl -fsSLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
+          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
           sudo install kind /usr/local/bin/kind
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - name: Build the console image
