@@ -594,9 +594,9 @@ time does not hold up the others, and arrives in its latest version. A Pod gets 
 NetworkPolicies, EndpointSlices, HTTPRoutes and changed Services. A new Pod starts when each of its copies is at least as new
 as the Pod. The API answers a new Service with the status 429 and a time, after which `kubectl` tries again by itself.
 
-Some writes count, but never wait: deletions, closing a Pod that a NetworkPolicy selects, the ServiceAccount tokens of running
+Some writes count, but never wait: the first deletion of an object, closing a Pod that a NetworkPolicy selects, the ServiceAccount tokens of running
 Pods and the record of the database. They make the others wait longer. When a changed NetworkPolicy has to wait, the host closes what the
-old one allowed until the new one is there. Opening a Pod again waits, so closing cannot be repeated without a turn. The metric
+old one allowed until the new one is there. Opening a Pod again and a shorter time to stop wait like other changes. The metric
 `fastcluster_syncer_copy_delays_total` counts the delays by kind, and `fastcluster_syncer_host_write_bytes` has the size of all
 writes.
 

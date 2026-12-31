@@ -14,7 +14,7 @@ All notable changes to FastCluster are documented here. The format follows
   Services have no external addresses, and its claims and workloads name no volumes of the host.
 - **A limit for writes.** The syncer of one cluster writes at most 32 MiB at once and 128 KiB per second after that to the host. New
   objects and changes above the limit arrive later, with the Event `CopyDelayed`, and a new Service gets the status 429 with the time to
-  try again. Deletions, the closing of Pods and the tokens of running Pods do not wait. The metrics
+  try again. The deletion and the closing of Pods and the tokens of running Pods do not wait. The metrics
   `fastcluster_syncer_copy_delays_total` and `fastcluster_syncer_host_write_bytes` show the delays and the writes.
 - **A limit for the size of a Pod.** A new Pod takes at most 128 KiB on the host. A larger one is refused, and the message names its
   largest part. Pods that run already go on.

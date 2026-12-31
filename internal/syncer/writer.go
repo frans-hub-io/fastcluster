@@ -20,15 +20,16 @@ import (
 
 // writer is the only way of the syncer to write to the host, so every write is paid for, whatever its kind. A write waits
 // for its turn unless its context is urgent: then the request is not sent, and the answer is a delayedError with the time to
-// come back. Nothing sleeps here. A delete never waits.
+// come back. Nothing sleeps here. A delete waits only when it is patient.
 type writer struct {
 	client.Client
 	budget *Budget
 }
 
 type writeOptions struct {
-	urgent bool
-	part   string
+	urgent  bool
+	patient bool
+	part    string
 }
 
 type writeOptionsKey struct{}
@@ -43,6 +44,14 @@ func optionsOf(ctx context.Context) writeOptions {
 func urgent(ctx context.Context) context.Context {
 	o := optionsOf(ctx)
 	o.urgent = true
+	return context.WithValue(ctx, writeOptionsKey{}, o)
+}
+
+// patient marks a delete that waits for its turn like a change: one that only shortens the time of an object that is
+// going already.
+func patient(ctx context.Context) context.Context {
+	o := optionsOf(ctx)
+	o.patient = true
 	return context.WithValue(ctx, writeOptionsKey{}, o)
 }
 
@@ -88,7 +97,10 @@ func (w writer) Patch(ctx context.Context, obj client.Object, patch client.Patch
 }
 
 func (w writer) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	return w.write(urgent(ctx), obj, func() error { return w.Client.Delete(ctx, obj, opts...) })
+	if !optionsOf(ctx).patient {
+		ctx = urgent(ctx)
+	}
+	return w.write(ctx, obj, func() error { return w.Client.Delete(ctx, obj, opts...) })
 }
 
 var errUnpaid = errors.New("this request has no price")

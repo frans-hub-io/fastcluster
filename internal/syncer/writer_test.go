@@ -29,8 +29,8 @@ import (
 // countWrites adds up the size of everything that the syncer writes to the host.
 func (w *world) countWrites() *atomic.Int64 {
 	var total atomic.Int64
-	w.refuse(func(verb string, obj client.Object, host bool) error {
-		if host && !strings.HasPrefix(verb, "delete") {
+	w.refuse(func(_ string, obj client.Object, host bool) error {
+		if host { // Deletions too: the host stores a Pod again when it begins to stop.
 			total.Add(int64(sizeOf(obj)))
 		}
 		return nil
@@ -296,6 +296,63 @@ func TestBusyPodsWriteAtALimitedRate(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// TestShorterTimesToStopWait: the first deletion of a Pod goes at once. Each shorter time after it is a change like others.
+func TestShorterTimesToStopWait(t *testing.T) {
+	w := newWorld(t)
+	const perSecond, burst, pods = 256 << 10, 1 << 20, 4
+	w.limit = newBudget(perSecond, burst)
+	written := w.countWrites()
+	w.start()
+	began := time.Now()
+	text := base64.StdEncoding.EncodeToString(random(60 << 10))
+	name := func(i int) string { return fmt.Sprintf("stops-%d", i) }
+	for i := range pods {
+		w.pod(name(i), func(p *corev1.Pod) { p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "TEXT", Value: text}} })
+		w.run(name(i))
+	}
+	last := make([]int64, pods)
+	var group sync.WaitGroup
+	for i := range pods {
+		group.Go(func() {
+			for grace := int64(translate.MaxGracePeriod); time.Since(began) < 12*time.Second; grace-- {
+				if w.virtual.Delete(t.Context(), w.virtualPod(name(i)), client.GracePeriodSeconds(grace)) == nil {
+					last[i] = grace
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+	w.eventually("the first deletions", func() bool {
+		for i := range pods {
+			if p := w.hostPod(name(i)); p == nil || p.DeletionTimestamp.IsZero() {
+				return false
+			}
+		}
+		return true
+	})
+	group.Wait()
+	bytes, elapsed := written.Load(), time.Since(began).Seconds()
+	most := burst + elapsed*perSecond + pods*(translate.MaxPodSize+16<<10)
+	t.Logf("%d KiB in %.0f s, at most %.0f", bytes>>10, elapsed, most/1024)
+	if float64(bytes) > most {
+		t.Error("more than the limit")
+	}
+	if !w.hasEvent(reasonDelayed, "written later") {
+		t.Error("nothing had to wait")
+	}
+	w.eventually("the last time", func() bool {
+		for i := range pods {
+			if p := w.hostPod(name(i)); p == nil || p.DeletionGracePeriodSeconds == nil || *p.DeletionGracePeriodSeconds != last[i] {
+				return false
+			}
+		}
+		return true
+	})
+	for i := range pods {
+		w.kubeletStop(name(i))
+	}
 }
 
 // TestOrdinaryChangesDoNotMeetTheLimit: an installation with many objects, and a rollout of 50 Pods.

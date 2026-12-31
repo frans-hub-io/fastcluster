@@ -469,7 +469,14 @@ func (r *PodReconciler) delete(ctx context.Context, virtual, host *corev1.Pod) (
 		if err := r.Guard.mayDelete(ctx, host, virtual, current, func() bool { return !current.DeletionTimestamp.IsZero() }); err != nil {
 			return ctrl.Result{}, err
 		}
+		if !host.DeletionTimestamp.IsZero() {
+			// The Pod is stopping already. A shorter time is a change like any other, and the host stores the whole Pod again.
+			ctx = patient(part(ctx, "period"))
+		}
 		err := r.Host.Delete(ctx, host, client.GracePeriodSeconds(grace), client.Preconditions{UID: &host.UID})
+		if wait, err := r.delayed(ctx, virtual, err); wait > 0 || err == nil {
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
