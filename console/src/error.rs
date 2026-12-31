@@ -9,6 +9,8 @@ pub enum ErrorCode {
     BadRequest,
     ConfirmationMismatch,
     Unauthorized,
+    /// The identity provider has not confirmed the person within the last hour.
+    SignInAgain,
     Forbidden,
     NoOwner,
     OwnerNotAllowed,
@@ -21,10 +23,12 @@ pub enum ErrorCode {
     AlreadyYours,
     LimitExceeded,
     TokenLimit,
+    RobotExists,
+    RobotLimit,
     UnknownProfile,
     TeamRequired,
     KubeconfigNotReady,
-    KubeconfigKindUnavailable,
+    ClustersOwned,
     PayloadTooLarge,
     UnsupportedMediaType,
     MisdirectedRequest,
@@ -52,13 +56,12 @@ impl ErrorCode {
             | OwnerNameNotSupported
             | UnknownProfile
             | TeamRequired => StatusCode::BAD_REQUEST,
-            Unauthorized => StatusCode::UNAUTHORIZED,
+            Unauthorized | SignInAgain => StatusCode::UNAUTHORIZED,
             Forbidden | NoOwner | OwnerNotAllowed | SignInRequired => StatusCode::FORBIDDEN,
             NotFound | SsoDisabled => StatusCode::NOT_FOUND,
             MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Conflict | NameTaken | AlreadyYours | LimitExceeded | TokenLimit
-            | KubeconfigNotReady => StatusCode::CONFLICT,
-            KubeconfigKindUnavailable => StatusCode::NOT_IMPLEMENTED,
+            Conflict | NameTaken | AlreadyYours | LimitExceeded | TokenLimit | RobotExists
+            | RobotLimit | KubeconfigNotReady | ClustersOwned => StatusCode::CONFLICT,
             PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,

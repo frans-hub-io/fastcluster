@@ -141,10 +141,14 @@ async fn a_member_a_lead_and_an_administrator_see_exactly_their_part() {
         let rows = r.body["clusters"].as_array().unwrap().clone();
         rows.iter().filter(|c| c["open"] == true).count()
     };
-    assert_eq!(
-        names(&seen.body["clusters"]).len(),
-        names(&all.body["clusters"]).len()
-    );
+    for name in [&a, &own] {
+        for r in [&seen, &all] {
+            assert!(
+                names(&r.body["clusters"]).contains(&name.as_str()),
+                "{name}"
+            );
+        }
+    }
     assert_eq!((open(&seen), open(&lead)), (0, 2), "{}", seen.text);
     assert_eq!(open(&all), names(&all.body["clusters"]).len());
     let path = format!("/api/v1/clusters/{a}");
@@ -175,7 +179,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     assert_eq!(app.create_in(&ann, &a, &app.pay).await.status, 201);
     assert_eq!(app.create(&ann, &own).await.status, 201);
     assert_eq!(app.create_in(&sam, &c, &app.ship).await.status, 201);
-    app.operator(&a, None, None).await;
+    app.operator(&a).await;
 
     let r = app.kubeconfig(&lead, &a).await;
     assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
@@ -187,7 +191,7 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     assert_eq!(view.status, 200, "{}", view.text);
     assert_eq!(
         view.body["actions"],
-        json!({"keep": true, "delete": true, "kubeconfig": false})
+        json!({"keep": true, "delete": true, "kubeconfig": false, "owner": ["Team", "Robot"]})
     );
     for name in [&own, &c] {
         for method in [Method::GET, Method::DELETE] {
@@ -372,17 +376,15 @@ async fn a_cluster_of_a_team_or_a_robot_counts_against_the_team_only() {
     let own = app.get("/api/v1/usage", &ann).await;
     assert_eq!(own.body["quota"]["granted"]["clusters"], 1, "{}", own.text);
     assert_eq!(names(&own.body["clusters"]), [mine.as_str()]);
+    let namesake = app.idp.jwt(&app.pay, &["dev"]);
     for name in [&shared, &robot] {
         for path in ["", "/kubeconfig"] {
             let url = format!("/api/v1/clusters/{name}{path}");
-            let r = if path.is_empty() {
-                app.get(&url, &ann).await
-            } else {
-                app.post(&url, &ann, json!({"kind": "temporary"})).await
-            };
+            let r = app.get(&url, &namesake).await;
             assert_eq!(r.status, 404, "a person named like the owner: {}", r.text);
         }
     }
+    let ann = app.idp.jwt(&app.pay, &["dev", "pay"]);
     let team = app
         .get(&format!("/api/v1/usage?scope=team:{}", app.pay), &lead)
         .await;

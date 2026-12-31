@@ -1,0 +1,679 @@
+//! Who a person is: the `sub` of the identity provider, with the name and groups that the provider last gave. Every use of
+//! a session or a personal token needs a confirmation by the provider that is at most an hour old.
+
+use std::time::Duration;
+
+use axum::http::{HeaderMap, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::DateTime;
+use franshub_access::{AuditEvent, AuditStore, Principal};
+use franshub_http::ApiError;
+use franshub_oidc::session::digest;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::db::Db;
+use crate::error::{ErrorCode, error, unavailable};
+use crate::model::Sensitive;
+use crate::provider::{Failure, Provider, Tokens};
+
+/// A confirmation is renewed when it is used after this time, so that a short outage of the provider goes unnoticed.
+const RENEW_AFTER: f64 = 20.0 * 60.0;
+/// The oldest confirmation that counts.
+const VALID_FOR: f64 = 60.0 * 60.0;
+/// How long a request waits for the renewal that another request has started.
+const WAIT: Duration = Duration::from_secs(6);
+/// The end of an attempt. Others start one after 30 seconds, or 10 seconds after one that has ended.
+const ATTEMPT: Duration = Duration::from_secs(20);
+const POLL: Duration = Duration::from_millis(200);
+/// Clocks of the provider and the console may differ by this much.
+const SKEW: i64 = 60;
+/// How often a bearer token is looked at: again when it made the account, and when the access of its person ends meanwhile.
+const NOTES: usize = 3;
+const MAX_SUBJECT: usize = 512;
+
+pub const SCHEMA: &[&str] = &[
+    "create table if not exists console_people (id uuid primary key, issuer text not null, subject text not null, name text not null, groups text[] not null default '{}', confirmed_at timestamptz, refresh_token text, tried_at timestamptz, trying boolean not null default false, unique (issuer, subject), unique (issuer, name))",
+    "create table if not exists console_sessions (key text primary key references platform_sessions (key) on delete cascade, person_id uuid not null references console_people (id) on delete cascade)",
+    "create index if not exists console_sessions_person on console_sessions (person_id)",
+    "create table if not exists console_access_ended (name text primary key, at timestamptz not null)",
+    "alter table console_token_grants add column if not exists person_id uuid references console_people (id) on delete cascade",
+    "create index if not exists console_token_grants_person on console_token_grants (person_id)",
+    "alter table console_people add column if not exists epoch bigint not null default 0",
+];
+
+macro_rules! people {
+    ($rest:literal) => {
+        concat!("select p.id, p.name, p.groups, p.epoch, p.refresh_token is not null as renewable, extract(epoch from now() - p.confirmed_at)::float8 as age, coalesce(p.tried_at > now() - case when p.trying then interval '30 seconds' else interval '10 seconds' end, false) as tried, p.trying from console_people p ", $rest)
+    };
+}
+
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub id: Uuid,
+    pub name: String,
+    pub groups: Vec<String>,
+    /// Counts the ends of access. A request that was let in with an older one creates no token and confirms nobody.
+    pub epoch: i64,
+    renewable: bool,
+    /// Seconds since the last confirmation.
+    age: Option<f64>,
+    /// Whether the provider was asked a moment ago, and whether that is still going on.
+    tried: bool,
+    trying: bool,
+}
+
+fn person(r: &sqlx::postgres::PgRow) -> sqlx::Result<Person> {
+    Ok(Person {
+        id: r.try_get("id")?,
+        name: r.try_get("name")?,
+        groups: r.try_get("groups")?,
+        epoch: r.try_get("epoch")?,
+        renewable: r.try_get("renewable")?,
+        age: r.try_get("age")?,
+        tried: r.try_get("tried")?,
+        trying: r.try_get("trying")?,
+    })
+}
+
+struct Claimed {
+    subject: String,
+    name: String,
+    token: Sensitive,
+}
+
+/// What a person signs in with, checked by the provider.
+pub struct SignedIn<'a> {
+    pub issuer: &'a str,
+    pub subject: &'a str,
+    pub name: &'a str,
+    pub groups: &'a [String],
+}
+
+/// A token of the person never has a group that the person has lost, not even when they get it back.
+async fn narrow(
+    tx: &mut Transaction<'static, Postgres>,
+    person: Uuid,
+    groups: &[String],
+) -> sqlx::Result<()> {
+    sqlx::query("update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where person_id = $1 and not groups <@ $2::text[]")
+        .bind(person)
+        .bind(groups)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Bearer tokens that the provider issued before this moment no longer count.
+async fn refuse_earlier(tx: &mut Transaction<'static, Postgres>, name: &str) -> sqlx::Result<()> {
+    sqlx::query("insert into console_access_ended (name, at) values ($1, now()) on conflict (name) do update set at = now()")
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+impl Db {
+    pub async fn person_by_id(&self, id: Uuid) -> sqlx::Result<Option<Person>> {
+        let row = sqlx::query(people!("where p.id = $1"))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.as_ref().map(person).transpose()
+    }
+
+    pub async fn person_by_subject(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> sqlx::Result<Option<Person>> {
+        let row = sqlx::query(people!("where p.issuer = $1 and p.subject = $2"))
+            .bind(issuer)
+            .bind(subject)
+            .fetch_optional(self.pool())
+            .await?;
+        row.as_ref().map(person).transpose()
+    }
+
+    async fn person_of_session(&self, issuer: &str, key: &str) -> sqlx::Result<Option<Person>> {
+        let row = sqlx::query(people!(
+            "join console_sessions s on s.person_id = p.id where p.issuer = $1 and s.key = $2"
+        ))
+        .bind(issuer)
+        .bind(key)
+        .fetch_optional(self.pool())
+        .await?;
+        row.as_ref().map(person).transpose()
+    }
+
+    async fn person_of_token(&self, issuer: &str, id: Uuid) -> sqlx::Result<Option<Person>> {
+        let row = sqlx::query(people!("where p.issuer = $1 and p.id = $2"))
+            .bind(issuer)
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.as_ref().map(person).transpose()
+    }
+
+    /// The first `sub` that comes with a name keeps it. `None` when the name belongs to somebody else. The second value
+    /// says whether the account took its name just now.
+    pub async fn known(&self, who: &SignedIn<'_>) -> sqlx::Result<Option<(Person, bool)>> {
+        if let Some(p) = self.person_by_subject(who.issuer, who.subject).await? {
+            return Ok(Some((p, false)));
+        }
+        let first = sqlx::query("insert into console_people (id, issuer, subject, name) values ($1, $2, $3, $4) on conflict do nothing")
+            .bind(Uuid::now_v7())
+            .bind(who.issuer)
+            .bind(who.subject)
+            .bind(who.name)
+            .execute(self.pool())
+            .await?
+            .rows_affected()
+            == 1;
+        let person = self.person_by_subject(who.issuer, who.subject).await?;
+        Ok(person.map(|p| (p, first)))
+    }
+
+    /// Records a sign-in in the browser. `None` when the name was released a moment ago.
+    pub async fn sign_in(
+        &self,
+        person: Uuid,
+        groups: &[String],
+        refresh: Option<&Sensitive>,
+    ) -> sqlx::Result<Option<Person>> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false where id = $1")
+            .bind(person)
+            .bind(groups)
+            .bind(refresh.map(Sensitive::expose))
+            .execute(&mut *tx)
+            .await?;
+        narrow(&mut tx, person, groups).await?;
+        tx.commit().await?;
+        self.person_by_id(person).await
+    }
+
+    pub async fn bind_session(&self, session: &str, person: Uuid) -> sqlx::Result<()> {
+        let mut tx = self.pool().begin().await?;
+        // The person before the session, in the order of the release of a name.
+        sqlx::query("select 1 from console_people where id = $1 for key share")
+            .bind(person)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("insert into console_sessions (key, person_id) values ($1, $2)")
+            .bind(digest(session))
+            .bind(person)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    }
+
+    /// Records what a bearer token with a groups claim says, unless something newer is known or the access has ended.
+    async fn note_bearer(&self, p: &Person, groups: &[String], iat: i64) -> sqlx::Result<()> {
+        let mut tx = self.pool().begin().await?;
+        let changed = sqlx::query("update console_people set groups = $2, confirmed_at = greatest(confirmed_at, to_timestamp($3)) where id = $1 and epoch = $4 and (confirmed_at is null or to_timestamp($3) > confirmed_at or (to_timestamp($3) >= date_trunc('second', confirmed_at) and groups <> $2))")
+            .bind(p.id)
+            .bind(groups)
+            .bind(iat as f64)
+            .bind(p.epoch)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if changed > 0 {
+            narrow(&mut tx, p.id, groups).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn access_ended(&self, name: &str) -> sqlx::Result<Option<DateTime<chrono::Utc>>> {
+        sqlx::query_scalar("select at from console_access_ended where name = $1")
+            .bind(name)
+            .fetch_optional(self.pool())
+            .await
+    }
+
+    /// The refresh token, for one request at a time on all replicas: many providers accept each only once.
+    async fn claim_renewal(&self, id: Uuid) -> sqlx::Result<Option<Claimed>> {
+        let row = sqlx::query("update console_people set tried_at = now(), trying = true where id = $1 and refresh_token is not null and (tried_at is null or tried_at <= now() - case when trying then interval '30 seconds' else interval '10 seconds' end) returning subject, name, refresh_token")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.map(|r| {
+            Ok(Claimed {
+                subject: r.try_get("subject")?,
+                name: r.try_get("name")?,
+                token: Sensitive::new(r.try_get("refresh_token")?),
+            })
+        })
+        .transpose()
+    }
+
+    /// Stores the end of a renewal, unless the person has signed in or lost their access in the meantime.
+    async fn finish_renewal(
+        &self,
+        id: Uuid,
+        Claimed {
+            name, token: old, ..
+        }: &Claimed,
+        end: &End,
+    ) -> sqlx::Result<bool> {
+        let (groups, refresh, ended) = match end {
+            End::Confirmed { groups, refresh } => (Some(groups), refresh.as_ref(), false),
+            End::Refused(_) => (None, None, true),
+            End::Unread { refresh, .. } => (None, refresh.as_ref(), false),
+        };
+        let mut tx = self.pool().begin().await?;
+        let done = sqlx::query("update console_people set trying = false, refresh_token = $3, groups = coalesce($4, groups), epoch = epoch + case when $5 then 1 else 0 end, confirmed_at = case when $5 then null when $4::text[] is null then confirmed_at else now() end where id = $1 and refresh_token = $2")
+            .bind(id)
+            .bind(old.expose())
+            .bind(refresh.map(Sensitive::expose))
+            .bind(groups)
+            .bind(ended)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+        if let Some(groups) = groups
+            && done
+        {
+            narrow(&mut tx, id, groups).await?;
+        }
+        if ended && done {
+            refuse_earlier(&mut tx, name).await?;
+        }
+        tx.commit().await?;
+        Ok(done)
+    }
+
+    /// Ends the sessions of a person and refuses every bearer token of theirs that exists now.
+    pub async fn end_sessions(&self, name: &str) -> sqlx::Result<u64> {
+        const END: &str = "update console_people set refresh_token = null, confirmed_at = null, epoch = epoch + 1 where name = $1";
+        let mut tx = self.pool().begin().await?;
+        // Everything that changes a person locks this row first. The creation of a token holds it too, so afterwards the
+        // token is there to be revoked, or it is refused because of the new epoch.
+        let found = sqlx::query(END).bind(name).execute(&mut *tx).await?;
+        refuse_earlier(&mut tx, name).await?;
+        let ended = sqlx::query("delete from platform_sessions where name = $1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        // An account that a bearer token made meanwhile did not see the mark yet.
+        if found.rows_affected() == 0 {
+            sqlx::query(END).bind(name).execute(self.pool()).await?;
+        }
+        Ok(ended)
+    }
+
+    /// From now on no request that is under way creates a token for this person.
+    pub async fn stop_new_tokens(&self, person: &str) -> sqlx::Result<()> {
+        sqlx::query("update console_people set epoch = epoch + 1 where name = $1")
+            .bind(person)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// The same for a robot.
+    pub async fn stop_new_robot_tokens(&self, robot: Uuid) -> sqlx::Result<()> {
+        sqlx::query("update console_robots set epoch = epoch + 1 where id = $1")
+            .bind(robot)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn people(&self) -> sqlx::Result<Vec<String>> {
+        sqlx::query_scalar("select distinct name from console_people")
+            .fetch_all(self.pool())
+            .await
+    }
+
+    /// Forgets who had this name. Their sessions and tokens go with it, and their bearer tokens no longer count.
+    pub async fn release_name(&self, name: &str) -> sqlx::Result<bool> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("select 1 from console_people where name = $1 for update")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        refuse_earlier(&mut tx, name).await?;
+        // A logout deletes the session and then what hangs on it, so the sessions go before the person here too.
+        sqlx::query("delete from platform_sessions where name = $1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        let released = sqlx::query("delete from console_people where name = $1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        tx.commit().await?;
+        Ok(released)
+    }
+
+    /// Drops refresh tokens that nothing needs any more, and marks that are older than any bearer token that counts.
+    pub async fn purge_people(&self) -> sqlx::Result<()> {
+        sqlx::query("update console_people p set refresh_token = null where p.refresh_token is not null and (p.confirmed_at is null or p.confirmed_at < now() - interval '1 hour') and not exists (select 1 from console_sessions s join platform_sessions l on l.key = s.key where s.person_id = p.id and l.expires_at > now()) and not exists (select 1 from console_token_grants g join platform_api_tokens t on t.id = g.token_id where g.person_id = p.id and t.revoked_at is null and t.expires_at > now())")
+            .execute(self.pool())
+            .await?;
+        sqlx::query("delete from console_access_ended where at < now() - interval '1 day'")
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+}
+
+/// How asking the provider again ended.
+enum End {
+    Confirmed {
+        groups: Vec<String>,
+        refresh: Option<Sensitive>,
+    },
+    /// The provider no longer vouches for the person.
+    Refused(String),
+    /// Nothing was learnt about the person. The refresh token to try next is kept.
+    Unread {
+        refresh: Option<Sensitive>,
+        error: anyhow::Error,
+    },
+}
+
+/// The name and the groups, from the ID token and, for what it lacks, from the userinfo endpoint.
+pub async fn read(
+    provider: &Provider,
+    claims: &serde_json::Map<String, Value>,
+    tokens: &Tokens,
+    subject: &str,
+) -> anyhow::Result<(Option<String>, Vec<String>)> {
+    let (mut name, mut groups) = provider.oidc.identity(claims);
+    if (name.is_none() || groups.is_none())
+        && let Some(info) = provider.userinfo(tokens, subject).await?
+    {
+        let (n, g) = provider.oidc.identity(&info);
+        name = name.or(n);
+        groups = groups.or(g);
+    }
+    Ok((name, groups.unwrap_or_default()))
+}
+
+fn nonce(token: &str) -> Option<String> {
+    let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    let claims: Value = serde_json::from_slice(&claims).ok()?;
+    Some(claims.get("nonce")?.as_str()?.to_string())
+}
+
+async fn ask(provider: &Provider, claimed: &Claimed) -> End {
+    let keep = || Some(Sensitive::new(claimed.token.expose().to_string()));
+    let mut tokens = match provider.refresh(&claimed.token).await {
+        Ok(tokens) => tokens,
+        Err(Failure::Refused(code)) => return End::Refused(code),
+        Err(Failure::Unavailable(error)) => {
+            return End::Unread {
+                refresh: keep(),
+                error,
+            };
+        }
+    };
+    let refresh = tokens.refresh.take().or_else(keep);
+    let subject = claimed.subject.as_str();
+    let groups = match &tokens.id {
+        Some(id) => {
+            let client = &provider.settings().client_id;
+            // Some providers repeat the nonce of the sign-in and some leave it out. It protects the way through the
+            // browser, and this answer came from the token endpoint itself.
+            let nonce = nonce(id);
+            match provider
+                .oidc
+                .validate(id, client, nonce.as_deref(), true)
+                .await
+            {
+                Ok(claims) if claims.get("sub").and_then(Value::as_str) != Some(subject) => {
+                    return End::Refused("another_subject".into());
+                }
+                Ok(claims) => read(provider, &claims, &tokens, subject)
+                    .await
+                    .map(|(_, groups)| groups),
+                Err(e) => Err(anyhow::anyhow!("ID token rejected: {e}")),
+            }
+        }
+        None => match provider.userinfo(&tokens, subject).await {
+            Ok(Some(info)) => Ok(provider.oidc.identity(&info).1.unwrap_or_default()),
+            Ok(None) => {
+                return End::Unread {
+                    refresh: None,
+                    error: anyhow::anyhow!("a refresh gives neither an ID token nor userinfo"),
+                };
+            }
+            Err(e) => Err(e),
+        },
+    };
+    match groups {
+        Ok(groups) => End::Confirmed { groups, refresh },
+        Err(error) => End::Unread { refresh, error },
+    }
+}
+
+async fn renew(s: &AppState, provider: &Provider, id: Uuid) -> sqlx::Result<()> {
+    let Some(claimed) = s.db.claim_renewal(id).await? else {
+        return Ok(());
+    };
+    let end = tokio::time::timeout(ATTEMPT, ask(provider, &claimed)).await;
+    let end = end.unwrap_or_else(|_| End::Unread {
+        refresh: Some(Sensitive::new(claimed.token.expose().to_string())),
+        error: anyhow::anyhow!("no answer in time"),
+    });
+    let stored = s.db.finish_renewal(id, &claimed, &end).await?;
+    let result = match &end {
+        End::Confirmed { .. } => "confirmed",
+        End::Refused(_) => "refused",
+        End::Unread { .. } => "unavailable",
+    };
+    metrics::counter!("fastcluster_console_confirmations_total", "result" => result).increment(1);
+    match end {
+        End::Refused(code) if stored => {
+            let event = AuditEvent::anonymous(
+                &claimed.name,
+                Some("user"),
+                "auth.unconfirmed",
+                json!({"reason": code}),
+            );
+            let _ = s.audit.append(&event).await;
+        }
+        End::Unread { error, .. } => {
+            tracing::warn!(error = %format!("{error:#}"), "the identity provider did not confirm a person");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn store_failed(e: sqlx::Error) -> ApiError {
+    tracing::error!(error = %e, "reading a person failed");
+    unavailable("authentication")
+}
+
+fn sign_in_again() -> ApiError {
+    error(
+        ErrorCode::SignInAgain,
+        "sign in to the console in a browser again: the identity provider has not confirmed this person within the last hour",
+    )
+}
+
+/// The person as the provider described them at most an hour ago.
+async fn confirm(s: &AppState, mut person: Person) -> Result<Person, ApiError> {
+    let within = |p: &Person, seconds: f64| p.age.is_some_and(|a| a < seconds);
+    let provider = s.provider.as_ref().ok_or_else(sign_in_again)?;
+    let deadline = Instant::now() + WAIT;
+    let mut asked = false;
+    let epoch = person.epoch;
+    while !within(&person, RENEW_AFTER) {
+        let valid = within(&person, VALID_FOR);
+        if !person.renewable {
+            return if valid {
+                Ok(person)
+            } else {
+                Err(sign_in_again())
+            };
+        }
+        if !person.tried && !asked {
+            asked = true;
+            // It goes on when the caller leaves, because the old refresh token may be spent already.
+            let (state, provider, id) = (s.clone(), provider.clone(), person.id);
+            let done = tokio::spawn(async move { renew(&state, &provider, id).await }).await;
+            if !matches!(done, Ok(Ok(()))) {
+                return Err(unavailable("authentication"));
+            }
+        } else if valid {
+            return Ok(person);
+        } else if !person.trying || Instant::now() >= deadline {
+            return Err(unavailable("the identity provider"));
+        } else {
+            tokio::time::sleep(POLL).await;
+        }
+        let read = s.db.person_by_id(person.id).await.map_err(store_failed)?;
+        person = read.ok_or_else(ApiError::unauthorized)?;
+        person.epoch = epoch;
+    }
+    Ok(person)
+}
+
+/// Records which account took a name that nobody had.
+pub async fn note_account(s: &AppState, who: &SignedIn<'_>, auth: &str) {
+    let detail = json!({"sub": who.subject, "auth": auth});
+    let event = AuditEvent::anonymous(who.name, Some("user"), "auth.account", detail);
+    let _ = s.audit.append(&event).await;
+}
+
+fn issuer(s: &AppState) -> Result<&str, ApiError> {
+    let provider = s.provider.as_ref().ok_or_else(sign_in_again)?;
+    Ok(&provider.settings().issuer)
+}
+
+pub fn principal(s: &AppState, name: &str, groups: &[String]) -> Result<Principal, ApiError> {
+    s.platform
+        .policy()
+        .user_principal(name, groups)
+        .ok_or_else(|| {
+            error(
+                ErrorCode::Forbidden,
+                "no access: no binding applies to the user or its groups",
+            )
+        })
+}
+
+/// The person of a browser session that the platform has accepted.
+pub async fn of_session(
+    s: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Person, Principal), ApiError> {
+    let id = s.oidc.as_ref().and_then(|o| o.oidc.session_id(headers));
+    let key = digest(id.ok_or_else(ApiError::unauthorized)?);
+    let found = s.db.person_of_session(issuer(s)?, &key).await;
+    let found = found
+        .map_err(store_failed)?
+        .ok_or_else(ApiError::unauthorized)?;
+    let person = confirm(s, found).await?;
+    let principal = principal(s, &person.name, &person.groups)?;
+    Ok((person, principal))
+}
+
+/// The person behind a personal token.
+pub async fn of_token(s: &AppState, person: Option<Uuid>) -> Result<Person, ApiError> {
+    let id = person.ok_or_else(ApiError::unauthorized)?;
+    let found = s.db.person_of_token(issuer(s)?, id).await;
+    let found = found
+        .map_err(store_failed)?
+        .ok_or_else(ApiError::unauthorized)?;
+    confirm(s, found).await
+}
+
+pub fn subject(claims: &serde_json::Map<String, Value>) -> Option<&str> {
+    claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|s| (1..=MAX_SUBJECT).contains(&s.len()) && !s.chars().any(char::is_control))
+}
+
+/// The person of a bearer token that the platform has accepted. Its issue is the confirmation, so it counts for an hour,
+/// whatever its own end.
+pub async fn of_bearer(s: &AppState, headers: &HeaderMap) -> Result<(Person, Principal), ApiError> {
+    let issuer = issuer(s)?;
+    let provider = s.provider.as_ref().ok_or_else(ApiError::unauthorized)?;
+    let audience = provider.settings().api_audience.as_deref();
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .map(|(_, token)| token.trim());
+    let (Some(audience), Some(token)) = (audience, token) else {
+        return Err(ApiError::unauthorized());
+    };
+    let claims = provider.oidc.validate(token, audience, None, false).await;
+    let claims = claims.map_err(|_| ApiError::unauthorized())?;
+    let subject = subject(&claims).ok_or_else(ApiError::unauthorized)?;
+    let iat = claims.get("iat").and_then(Value::as_f64);
+    let iat = iat.ok_or_else(ApiError::unauthorized)? as i64;
+    let now = chrono::Utc::now().timestamp();
+    if iat > now + SKEW || now - iat >= VALID_FOR as i64 {
+        return Err(ApiError::unauthorized());
+    }
+    let (name, groups) = provider.oidc.identity(&claims);
+    for _ in 0..NOTES {
+        let account = s.db.person_by_subject(issuer, subject).await;
+        let account = account.map_err(store_failed)?;
+        let name = account.as_ref().map(|p| &p.name).or(name.as_ref());
+        // The first name of an account is for good, so it never comes from a token that does not say it.
+        let name = name.ok_or_else(|| {
+            error(
+                ErrorCode::Forbidden,
+                "this bearer token has no user name; sign in to the console in a browser once",
+            )
+        })?;
+        let ended = s.db.access_ended(name).await.map_err(store_failed)?;
+        if ended.is_some_and(|at| iat <= at.timestamp() + SKEW) {
+            return Err(ApiError::unauthorized());
+        }
+        let Some(mut person) = account else {
+            let who = SignedIn {
+                issuer,
+                subject,
+                name,
+                groups: &[],
+            };
+            let known = s.db.known(&who).await.map_err(store_failed)?;
+            let (_, first) = known.ok_or_else(|| {
+                error(
+                    ErrorCode::Forbidden,
+                    "this user name belongs to another account of the identity provider",
+                )
+            })?;
+            if first {
+                note_account(s, &who, "bearer").await;
+            }
+            continue;
+        };
+        match &groups {
+            Some(groups) => {
+                let noted = s.db.note_bearer(&person, groups, iat.min(now)).await;
+                noted.map_err(store_failed)?;
+                let read = s.db.person_by_id(person.id).await.map_err(store_failed)?;
+                let read = read.ok_or_else(ApiError::unauthorized)?;
+                if read.epoch != person.epoch {
+                    continue;
+                }
+                person = read;
+            }
+            // Without the claim the token gives no groups, and it confirms nothing for other credentials.
+            None => person.groups.clear(),
+        }
+        let principal = principal(s, &person.name, &person.groups)?;
+        return Ok((person, principal));
+    }
+    Err(unavailable("authentication"))
+}

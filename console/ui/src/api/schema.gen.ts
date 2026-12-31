@@ -48,7 +48,7 @@ export interface paths {
         /** @description Clusters the caller may see, ordered by name. staleSince is set when the console has lost sight of the clusters for more than a minute. limit is 1 to 500, default 100; after is the next value of the previous page. Needs clusters:read. */
         get: operations["list_clusters"];
         put?: never;
-        /** @description Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create. */
+        /** @description Creates a cluster from a profile. The caller becomes the owner. owner can name the team instead ({"kind": "Team"}), whose members can then all use the cluster; any other owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the team and, when a person owns it, against that person; the configuration can require a team. A cluster of a robot is always in its team. Needs clusters:create. */
         post: operations["create_cluster"];
         delete?: never;
         options?: never;
@@ -69,6 +69,23 @@ export interface paths {
         post?: never;
         /** @description Starts deletion. volumes of the cluster says whether its volumes and database are deleted for good (Delete) or kept (Retain), which keeps the name taken. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:delete. */
         delete: operations["delete_cluster"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clusters/{name}/credential": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect. */
+        post: operations["issue_credential"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -115,10 +132,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** @description The kubeconfig of your own cluster, or of one that your team or one of its robots owns. It holds no secret: it has the address and the certificate authority of the cluster, and kubectl runs `fastcluster credential` to connect. Needs clusters:connect. */
+        get: operations["kubeconfig"];
         put?: never;
-        /** @description The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable. */
-        post: operations["kubeconfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clusters/{name}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Gives the cluster to another owner. A cluster without a team can be given to one by name and then stays in it for good; otherwise the team never changes. The owner can hand it over to its team, or to one of theirs when it has none, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person. It must fit the limits of a person or team that it did not count against before. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update. */
+        put: operations["change_owner"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -149,11 +183,62 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name. */
+        /** @description The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing, and for a robot, which robot names instead. ownerSupported is false when the cluster resource rejects the name. */
         get: operations["me"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin. */
+        get: operations["list_people"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin. */
+        delete: operations["end_access"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin. */
+        delete: operations["release_name"];
         options?: never;
         head?: never;
         patch?: never;
@@ -166,10 +251,62 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Profiles, the limits per owner, and what the caller uses and has left. Needs clusters:read. */
+        /** @description Profiles, the limits per owner, and what the caller uses and has left; for a robot the limits of its team. Needs clusters:read. */
         get: operations["profiles"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/robots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The robots of the teams that the caller leads, or of every team for an administrator, with their tokens and clusters. Empty for everybody else. */
+        get: operations["list_robots"];
+        put?: never;
+        /** @description Creates a robot: a principal of a team that is not a person. Its name is unique in the team. Only for a signed-in lead of the team or administrator. */
+        post: operations["create_robot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/robots/{team}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Deletes a robot. Its tokens end at the next request. Its clusters stay: the members of the team can use them, a lead can give them to another owner, and a new robot of the same name owns them again. For a lead of the team or an administrator. */
+        delete: operations["delete_robot"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/robots/{team}/{name}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates a token that acts for the robot. It works only in the team of the robot and only on clusters that the robot owns. It can carry clusters:read, clusters:create, clusters:update, clusters:delete and clusters:connect. The value is returned once. Only for a signed-in lead of the team or administrator. */
+        post: operations["create_robot_token"];
         delete?: never;
         options?: never;
         head?: never;
@@ -200,12 +337,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Your tokens; all tokens with tokens:admin. Needs tokens:read. */
+        /** @description Your tokens; those of everybody with tokens:admin. Tokens of robots are listed with the robots. Needs tokens:read. */
         get: operations["list_tokens"];
         put?: never;
         /** @description Creates a token that acts for you with a subset of your permissions. It cannot carry clusters:admin, tokens:admin, audit:read, usage:read or teams:lead. Only for a signed-in person. The value is returned once. Needs tokens:write. */
         post: operations["create_token"];
-        /** @description Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write. */
+        /** @description Revokes every active token of one person or robot: your own with tokens:write, those of a robot that you manage, or any with tokens:admin. */
         delete: operations["revoke_tokens"];
         options?: never;
         head?: never;
@@ -222,7 +359,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Revokes a token: your own, or any with tokens:admin. Needs tokens:write. */
+        /** @description Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin. */
         delete: operations["revoke_token"];
         options?: never;
         head?: never;
@@ -236,7 +373,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404. */
+        /** @description Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default; for a robot its team), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404. */
         get: operations["usage_report"];
         put?: never;
         post?: never;
@@ -250,10 +387,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description owner lists the kinds of owner that the caller may give the cluster to. */
         Actions: {
             delete: boolean;
             keep: boolean;
             kubeconfig: boolean;
+            owner: components["schemas"]["OwnerKind"][];
         };
         AuditList: {
             items: components["schemas"]["AuditRecord"][];
@@ -349,9 +488,14 @@ export interface components {
         CreateCluster: {
             kubernetesVersion?: string | null;
             name: string;
-            owner?: string | null;
+            owner?: components["schemas"]["OwnerRef"] | null;
             profile: string;
             team?: string | null;
+        };
+        CreateRobot: {
+            description?: string | null;
+            name: string;
+            team: string;
         };
         CreateToken: {
             description?: string | null;
@@ -364,13 +508,26 @@ export interface components {
             info: components["schemas"]["Token"];
             token: string;
         };
+        Credential: {
+            /** Format: date-time */
+            expiresAt: string;
+            token: string;
+        };
+        /** @description tokens counts those of the person; robotTokens are those that the person created for robots. */
+        EndedAccess: {
+            robotTokens: components["schemas"]["RevokedRobotToken"][];
+            /** Format: int64 */
+            sessions: number;
+            /** Format: int64 */
+            tokens: number;
+        };
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];
             details?: Record<string, never> | null;
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "kubeconfig_kind_unavailable" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -385,7 +542,6 @@ export interface components {
         Features: {
             /** @description Whether keeping a cluster has an effect that is worth showing. */
             keep: boolean;
-            kubeconfig: components["schemas"]["KubeconfigFeatures"];
             mcp: boolean;
             oidc: boolean;
         };
@@ -404,19 +560,7 @@ export interface components {
             version: string;
         };
         Kubeconfig: {
-            /** Format: date-time */
-            expiresAt: string;
-            kind: components["schemas"]["KubeconfigKind"];
             kubeconfig: string;
-        };
-        KubeconfigFeatures: {
-            signin: boolean;
-            temporary: boolean;
-        };
-        /** @enum {string} */
-        KubeconfigKind: "signin" | "temporary";
-        KubeconfigRequest: {
-            kind: components["schemas"]["KubeconfigKind"];
         };
         /** @enum {string} */
         LimitKind: "owner" | "team";
@@ -436,6 +580,7 @@ export interface components {
             owner?: string | null;
             ownerSupported: boolean;
             permissions: components["schemas"]["MePermissions"];
+            robot?: components["schemas"]["RobotRef"] | null;
             roles: string[];
         };
         /**
@@ -462,10 +607,38 @@ export interface components {
         OriginKind: "default" | "configuration";
         /** @enum {string} */
         OwnerKind: "User" | "Team" | "Robot";
+        /**
+         * @description The owner of a cluster. A team is always the team of the cluster, so its name is needed only for a cluster that has no
+         *     team yet; a robot is one of the robots of that team.
+         */
+        OwnerRef: {
+            kind: components["schemas"]["OwnerKind"];
+            name?: string | null;
+        };
         PermissionChoice: {
             default: boolean;
             description: string;
             name: string;
+        };
+        /**
+         * @description What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,
+         *     the clusters they own.
+         */
+        Person: {
+            /** @description Whether an account of the identity provider holds the name. */
+            account: boolean;
+            /** Format: int64 */
+            clusters: number;
+            name: string;
+            /** Format: int64 */
+            robotTokens: number;
+            /** Format: int64 */
+            sessions: number;
+            /** Format: int64 */
+            tokens: number;
+        };
+        PersonList: {
+            items: components["schemas"]["Person"][];
         };
         Profile: {
             budget: components["schemas"]["Budget"];
@@ -504,8 +677,40 @@ export interface components {
             memory: string;
             storage: string;
         };
+        RevokedRobotToken: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            robot: components["schemas"]["RobotRef"];
+        };
         RevokedTokens: {
             revoked: number;
+        };
+        /**
+         * @description clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
+         *     its tokens do not work then. grantable is what the caller can put into a new token of the robot.
+         */
+        Robot: {
+            clusters: string[];
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            description?: string | null;
+            grantable: string[];
+            known: boolean;
+            name: string;
+            team: string;
+            tokens: components["schemas"]["Token"][];
+        };
+        /** @description teams are those in which the caller manages robots; permissions is what a token of a robot can carry. */
+        RobotList: {
+            items: components["schemas"]["Robot"][];
+            permissions: components["schemas"]["PermissionChoice"][];
+            teams: string[];
+        };
+        RobotRef: {
+            name: string;
+            team: string;
         };
         StorageClass: {
             default?: boolean;
@@ -533,6 +738,8 @@ export interface components {
         Token: {
             /** Format: date-time */
             createdAt: string;
+            /** @description The person who created it. A robot has tokens of several people. */
+            createdBy: string;
             description?: string | null;
             /** Format: date-time */
             expiresAt: string;
@@ -790,7 +997,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description not_found: the team */
+            /** @description not_found: the team or the robot */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -940,6 +1147,87 @@ export interface operations {
             };
         };
     };
+    issue_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            /** @description owner_name_not_supported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, sign_in_again */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, no_owner */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the cluster is being deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     cluster_events: {
         parameters: {
             query?: never;
@@ -1056,11 +1344,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["KubeconfigRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {
@@ -1068,14 +1352,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Kubeconfig"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             401: {
@@ -1111,8 +1387,76 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description kubeconfig_kind_unavailable */
-            501: {
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    change_owner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnerRef"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cluster"];
+                };
+            };
+            /** @description bad_request, team_required (the cluster has no team and none is named), owner_name_not_supported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, owner_not_allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: the cluster, the team or the robot */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description limit_exceeded, conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1192,6 +1536,155 @@ export interface operations {
             };
         };
     };
+    list_people: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    end_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndedAccess"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    release_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Released */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description clusters_owned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     profiles: {
         parameters: {
             query?: never;
@@ -1226,6 +1719,220 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_robots: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRobot"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Robot"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, sign_in_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found: the team */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description robot_exists, robot_limit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_robot_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden, sign_in_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description token_limit */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1366,6 +2073,8 @@ export interface operations {
         parameters: {
             query: {
                 owner: string;
+                /** @description `User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it. */
+                kind?: components["schemas"]["OwnerKind"];
             };
             header?: never;
             path?: never;

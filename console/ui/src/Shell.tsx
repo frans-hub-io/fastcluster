@@ -1,11 +1,11 @@
 import { AppShellLayout, useMe, type CommandItem, type NavItem } from '@franshub/ui-shell';
 import { Anchor } from '@mantine/core';
-import { IconChartBar, IconGauge, IconInfoCircle, IconKey, IconListSearch, IconStack2 } from '@tabler/icons-react';
+import { IconChartBar, IconGauge, IconInfoCircle, IconKey, IconListSearch, IconRobot, IconStack2, IconUsers } from '@tabler/icons-react';
 import { useMemo, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useInfo } from './api/hooks';
 import { ClusterMark } from './components/ClusterMark';
-import { anywhere } from './lib/access';
+import { anywhere, managesPeople, managesRobots } from './lib/access';
 import { DOCS_URL } from './lib/links';
 
 function Footer() {
@@ -33,6 +33,8 @@ export function Shell({ children }: { children: ReactNode }) {
       { label: 'Clusters', href: '/', icon: <IconStack2 size={18} />, active: path === '/' || path === '/new' || path.startsWith('/clusters/') },
       { label: 'Usage', href: '/usage', icon: <IconChartBar size={18} />, active: path === '/usage' }] : []),
       ...(anywhere(me, 'tokens:read') ? [{ label: 'Tokens', href: '/tokens', icon: <IconKey size={18} />, active: path === '/tokens' }] : []),
+      ...(managesRobots(me) ? [{ label: 'Robots', href: '/robots', icon: <IconRobot size={18} />, active: path === '/robots' }] : []),
+      ...(managesPeople(me) ? [{ label: 'People', href: '/people', icon: <IconUsers size={18} />, active: path.startsWith('/people') }] : []),
       { label: 'Audit', href: '/audit', permission: 'audit:read', icon: <IconListSearch size={18} />, active: path === '/audit' },
       { label: 'About', href: '/about', icon: <IconInfoCircle size={18} />, active: path === '/about' },
     ],

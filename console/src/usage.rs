@@ -57,6 +57,13 @@ fn scope(
     match raw.unwrap_or("me") {
         "me" => {
             caller.require_anywhere(CLUSTERS_READ)?;
+            // What a robot owns counts against its team.
+            if let Some(robot) = &caller.robot {
+                return Ok(Scope::Team {
+                    name: robot.team.clone(),
+                    members: false,
+                });
+            }
             caller.person.clone().map(Scope::Owner).ok_or_else(|| {
                 error(
                     ErrorCode::NoOwner,

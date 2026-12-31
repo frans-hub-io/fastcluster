@@ -231,7 +231,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Creates a cluster from a profile. The server sets the owner; owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the owner and the team; the configuration can require a team. Needs clusters:create.",
+        "description": "Creates a cluster from a profile. The caller becomes the owner. owner can name the team instead ({\"kind\": \"Team\"}), whose members can then all use the cluster; any other owner is accepted only from a signed-in administrator. team needs clusters:create in that team, and the cluster then counts against the team and, when a person owns it, against that person; the configuration can require a team. A cluster of a robot is always in its team. Needs clusters:create.",
         "operationId": "create_cluster",
         "requestBody": {
           "content": {
@@ -283,7 +283,7 @@
             }
           },
           "404": {
-            "description": "not_found: the team",
+            "description": "not_found: the team or the robot",
             "content": {
               "application/json": {
                 "schema": {
@@ -457,6 +457,103 @@
         }
       }
     },
+    "/api/v1/clusters/{name}/credential": {
+      "post": {
+        "tags": [
+          "clusters"
+        ],
+        "description": "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
+        "operationId": "issue_credential",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "owner_name_not_supported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized, sign_in_again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, no_owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the cluster is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clusters/{name}/events": {
       "get": {
         "tags": [
@@ -591,11 +688,11 @@
       }
     },
     "/api/v1/clusters/{name}/kubeconfig": {
-      "post": {
+      "get": {
         "tags": [
           "clusters"
         ],
-        "description": "The kubeconfig of your own cluster. Needs clusters:connect. The answer is not cacheable.",
+        "description": "The kubeconfig of your own cluster, or of one that your team or one of its robots owns. It holds no secret: it has the address and the certificate authority of the cluster, and kubectl runs `fastcluster credential` to connect. Needs clusters:connect.",
         "operationId": "kubeconfig",
         "parameters": [
           {
@@ -607,31 +704,12 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/KubeconfigRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Kubeconfig"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -673,8 +751,96 @@
               }
             }
           },
-          "501": {
-            "description": "kubeconfig_kind_unavailable",
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clusters/{name}/owner": {
+      "put": {
+        "tags": [
+          "clusters"
+        ],
+        "description": "Gives the cluster to another owner. A cluster without a team can be given to one by name and then stays in it for good; otherwise the team never changes. The owner can hand it over to its team, or to one of theirs when it has none, where they may create clusters; a lead can give it to the team or one of its robots; a signed-in administrator also to any person. It must fit the limits of a person or team that it did not count against before. actions.owner of the cluster lists the kinds the caller may choose. It is audited before it happens and fails when that is not possible. Needs clusters:update.",
+        "operationId": "change_owner",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cluster"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad_request, team_required (the cluster has no team and none is named), owner_name_not_supported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, owner_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: the cluster, the team or the robot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "limit_exceeded, conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -729,7 +895,7 @@
         "tags": [
           "meta"
         ],
-        "description": "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing. ownerSupported is false when the cluster resource rejects the name.",
+        "description": "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing, and for a robot, which robot names instead. ownerSupported is false when the cluster resource rejects the name.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -762,12 +928,186 @@
         }
       }
     },
+    "/api/v1/people": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "description": "Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin.",
+        "operationId": "list_people",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/access": {
+      "delete": {
+        "tags": [
+          "people"
+        ],
+        "description": "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
+        "operationId": "end_access",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndedAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/account": {
+      "delete": {
+        "tags": [
+          "people"
+        ],
+        "description": "Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
+        "operationId": "release_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Released"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "clusters_owned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/profiles": {
       "get": {
         "tags": [
           "clusters"
         ],
-        "description": "Profiles, the limits per owner, and what the caller uses and has left. Needs clusters:read.",
+        "description": "Profiles, the limits per owner, and what the caller uses and has left; for a robot the limits of its team. Needs clusters:read.",
         "operationId": "profiles",
         "responses": {
           "200": {
@@ -798,6 +1138,274 @@
             }
           },
           "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/robots": {
+      "get": {
+        "tags": [
+          "robots"
+        ],
+        "description": "The robots of the teams that the caller leads, or of every team for an administrator, with their tokens and clusters. Empty for everybody else.",
+        "operationId": "list_robots",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "robots"
+        ],
+        "description": "Creates a robot: a principal of a team that is not a person. Its name is unique in the team. Only for a signed-in lead of the team or administrator.",
+        "operationId": "create_robot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRobot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Robot"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, sign_in_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: the team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "robot_exists, robot_limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/robots/{team}/{name}": {
+      "delete": {
+        "tags": [
+          "robots"
+        ],
+        "description": "Deletes a robot. Its tokens end at the next request. Its clusters stay: the members of the team can use them, a lead can give them to another owner, and a new robot of the same name owns them again. For a lead of the team or an administrator.",
+        "operationId": "delete_robot",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/robots/{team}/{name}/tokens": {
+      "post": {
+        "tags": [
+          "robots"
+        ],
+        "description": "Creates a token that acts for the robot. It works only in the team of the robot and only on clusters that the robot owns. It can carry clusters:read, clusters:create, clusters:update, clusters:delete and clusters:connect. The value is returned once. Only for a signed-in lead of the team or administrator.",
+        "operationId": "create_robot_token",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, sign_in_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "token_limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -852,7 +1460,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Your tokens; all tokens with tokens:admin. Needs tokens:read.",
+        "description": "Your tokens; those of everybody with tokens:admin. Tokens of robots are listed with the robots. Needs tokens:read.",
         "operationId": "list_tokens",
         "responses": {
           "200": {
@@ -954,7 +1562,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Revokes every active token of one person: yourself, or anybody with tokens:admin. Needs tokens:write.",
+        "description": "Revokes every active token of one person or robot: your own with tokens:write, those of a robot that you manage, or any with tokens:admin.",
         "operationId": "revoke_tokens",
         "parameters": [
           {
@@ -963,6 +1571,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OwnerKind"
             }
           }
         ],
@@ -1020,7 +1637,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Revokes a token: your own, or any with tokens:admin. Needs tokens:write.",
+        "description": "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin.",
         "operationId": "revoke_token",
         "parameters": [
           {
@@ -1071,7 +1688,7 @@
         "tags": [
           "usage"
         ],
-        "description": "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
+        "description": "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default; for a robot its team), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
         "operationId": "usage_report",
         "parameters": [
           {
@@ -1146,10 +1763,12 @@
     "schemas": {
       "Actions": {
         "type": "object",
+        "description": "owner lists the kinds of owner that the caller may give the cluster to.",
         "required": [
           "keep",
           "delete",
-          "kubeconfig"
+          "kubeconfig",
+          "owner"
         ],
         "properties": {
           "delete": {
@@ -1160,6 +1779,12 @@
           },
           "kubeconfig": {
             "type": "boolean"
+          },
+          "owner": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerKind"
+            }
           }
         }
       },
@@ -1533,9 +2158,13 @@
             "type": "string"
           },
           "owner": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OwnerRef"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "profile": {
@@ -1546,6 +2175,28 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRobot": {
+        "type": "object",
+        "required": [
+          "team",
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -1598,6 +2249,49 @@
           }
         }
       },
+      "Credential": {
+        "type": "object",
+        "required": [
+          "token",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "EndedAccess": {
+        "type": "object",
+        "description": "tokens counts those of the person; robotTokens are those that the person created for robots.",
+        "required": [
+          "sessions",
+          "tokens",
+          "robotTokens"
+        ],
+        "properties": {
+          "robotTokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevokedRobotToken"
+            }
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -1625,6 +2319,7 @@
           "bad_request",
           "confirmation_mismatch",
           "unauthorized",
+          "sign_in_again",
           "forbidden",
           "no_owner",
           "owner_not_allowed",
@@ -1637,10 +2332,12 @@
           "already_yours",
           "limit_exceeded",
           "token_limit",
+          "robot_exists",
+          "robot_limit",
           "unknown_profile",
           "team_required",
           "kubeconfig_not_ready",
-          "kubeconfig_kind_unavailable",
+          "clusters_owned",
           "payload_too_large",
           "unsupported_media_type",
           "misdirected_request",
@@ -1701,16 +2398,12 @@
         "required": [
           "oidc",
           "mcp",
-          "keep",
-          "kubeconfig"
+          "keep"
         ],
         "properties": {
           "keep": {
             "type": "boolean",
             "description": "Whether keeping a cluster has an effect that is worth showing."
-          },
-          "kubeconfig": {
-            "$ref": "#/components/schemas/KubeconfigFeatures"
           },
           "mcp": {
             "type": "boolean"
@@ -1775,56 +2468,13 @@
       "Kubeconfig": {
         "type": "object",
         "required": [
-          "kind",
-          "kubeconfig",
-          "expiresAt"
+          "kubeconfig"
         ],
         "properties": {
-          "expiresAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/KubeconfigKind"
-          },
           "kubeconfig": {
             "type": "string"
           }
         }
-      },
-      "KubeconfigFeatures": {
-        "type": "object",
-        "required": [
-          "temporary",
-          "signin"
-        ],
-        "properties": {
-          "signin": {
-            "type": "boolean"
-          },
-          "temporary": {
-            "type": "boolean"
-          }
-        }
-      },
-      "KubeconfigKind": {
-        "type": "string",
-        "enum": [
-          "signin",
-          "temporary"
-        ]
-      },
-      "KubeconfigRequest": {
-        "type": "object",
-        "required": [
-          "kind"
-        ],
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/KubeconfigKind"
-          }
-        },
-        "additionalProperties": false
       },
       "LimitKind": {
         "type": "string",
@@ -1886,6 +2536,16 @@
           },
           "permissions": {
             "$ref": "#/components/schemas/MePermissions"
+          },
+          "robot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RobotRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "roles": {
             "type": "array",
@@ -1980,6 +2640,25 @@
           "Robot"
         ]
       },
+      "OwnerRef": {
+        "type": "object",
+        "description": "The owner of a cluster. A team is always the team of the cluster, so its name is needed only for a cluster that has no\nteam yet; a robot is one of the robots of that team.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnerKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PermissionChoice": {
         "type": "object",
         "required": [
@@ -1996,6 +2675,61 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "Person": {
+        "type": "object",
+        "description": "What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,\nthe clusters they own.",
+        "required": [
+          "name",
+          "sessions",
+          "tokens",
+          "robotTokens",
+          "clusters",
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "boolean",
+            "description": "Whether an account of the identity provider holds the name."
+          },
+          "clusters": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "robotTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PersonList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            }
           }
         }
       },
@@ -2137,6 +2871,26 @@
           }
         }
       },
+      "RevokedRobotToken": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "robot"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "robot": {
+            "$ref": "#/components/schemas/RobotRef"
+          }
+        }
+      },
       "RevokedTokens": {
         "type": "object",
         "required": [
@@ -2146,6 +2900,106 @@
           "revoked": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "Robot": {
+        "type": "object",
+        "description": "clusters are the names of those that the robot owns. known is false when no access binding names the team any more;\nits tokens do not work then. grantable is what the caller can put into a new token of the robot.",
+        "required": [
+          "team",
+          "name",
+          "createdBy",
+          "createdAt",
+          "known",
+          "grantable",
+          "clusters",
+          "tokens"
+        ],
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grantable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "known": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            }
+          }
+        }
+      },
+      "RobotList": {
+        "type": "object",
+        "description": "teams are those in which the caller manages robots; permissions is what a token of a robot can carry.",
+        "required": [
+          "items",
+          "teams",
+          "permissions"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Robot"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionChoice"
+            }
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RobotRef": {
+        "type": "object",
+        "required": [
+          "team",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
           }
         }
       },
@@ -2240,6 +3094,7 @@
           "id",
           "name",
           "owner",
+          "createdBy",
           "permissions",
           "createdAt",
           "expiresAt",
@@ -2249,6 +3104,10 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "The person who created it. A robot has tokens of several people."
           },
           "description": {
             "type": [

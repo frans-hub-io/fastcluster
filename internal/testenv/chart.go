@@ -45,7 +45,7 @@ func InstallChart(ctx context.Context, api client.Client, root string) error {
 	return create(ctx, api, out, nil)
 }
 
-// InstallConsole applies what limits the console on the host: its role and its admission policy.
+// InstallConsole applies what limits the console on the host: its roles and its admission policy. It can run again.
 func InstallConsole(ctx context.Context, api client.Client, root string) error {
 	out, err := exec.CommandContext(ctx, "helm", "template", "fastcluster", filepath.Join(root, "charts", "fastcluster"),
 		"--namespace", OperatorNamespace, "--kube-version", "1.37.0", "--show-only", "templates/console.yaml",
@@ -56,7 +56,7 @@ func InstallConsole(ctx context.Context, api client.Client, root string) error {
 		return fmt.Errorf("helm template: %w", err)
 	}
 	return create(ctx, api, out, []string{
-		"ClusterRole", "ClusterRoleBinding", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding",
+		"ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding",
 	})
 }
 
@@ -73,7 +73,7 @@ func create(ctx context.Context, api client.Client, manifest []byte, kinds []str
 		if len(obj.Object) == 0 || kinds != nil && !slices.Contains(kinds, obj.GetKind()) {
 			continue
 		}
-		if err := api.Create(ctx, obj); err != nil {
+		if err := api.Create(ctx, obj); client.IgnoreAlreadyExists(err) != nil {
 			return fmt.Errorf("%s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}

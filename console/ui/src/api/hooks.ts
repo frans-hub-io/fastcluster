@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, EventList, Info, Me, ProfileList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -12,8 +12,11 @@ export const qk = {
   clusters: ['clusters'] as const,
   cluster: (name: string) => ['cluster', name] as const,
   events: (name: string) => ['events', name] as const,
+  kubeconfig: (name: string) => ['kubeconfig', name] as const,
   tokens: ['tokens'] as const,
   teams: ['teams'] as const,
+  robots: ['robots'] as const,
+  people: ['people'] as const,
   usage: (scope: string) => ['usage', scope] as const,
   audit: (f: AuditFilters) => ['audit', f] as const,
 };
@@ -132,6 +135,65 @@ export function useDeleteCluster(name: string) {
   });
 }
 
+export function useChangeOwner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, owner }: { name: string; owner: OwnerRef }) => request<Cluster>(`${clusterPath(name)}/owner`, { method: 'PUT', json: owner }),
+    onSuccess: (c) => {
+      qc.setQueryData(qk.cluster(c.name), c);
+      for (const queryKey of [qk.clusters, qk.profiles, qk.teams, qk.robots, qk.people]) void qc.invalidateQueries({ queryKey });
+    },
+  });
+}
+
+const robotPath = (r: { team: string; name: string }) => `${API}/robots/${encodeURIComponent(r.team)}/${encodeURIComponent(r.name)}`;
+export const robotTokensPath = (r: { team: string; name: string }) => `${robotPath(r)}/tokens`;
+
+export function useRobots(enabled = true) {
+  return useQuery({ queryKey: qk.robots, queryFn: () => request<RobotList>(`${API}/robots`), enabled, staleTime: 0 });
+}
+
+export function useCreateRobot() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateRobot) => request<Robot>(`${API}/robots`, { method: 'POST', json: body }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.robots }),
+  });
+}
+
+export function useDeleteRobot() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (r: Robot) => request<undefined>(robotPath(r), { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.robots }),
+  });
+}
+
+export function usePeople(enabled = true) {
+  return useQuery({ queryKey: qk.people, queryFn: () => request<PersonList>(`${API}/people`), enabled, staleTime: 0 });
+}
+
+export function useEndAccess() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => request<EndedAccess>(`${API}/people/${encodeURIComponent(name)}/access`, { method: 'DELETE' }),
+    onSettled: () => Promise.all([qk.people, qk.tokens, qk.robots].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+export function useReleaseName() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => request<undefined>(`${API}/people/${encodeURIComponent(name)}/account`, { method: 'DELETE' }),
+    onSettled: () => Promise.all([qk.people, qk.tokens].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+/** The file holds no secret, so it may stay in the query cache. */
+export function useKubeconfig(name: string) {
+  return useQuery({ queryKey: qk.kubeconfig(name), queryFn: () => request<Kubeconfig>(`${API}/clusters/${encodeURIComponent(name)}/kubeconfig`), staleTime: 0 });
+}
+
 export function useTokens() {
   return useQuery({ queryKey: qk.tokens, queryFn: () => request<TokenList>(`${API}/tokens`).then((r): Token[] => r.items), staleTime: 0 });
 }
@@ -140,14 +202,14 @@ export function useRevokeToken() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => request<undefined>(`${API}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+    onSuccess: () => Promise.all([qk.tokens, qk.robots].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
 }
 
 export function useRevokeAllTokens() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner }), { method: 'DELETE' }),
+    mutationFn: (owner: string) => request<RevokedTokens>(withQuery(`${API}/tokens`, { owner, kind: 'User' }), { method: 'DELETE' }),
     onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
   });
 }

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -17,7 +18,7 @@ use fastcluster_console::app::{self, AppState};
 use fastcluster_console::config::Config;
 use fastcluster_console::model::Sensitive;
 use http_body_util::BodyExt;
-use k8s_openapi::api::core::v1::{Event, Namespace, ObjectReference, Secret};
+use k8s_openapi::api::core::v1::{Event, ObjectReference};
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{Api, PostParams};
@@ -51,6 +52,9 @@ bindings:
     global: true
   - subject: group:pay
     role: developer
+    scopes: [PAY]
+  - subject: group:pay-view
+    role: viewer
     scopes: [PAY]
   - subject: group:pay-lead
     role: team-lead
@@ -213,7 +217,8 @@ async fn install(admin: kube::Client) {
     ensure::<Role>(
         Api::namespaced(admin.clone(), "default"),
         json!({"metadata": {"name": "console"}, "rules": [
-            {"apiGroups": [""], "resources": ["events"], "verbs": ["list"]}]}),
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["list"]},
+            {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["get", "update"]}]}),
     )
     .await;
     ensure::<RoleBinding>(
@@ -322,7 +327,12 @@ limits:
 "#,
             dir = dir.display()
         );
+        let key = std::env::temp_dir().join(format!("{suffix}.pem"));
+        if !key.exists() {
+            new_key(&key);
+        }
         let mut cfg: Config = serde_yaml_ng::from_str(&yaml).unwrap();
+        cfg.credentials.key_file = Some(key.clone());
         edit(&mut cfg);
         cfg.validate().unwrap();
         let oidc: HashMap<&str, String> = HashMap::from([
@@ -360,8 +370,15 @@ limits:
             database: database.to_string(),
             pay,
             ship,
+            key,
         }
     }
+}
+
+/// What the operator does when there is no key.
+pub fn new_key(path: &Path) {
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    std::fs::write(path, pair.serialize_pem()).unwrap();
 }
 
 #[derive(Clone)]
@@ -373,6 +390,8 @@ pub struct App {
     pub database: String,
     pub pay: String,
     pub ship: String,
+    /// The file with the signing key.
+    pub key: PathBuf,
 }
 
 pub struct Resp {
@@ -502,12 +521,31 @@ impl App {
     }
 
     pub async fn kubeconfig(&self, token: &str, name: &str) -> Resp {
-        self.post(
-            &format!("/api/v1/clusters/{name}/kubeconfig"),
-            token,
-            json!({"kind": "temporary"}),
-        )
-        .await
+        self.get(&format!("/api/v1/clusters/{name}/kubeconfig"), token)
+            .await
+    }
+
+    pub async fn credential(&self, token: &str, name: &str) -> Resp {
+        let path = format!("/api/v1/clusters/{name}/credential");
+        self.call(Method::POST, &path, token, None).await
+    }
+
+    /// The same request with a browser session.
+    pub async fn with_cookie(&self, method: Method, path: &str, cookie: &str) -> Resp {
+        let headers = [("cookie", cookie), ("x-franshub-request", "1")];
+        self.request(method, path, &headers, None).await
+    }
+
+    /// Moves the last confirmation of a person into the past.
+    pub async fn age(&self, name: &str, minutes: i32) {
+        let pool = sqlx::PgPool::connect(&self.database).await.unwrap();
+        let done = sqlx::query("update console_people set confirmed_at = now() - make_interval(mins => $2), tried_at = null where name = $1")
+            .bind(name)
+            .bind(minutes)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{name}");
     }
 
     pub async fn api_token(&self, owner: &str, permissions: &[&str]) -> (String, String) {
@@ -523,6 +561,32 @@ impl App {
             r.body["token"].as_str().unwrap().into(),
             r.body["info"]["id"].as_str().unwrap().into(),
         )
+    }
+
+    pub async fn give(&self, token: &str, name: &str, owner: Value) -> Resp {
+        let path = format!("/api/v1/clusters/{name}/owner");
+        self.call(Method::PUT, &path, token, Some(owner)).await
+    }
+
+    pub async fn robot(&self, lead: &str, team: &str, name: &str) {
+        let body = json!({"team": team, "name": name});
+        let r = self.post("/api/v1/robots", lead, body).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+    }
+
+    pub async fn robot_token(&self, lead: &str, team: &str, name: &str, can: &[&str]) -> String {
+        let path = format!("/api/v1/robots/{team}/{name}/tokens");
+        let body = json!({"name": "pipeline", "permissions": can});
+        let r = self.post(&path, lead, body).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        r.body["token"].as_str().unwrap().into()
+    }
+
+    /// The owner in the Kubernetes API, as kind and name.
+    pub async fn owner(&self, name: &str) -> (String, String) {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let owner = api.get(name).await.unwrap().spec.owner;
+        (format!("{:?}", owner.kind), owner.name)
     }
 
     pub async fn mcp(&self, token: &str, tool: &str, args: Value) -> Resp {
@@ -575,63 +639,22 @@ impl App {
             .collect()
     }
 
-    pub async fn operator(
-        &self,
-        name: &str,
-        label: Option<&str>,
-        common_name: Option<&str>,
-    ) -> Issued {
+    /// Writes what the operator writes for a kubeconfig. Returns the UID and the certificate authority.
+    pub async fn operator(&self, name: &str) -> (String, String) {
+        let ca = rcgen::generate_simple_self_signed(vec!["ca.example.com".into()]).unwrap();
+        let ca = STANDARD.encode(ca.cert.pem());
+        self.endpoint(name, "https://203.0.113.10:30443", &ca).await;
         let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
-        let vc = api.get(name).await.unwrap();
-        let uid = vc.metadata.uid.clone().unwrap();
-        let ns = format!("vc-{name}-system");
-        ensure::<Namespace>(
-            Api::all(self.admin.clone()),
-            json!({"metadata": {"name": ns}}),
-        )
-        .await;
-        ensure::<Role>(
-            Api::namespaced(self.admin.clone(), &ns),
-            json!({"metadata": {"name": "console"}, "rules": [
-                {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["kubeconfig"], "verbs": ["get"]}]}),
-        )
-        .await;
-        ensure::<RoleBinding>(
-            Api::namespaced(self.admin.clone(), &ns),
-            json!({"metadata": {"name": "console"},
-                "subjects": [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "console"}],
-                "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "console"}}),
-        )
-        .await;
-        let cn = common_name.unwrap_or("fastcluster:kubeconfig");
-        let key = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, cn);
-        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
-        params.not_after = time::OffsetDateTime::now_utc() + time::Duration::hours(23);
-        let cert = params.self_signed(&key).unwrap().pem();
-        let key_data = STANDARD.encode(key.serialize_pem());
-        let kubeconfig = format!(
-            "apiVersion: v1\nkind: Config\nusers:\n- name: {name}\n  user:\n    client-certificate-data: {}\n    client-key-data: {key_data}\n",
-            STANDARD.encode(cert)
-        );
-        let secrets: Api<Secret> = Api::namespaced(self.admin.clone(), &ns);
-        let _ = secrets.delete("kubeconfig", &Default::default()).await;
-        ensure::<Secret>(
-            secrets,
-            json!({"metadata": {"name": "kubeconfig",
-                "labels": {"fastcluster.franshub.io/cluster-uid": label.unwrap_or(&uid)}},
-                "data": {"kubeconfig": STANDARD.encode(&kubeconfig)}}),
-        )
-        .await;
-        Issued {
-            uid,
-            kubeconfig,
-            key_data,
-        }
+        let uid = api.get(name).await.unwrap().metadata.uid.unwrap();
+        (uid, ca)
+    }
+
+    pub async fn endpoint(&self, name: &str, endpoint: &str, ca: &str) {
+        let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
+        let patch = json!({"status": {"endpoint": endpoint, "certificateAuthority": ca}});
+        api.patch_status(name, &Default::default(), &kube::api::Patch::Merge(patch))
+            .await
+            .unwrap();
     }
 
     pub async fn event(&self, uid: &str, name: &str, message: &str) {
@@ -653,19 +676,29 @@ impl App {
     }
 }
 
-pub struct Issued {
-    pub uid: String,
-    pub kubeconfig: String,
-    pub key_data: String,
+/// What the identity provider knows and how it behaves.
+#[derive(Default)]
+pub struct Directory {
+    codes: BTreeMap<String, (String, String)>,
+    /// Name and groups by `sub`.
+    pub people: BTreeMap<String, (String, Vec<String>)>,
+    /// `sub` by refresh token. Each works once.
+    pub refresh: BTreeMap<String, String>,
+    /// Gives no refresh tokens.
+    pub plain: bool,
+    /// Answers this instead of tokens.
+    pub fails: Option<(u16, &'static str)>,
+    pub delay: Duration,
+    /// Puts another `sub` into the next ID tokens.
+    pub mix_up: Option<String>,
+    pub refreshes: usize,
 }
-
-type Codes = BTreeMap<String, (String, String, Vec<String>)>;
 
 #[derive(Clone)]
 pub struct Idp {
     url: String,
     key: Arc<EcdsaKeyPair>,
-    codes: Arc<Mutex<Codes>>,
+    pub directory: Arc<Mutex<Directory>>,
 }
 
 fn b64(v: &Value) -> String {
@@ -687,7 +720,7 @@ impl Idp {
         let idp = Idp {
             url,
             key: Arc::new(key),
-            codes: Arc::default(),
+            directory: Arc::default(),
         };
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -726,37 +759,40 @@ impl Idp {
     }
 
     pub fn jwt(&self, name: &str, groups: &[&str]) -> String {
-        self.sign(&json!({
+        self.jwt_with(name, json!({"groups": groups}))
+    }
+
+    /// A bearer token with other claims; `null` leaves one out.
+    pub fn jwt_with(&self, name: &str, change: Value) -> String {
+        let mut claims = json!({
             "iss": self.url, "aud": AUDIENCE, "sub": format!("sub-{name}"),
-            "preferred_username": name, "groups": groups, "iat": now(), "exp": now() + 600,
-        }))
+            "preferred_username": name, "iat": now(), "exp": now() + 600,
+        });
+        for (k, v) in change.as_object().unwrap() {
+            claims[k] = v.clone();
+        }
+        claims.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        self.sign(&claims)
+    }
+
+    pub fn change(&self, edit: impl FnOnce(&mut Directory)) {
+        edit(&mut self.directory.lock().unwrap());
+    }
+
+    pub fn groups(&self, name: &str, groups: &[&str]) {
+        let groups = groups.iter().map(|g| g.to_string()).collect();
+        let sub = format!("sub-{name}");
+        self.change(|d| d.people.get_mut(&sub).unwrap().1 = groups);
+    }
+
+    pub fn refreshes(&self) -> usize {
+        self.directory.lock().unwrap().refreshes
     }
 
     pub async fn sign_in(&self, app: &App, name: &str, groups: &[&str]) -> String {
-        let r = app.request(Method::GET, "/auth/login", &[], None).await;
-        assert_eq!(r.status, 302, "{}", r.text);
-        let location = url::Url::parse(r.headers[header::LOCATION].to_str().unwrap()).unwrap();
-        let q: HashMap<_, _> = location.query_pairs().into_owned().collect();
-        let code = unique("code");
-        self.codes.lock().unwrap().insert(
-            code.clone(),
-            (
-                q["nonce"].clone(),
-                name.into(),
-                groups.iter().map(|g| g.to_string()).collect(),
-            ),
-        );
-        let login = r.headers[header::SET_COOKIE].to_str().unwrap();
-        let login = login.split(';').next().unwrap().to_string();
-        let r = app
-            .request(
-                Method::GET,
-                &format!("/auth/callback?code={code}&state={}", q["state"]),
-                &[("cookie", &login)],
-                None,
-            )
+        let r = self
+            .callback(app, &format!("sub-{name}"), name, groups)
             .await;
-        assert_eq!(r.status, 302, "{}", r.text);
         r.headers
             .get_all(header::SET_COOKIE)
             .iter()
@@ -764,6 +800,29 @@ impl Idp {
             .find(|c| c.starts_with("__Host-fastcluster_session=") && !c.ends_with('='))
             .expect("a session cookie")
             .to_string()
+    }
+
+    /// The answer to the browser that comes back from the provider.
+    pub async fn callback(&self, app: &App, sub: &str, name: &str, groups: &[&str]) -> Resp {
+        let r = app.request(Method::GET, "/auth/login", &[], None).await;
+        assert_eq!(r.status, 302, "{}", r.text);
+        let location = url::Url::parse(r.headers[header::LOCATION].to_str().unwrap()).unwrap();
+        let q: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        let code = unique("code");
+        let groups = groups.iter().map(|g| g.to_string()).collect();
+        self.change(|d| {
+            d.codes
+                .insert(code.clone(), (q["nonce"].clone(), sub.into()));
+            d.people.insert(sub.into(), (name.into(), groups));
+        });
+        let login = r.headers[header::SET_COOKIE].to_str().unwrap();
+        let login = login.split(';').next().unwrap().to_string();
+        let path = format!("/auth/callback?code={code}&state={}", q["state"]);
+        let r = app
+            .request(Method::GET, &path, &[("cookie", &login)], None)
+            .await;
+        assert_eq!(r.status, 302, "{}", r.text);
+        r
     }
 }
 
@@ -791,22 +850,49 @@ async fn token(
     State(idp): State<Idp>,
     Query(_): Query<HashMap<String, String>>,
     Form(f): Form<HashMap<String, String>>,
-) -> impl IntoResponse {
-    let entry = f
-        .get("code")
-        .and_then(|c| idp.codes.lock().unwrap().remove(c));
-    let Some((nonce, name, groups)) = entry else {
+) -> (StatusCode, axum::Json<Value>) {
+    let refresh = f.get("refresh_token");
+    let delay = {
+        let mut d = idp.directory.lock().unwrap();
+        d.refreshes += usize::from(refresh.is_some());
+        d.delay
+    };
+    tokio::time::sleep(delay).await;
+    let mut d = idp.directory.lock().unwrap();
+    if let Some((status, error)) = d.fails {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, axum::Json(json!({"error": error})));
+    }
+    let entry = match refresh {
+        Some(token) => d.refresh.remove(token).map(|sub| (None, sub)),
+        None => f
+            .get("code")
+            .and_then(|c| d.codes.remove(c))
+            .map(|(nonce, sub)| (Some(nonce), sub)),
+    };
+    let entry = entry.and_then(|(nonce, sub)| Some((nonce, d.people.get(&sub)?.clone(), sub)));
+    let Some((nonce, (name, groups), sub)) = entry else {
         return (
             StatusCode::BAD_REQUEST,
             axum::Json(json!({"error": "invalid_grant"})),
         );
     };
-    let id_token = idp.sign(&json!({
-        "iss": idp.url, "aud": "console", "sub": format!("sub-{name}"), "nonce": nonce,
+    let shown = d.mix_up.clone().unwrap_or(sub.clone());
+    let mut claims = json!({
+        "iss": idp.url, "aud": "console", "sub": shown,
         "preferred_username": name, "groups": groups, "iat": now(), "exp": now() + 600,
-    }));
-    (
-        StatusCode::OK,
-        axum::Json(json!({"id_token": id_token, "access_token": "opaque", "token_type": "Bearer"})),
-    )
+    });
+    // Some providers repeat the nonce at a refresh, others do not.
+    if let Some(nonce) = nonce.or((d.refreshes % 2 == 1).then(|| "of the sign-in".into())) {
+        claims["nonce"] = json!(nonce);
+    }
+    let id_token = idp.sign(&claims);
+    let mut answer =
+        json!({"id_token": id_token, "access_token": "opaque", "token_type": "Bearer"});
+    if !d.plain {
+        let token = unique("refresh-token-value");
+        answer["refresh_token"] = json!(token);
+        d.refresh.insert(token, sub);
+    }
+    (StatusCode::OK, axum::Json(answer))
 }

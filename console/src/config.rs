@@ -25,6 +25,8 @@ pub struct Config {
     pub database: Database,
     pub access: Access,
     #[serde(default)]
+    pub credentials: Credentials,
+    #[serde(default)]
     pub tokens: Tokens,
     #[serde(default)]
     pub audit: Audit,
@@ -98,6 +100,13 @@ pub struct Database {
 pub struct Access {
     pub file: PathBuf,
     pub static_tokens_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Credentials {
+    /// The key of the operator that signs credentials for virtual clusters.
+    pub key_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

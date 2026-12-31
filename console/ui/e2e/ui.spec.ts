@@ -25,7 +25,7 @@ for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
     });
 
-    test('create a cluster, see it ready, download the kubeconfig, delete it', async ({ page, consoleGuard }) => {
+    test('create a cluster, see it ready, take the kubeconfig, delete it', async ({ page, consoleGuard }) => {
       consoleGuard.allow(/status of 404 .*clusters\/web-preview/);
       await visit(page, '/');
       await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
@@ -49,20 +49,16 @@ for (const theme of ['dark', 'light'] as const) {
       await check(page, 'cluster');
       await shot(page, 'cluster-ready');
 
-      await page.getByRole('button', { name: 'Kubeconfig' }).click();
-      await check(page, 'kubeconfig warning');
-      await shot(page, 'kubeconfig-warning');
-      await page.getByRole('button', { name: 'Get temporary kubeconfig' }).click();
-      await expect(page.getByTestId('kubeconfig-ready')).toContainText('It expires');
-      await check(page, 'kubeconfig ready');
-      await shot(page, 'kubeconfig-ready');
+      await page.getByRole('button', { name: 'Connect' }).click();
+      await expect(page.getByTestId('kubeconfig-ready')).toContainText('The file holds no secret.');
+      await check(page, 'connect');
+      await shot(page, 'connect');
       const download = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Download file' }).click();
       const file = await download;
       expect(file.suggestedFilename()).toBe('web-preview.kubeconfig.yaml');
       expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
-      expect(await stored(page)).not.toContain('kind: Config');
-      await page.getByRole('button', { name: 'Done' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
 
       await expect(page.getByRole('button', { name: 'Keep' })).toHaveCount(0);
       await page.getByRole('button', { name: 'Delete' }).click();
@@ -161,6 +157,97 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'new-cluster-team');
     });
 
+    test('a developer creates in a team and hands the cluster over', async ({ page }) => {
+      await visit(page, '/?mockRole=developer');
+      await visit(page, '/new');
+      await page.getByRole('textbox', { name: /^Name/ }).fill('web-preview');
+      await page.getByRole('combobox', { name: 'Team' }).click();
+      await page.getByRole('option', { name: 'payments' }).click();
+      await page.getByText('The team', { exact: true }).click();
+      await expect(page.getByText(/does not count against you/)).toBeVisible();
+      await check(page, 'new cluster for the team');
+      await shot(page, 'new-cluster-for-team');
+      await page.getByText('Only me', { exact: true }).click();
+      await page.getByRole('button', { name: 'Create cluster' }).click();
+      await expect(page.getByTestId('phase')).toHaveText('Ready');
+      await check(page, 'own cluster in a team');
+      await shot(page, 'cluster-own-in-team');
+      await page.getByRole('button', { name: 'Hand over to the team' }).click();
+      await expect(page.getByTestId('consequences')).toContainText('It can never move to another team.');
+      await check(page, 'hand over');
+      await shot(page, 'hand-over');
+      await page.getByRole('button', { name: 'Hand over', exact: true }).click();
+      await expect(page.getByTestId('access')).toContainText('Everybody who may connect in the team payments can connect.');
+      await expect(page.getByRole('button', { name: 'Connect' })).toBeVisible();
+      await expect(page.locator('.mantine-Notification-root')).toHaveCount(0, { timeout: 10_000 });
+      await check(page, 'cluster of the team');
+      await shot(page, 'cluster-of-team');
+    });
+
+    test('a lead gives a cluster to a robot and manages robots', async ({ page }) => {
+      await visit(page, '/?mockRole=lead');
+      await visit(page, '/clusters/payments-integration-environment-eu');
+      await check(page, 'cluster of a member');
+      await shot(page, 'cluster-lead');
+      await page.getByRole('button', { name: 'Change owner' }).click();
+      await page.getByRole('radio', { name: 'A robot of the team' }).click();
+      await page.getByRole('combobox', { name: 'Robot' }).click();
+      await page.getByRole('option', { name: 'ci' }).click();
+      await check(page, 'change owner');
+      await shot(page, 'change-owner-lead');
+      await page.getByRole('dialog').getByRole('button', { name: 'Change owner' }).click();
+      await expect(page.getByTestId('access')).toContainText('The robot ci');
+      await expect(page.locator('.mantine-Notification-root')).toHaveCount(0, { timeout: 10_000 });
+      await nav(page, 'Robots');
+      await expect(page.getByTestId('robot')).toHaveCount(1);
+      await check(page, 'robots');
+      await shot(page, 'robots');
+      await page.getByRole('button', { name: 'Create robot' }).click();
+      await page.getByRole('textbox', { name: /^Name/ }).fill('nightly');
+      await check(page, 'create robot');
+      await shot(page, 'robot-form');
+      await page.getByRole('button', { name: 'Create', exact: true }).click();
+      await page.getByRole('button', { name: 'Create token for nightly' }).click();
+      await page.getByRole('textbox', { name: /^Name/ }).fill('job');
+      await check(page, 'robot token');
+      await shot(page, 'robot-token-form');
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('button', { name: 'Delete ci' }).click();
+      await check(page, 'delete robot');
+      await shot(page, 'robot-delete');
+    });
+
+    test('an administrator ends the access of a person and hands over the clusters', async ({ page }) => {
+      await visit(page, '/');
+      await nav(page, 'People');
+      await expect(page.getByTestId('person-row')).toHaveCount(4);
+      await check(page, 'people');
+      await shot(page, 'people');
+      await page.getByRole('link', { name: 'sam@example.com' }).click();
+      await expect(page.getByTestId('owned-cluster')).toHaveCount(1);
+      await check(page, 'person');
+      await shot(page, 'person');
+      await page.getByRole('button', { name: 'End access' }).click();
+      await check(page, 'end access');
+      await shot(page, 'end-access');
+      await page.getByRole('dialog').getByRole('button', { name: 'End access' }).click();
+      await expect(page.getByTestId('access-left')).toContainText('No browser session');
+      await page.getByRole('button', { name: /^Change owner of/ }).click();
+      await page.getByRole('radio', { name: 'Another person' }).click();
+      await page.getByRole('textbox', { name: /^Person/ }).fill('kim@example.com');
+      await check(page, 'change owner as an administrator');
+      await shot(page, 'change-owner-admin');
+      await page.getByRole('dialog').getByRole('button', { name: 'Change owner' }).click();
+      await expect(page.getByText('This person owns no cluster.')).toBeVisible();
+      await expect(page.locator('.mantine-Notification-root')).toHaveCount(0, { timeout: 10_000 });
+      await page.getByRole('button', { name: 'Release name' }).click();
+      await check(page, 'release name');
+      await shot(page, 'release-name');
+      await page.getByRole('dialog').getByRole('button', { name: 'Release name' }).click();
+      await expect(page.getByTestId('account')).toContainText('No account holds this name.');
+      await shot(page, 'person-released');
+    });
+
     test('a member sees totals only', async ({ page }) => {
       await visit(page, '/?mockRole=developer');
       await page.goto('/usage?scope=team%3Apayments');
@@ -244,6 +331,9 @@ for (const theme of ['dark', 'light'] as const) {
       await visit(page, '/?loginError=no_access');
       await check(page, 'sign-in error');
       await shot(page, 'signin-error');
+      await visit(page, '/?loginError=name_taken');
+      await check(page, 'name taken');
+      await shot(page, 'signin-name-taken');
       await visit(page, '/?mockRole=anon');
       await expect(page.getByRole('link', { name: 'Sign in with single sign-on' })).toBeVisible();
       await check(page, 'sign-in');
@@ -272,7 +362,7 @@ test('header controls take a 44 px touch on a phone', async ({ page }, info) => 
 
 test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/audit', '/about']) {
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
     await visit(page, url);
     await check(page, `360 ${url}`);
   }

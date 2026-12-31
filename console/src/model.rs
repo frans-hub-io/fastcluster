@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
-use crate::crd::OwnerKind;
+use crate::crd::{Owner, OwnerKind};
 use chrono::{DateTime, Utc};
+use franshub_http::ApiError;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::error::ErrorCode;
+use crate::db::RobotName;
+use crate::error::{ErrorCode, error};
 
 #[derive(Serialize, ToSchema)]
 pub struct ErrorBody {
@@ -76,11 +78,45 @@ pub struct Condition {
     pub last_transition_time: Option<String>,
 }
 
+/// owner lists the kinds of owner that the caller may give the cluster to.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Actions {
     pub keep: bool,
     pub delete: bool,
     pub kubeconfig: bool,
+    pub owner: Vec<OwnerKind>,
+}
+
+/// The owner of a cluster. A team is always the team of the cluster, so its name is needed only for a cluster that has no
+/// team yet; a robot is one of the robots of that team.
+#[derive(Clone, Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerRef {
+    pub kind: OwnerKind,
+    pub name: Option<String>,
+}
+
+impl OwnerRef {
+    pub fn resolve(self, team: Option<&str>) -> Result<Owner, ApiError> {
+        if self.kind != OwnerKind::User && team.is_none() {
+            return Err(error(
+                ErrorCode::TeamRequired,
+                "the cluster has no team: name one, and give it to a robot only after that",
+            ));
+        }
+        match (self.kind, self.name) {
+            (OwnerKind::Team, Some(name)) if team != Some(name.as_str()) => Err(error(
+                ErrorCode::BadRequest,
+                "a cluster can belong only to its own team, and that never changes",
+            )),
+            (OwnerKind::Team, _) => Ok(Owner::team(team.unwrap_or_default())),
+            (kind, Some(name)) => Ok(Owner { kind, name }),
+            (_, None) => Err(error(
+                ErrorCode::BadRequest,
+                "the name of the owner is missing",
+            )),
+        }
+    }
 }
 
 /// expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.
@@ -130,7 +166,7 @@ pub struct CreateCluster {
     pub name: String,
     pub profile: String,
     pub kubernetes_version: Option<String>,
-    pub owner: Option<String>,
+    pub owner: Option<OwnerRef>,
     pub team: Option<String>,
 }
 
@@ -147,19 +183,6 @@ pub struct Event {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EventList {
     pub items: Vec<Event>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum KubeconfigKind {
-    Signin,
-    Temporary,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct KubeconfigRequest {
-    pub kind: KubeconfigKind,
 }
 
 pub struct Sensitive(String);
@@ -189,9 +212,14 @@ impl Serialize for Sensitive {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Kubeconfig {
-    pub kind: KubeconfigKind,
+    pub kubeconfig: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Credential {
     #[schema(value_type = String)]
-    pub kubeconfig: Sensitive,
+    pub token: Sensitive,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -228,18 +256,11 @@ pub struct ProfileList {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct KubeconfigFeatures {
-    pub temporary: bool,
-    pub signin: bool,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
 pub struct Features {
     pub oidc: bool,
     pub mcp: bool,
     /// Whether keeping a cluster has an effect that is worth showing.
     pub keep: bool,
-    pub kubeconfig: KubeconfigFeatures,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -302,6 +323,7 @@ pub struct Me {
     pub name: String,
     pub auth_method: AuthKind,
     pub owner: Option<String>,
+    pub robot: Option<RobotRef>,
     pub owner_supported: bool,
     pub roles: Vec<String>,
     pub permissions: MePermissions,
@@ -330,6 +352,8 @@ pub struct Token {
     pub id: Uuid,
     pub name: String,
     pub owner: String,
+    /// The person who created it. A robot has tokens of several people.
+    pub created_by: String,
     pub permissions: Vec<String>,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -346,6 +370,85 @@ pub struct CreatedToken {
     pub info: Token,
 }
 
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct RobotRef {
+    pub team: String,
+    pub name: String,
+}
+
+impl From<RobotName> for RobotRef {
+    fn from(RobotName { team, name }: RobotName) -> Self {
+        Self { team, name }
+    }
+}
+
+/// clusters are the names of those that the robot owns. known is false when no access binding names the team any more;
+/// its tokens do not work then. grantable is what the caller can put into a new token of the robot.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Robot {
+    pub team: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub known: bool,
+    pub grantable: Vec<String>,
+    pub clusters: Vec<String>,
+    pub tokens: Vec<Token>,
+}
+
+/// teams are those in which the caller manages robots; permissions is what a token of a robot can carry.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RobotList {
+    pub items: Vec<Robot>,
+    pub teams: Vec<String>,
+    pub permissions: Vec<PermissionChoice>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRobot {
+    pub team: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,
+/// the clusters they own.
+#[derive(Debug, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub name: String,
+    pub sessions: u64,
+    pub tokens: u64,
+    pub robot_tokens: u64,
+    pub clusters: u64,
+    /// Whether an account of the identity provider holds the name.
+    pub account: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PersonList {
+    pub items: Vec<Person>,
+}
+
+/// tokens counts those of the person; robotTokens are those that the person created for robots.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedAccess {
+    pub sessions: u64,
+    pub tokens: u64,
+    pub robot_tokens: Vec<RevokedRobotToken>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevokedRobotToken {
+    pub id: Uuid,
+    pub name: String,
+    pub robot: RobotRef,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TokenList {
     pub items: Vec<Token>,
@@ -355,6 +458,8 @@ pub struct TokenList {
 #[into_params(parameter_in = Query)]
 pub struct OwnerQuery {
     pub owner: String,
+    /// `User` or `Robot`. Without it, `robot:<team>/<name>` is the robot when the caller may manage it.
+    pub kind: Option<OwnerKind>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

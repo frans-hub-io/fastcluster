@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use franshub_http::ApiError;
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::{Event, Node, Secret};
+use k8s_openapi::api::core::v1::{Event, Node};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::reflector::{self, ObjectRef, Store};
@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::dns_label;
-use crate::crd::{ANNOTATION_LAST_ACTIVITY, KUBECONFIG_SECRET, VirtualCluster, system_namespace};
+use crate::crd::{ANNOTATION_LAST_ACTIVITY, VirtualCluster, VirtualClusterSpec};
 use crate::error::{ErrorCode, error, unavailable};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -270,6 +270,10 @@ impl Clusters {
         self.ready.load(Ordering::SeqCst)
     }
 
+    pub fn client(&self) -> kube::Client {
+        self.client.clone()
+    }
+
     fn api(&self) -> Api<VirtualCluster> {
         Api::all(self.client.clone())
     }
@@ -327,20 +331,28 @@ impl Clusters {
         call(self.api().create(&PostParams::default(), vc)).await
     }
 
-    pub async fn set_last_activity(
+    /// Records that the cluster is in use and, when given, its new owner and team. That is one write: a new owner must not
+    /// get a cluster that is about to end for idleness. Only for the object that `vc` was read from.
+    pub async fn update(
         &self,
-        name: &str,
-        uid: &str,
-        version: &str,
+        vc: &VirtualCluster,
         at: &str,
+        new: Option<&VirtualClusterSpec>,
     ) -> Result<VirtualCluster, KubeError> {
-        let patch = json!({
+        let name = vc.metadata.name.as_deref().unwrap_or_default();
+        let mut patch = json!({
             "metadata": {
-                "uid": uid,
-                "resourceVersion": version,
+                "uid": vc.metadata.uid,
+                "resourceVersion": vc.metadata.resource_version,
                 "annotations": {ANNOTATION_LAST_ACTIVITY: at},
             },
         });
+        if let Some(new) = new {
+            patch["spec"] = json!({"owner": new.owner});
+            if let Some(team) = &new.team {
+                patch["spec"]["team"] = json!(team);
+            }
+        }
         call(
             self.api()
                 .patch(name, &PatchParams::default(), &Patch::Merge(patch)),
@@ -357,17 +369,6 @@ impl Clusters {
             ..DeleteParams::default()
         };
         call(self.api().delete(name, &params)).await.map(|_| ())
-    }
-
-    pub async fn kubeconfig_secret(&self, cluster: &str) -> Result<Option<Secret>, KubeError> {
-        if !dns_label(cluster) {
-            return Ok(None);
-        }
-        let api: Api<Secret> = Api::namespaced(self.client.clone(), &system_namespace(cluster));
-        match call(api.get_opt(KUBECONFIG_SECRET)).await {
-            Err(KubeError::Forbidden) => Ok(None),
-            other => other,
-        }
     }
 
     pub async fn events(&self, uid: &str) -> Result<Vec<Event>, KubeError> {

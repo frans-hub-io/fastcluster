@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateToken, Quota, Resources, Team, Token, Totals, UsageReport } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, TEAMS, type MockRole, type StoredCluster } from './fixtures';
+import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
 import { parseMilli } from '../lib/quantity';
@@ -9,7 +9,7 @@ const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
 
 export const MOCK_TOKEN_VALUE = 'fc_mock-token-value-0123456789abcdef';
-export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: demo\n  cluster:\n    server: https://demo.clusters.example.com:6443\nusers: []\n';
+export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-demo\n  cluster:\n    server: https://demo.clusters.example.com\nusers:\n- name: fastcluster-demo\n  user:\n    exec:\n      command: fastcluster\n';
 
 interface State {
   role: MockRole;
@@ -17,6 +17,9 @@ interface State {
   ssoOff: boolean;
   clusters: StoredCluster[];
   tokens: Token[];
+  robots: StoredRobot[];
+  sessions: Record<string, number>;
+  accounts: string[];
   transitionMs: number;
   audit: ReturnType<typeof initialAudit>;
   keep: boolean;
@@ -25,7 +28,7 @@ interface State {
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
 }
 
 export let state: State = fresh();
@@ -58,17 +61,33 @@ function settle(): void {
 
 const admin = () => state.role === 'admin';
 const me = () => meFor(state.role);
-const leads = (c: StoredCluster) => (c.team ? (me().permissions.scopes[c.team]?.includes('teams:lead') ?? false) : false);
-const visible = () => state.clusters.filter((c) => admin() || c.owner === me().name || leads(c));
+const inTeamOf = (c: StoredCluster, p: string) => (c.team ? (me().permissions.scopes[c.team]?.includes(p) ?? false) : false);
+const leads = (c: StoredCluster) => inTeamOf(c, 'teams:lead');
+const owns = (c: StoredCluster) => c.ownerKind === 'User' && c.owner === me().name;
+const member = (c: StoredCluster) => c.ownerKind !== 'User' && inTeamOf(c, 'clusters:read');
+const visible = () => state.clusters.filter((c) => admin() || owns(c) || member(c) || leads(c));
+const manages = (team: string) => admin() || (me().permissions.scopes[team]?.includes('teams:lead') ?? false);
+
+const grantable = (team: string) => ROBOT_PERMISSIONS.map((p) => p.name).filter((p) => admin() || (me().permissions.scopes[team]?.includes(p) ?? false));
+
+function newOwners(c: StoredCluster): OwnerKind[] {
+  const kinds: OwnerKind[] = [];
+  if (c.deleting) return kinds;
+  if (!c.team && (admin() || (owns(c) && Object.keys(TEAMS).some((t) => holds('clusters:create', t))))) kinds.push('Team');
+  if (c.team && c.ownerKind !== 'Team' && (admin() || leads(c) || (owns(c) && inTeamOf(c, 'clusters:create')))) kinds.push('Team');
+  if (c.team && (admin() || leads(c))) kinds.push('Robot');
+  if (admin()) kinds.push('User');
+  return kinds;
+}
 
 function view(c: StoredCluster): Cluster {
   const rest: StoredCluster = { ...c };
   delete rest.readyAt;
   delete rest.goneAt;
   delete rest.idleDays;
-  const own = c.owner === me().name;
-  const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin() || leads(c));
-  return { ...rest, own, actions: { keep: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('clusters:connect') && own } };
+  const own = owns(c);
+  const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin() || member(c) || leads(c));
+  return { ...rest, own, actions: { keep: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('clusters:connect') && (own || member(c)), owner: newOwners(c) } };
 }
 
 function found(name: string): StoredCluster | undefined {
@@ -117,7 +136,8 @@ function quota(list: StoredCluster[], limit: Totals, configured = false): Quota 
   };
 }
 
-const ownedBy = (name: string) => state.clusters.filter((c) => c.owner === name);
+const ownedBy = (name: string) => state.clusters.filter((c) => c.ownerKind === 'User' && c.owner === name);
+const robotTokensOf = (name: string) => state.robots.flatMap((robot) => robot.tokens.filter((t) => t.createdBy === name && t.status === 'active').map((token) => ({ token, robot })));
 const inTeam = (name: string) => state.clusters.filter((c) => c.team === name);
 const teamQuota = (name: string) => quota(inTeam(name), TEAMS[name]?.limit ?? LIMITS, TEAMS[name]?.configured);
 const holds = (perm: string, team: string) => me().permissions.global.includes('clusters:admin') || (me().permissions.scopes[team]?.includes(perm) ?? false);
@@ -136,7 +156,7 @@ function clusterUsage(c: StoredCluster): ClusterUsage {
 function usage(scope: string): UsageReport | null {
   const everything = me().permissions.global.includes('usage:read');
   const report = (label: string, list: StoredCluster[], rest: Partial<UsageReport>): UsageReport => ({ scope: label, quota: null, granted: grantedTo(list), used: usedBy(list), clusters: list.map(clusterUsage), members: null, subjects: null, host: null, staleSince: state.staleSince, ...rest });
-  const people = [...new Set(state.clusters.map((c) => c.owner))];
+  const people = [...new Set(state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner))];
   if (scope === 'all') {
     if (!everything) return null;
     const subjects = [...Object.keys(TEAMS).map((name) => ({ kind: 'team' as const, name, known: true, quota: teamQuota(name) })), ...people.map((name) => ({ kind: 'owner' as const, name, known: true, quota: quota(ownedBy(name), LIMITS) }))];
@@ -149,7 +169,7 @@ function usage(scope: string): UsageReport | null {
     if (!everything && !holds('usage:read', name)) return { ...report(scope, list, { quota: teamQuota(name) }), clusters: [] };
     const limit = teamQuota(name).limit;
     const members = people
-      .map((p) => ({ name: p, list: list.filter((c) => c.owner === p) }))
+      .map((p) => ({ name: p, list: list.filter((c) => c.ownerKind === 'User' && c.owner === p) }))
       .filter((m) => m.list.length > 0)
       .map((m) => {
         const { share, shareOf } = quota(m.list, limit);
@@ -160,6 +180,22 @@ function usage(scope: string): UsageReport | null {
   const name = scope === 'me' ? me().name : scope.slice(6);
   if (name !== me().name && !everything) return null;
   return report(`owner:${name}`, ownedBy(name), { quota: quota(ownedBy(name), LIMITS) });
+}
+
+function newToken(body: CreateToken, owner: string, n: number): Token {
+  return {
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    name: body.name,
+    owner,
+    createdBy: me().name,
+    permissions: body.permissions,
+    description: body.description ?? null,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + (body.expiresInDays ?? 30) * 86_400_000).toISOString(),
+    lastUsedAt: null,
+    revokedAt: null,
+    status: 'active',
+  };
 }
 
 export const handlers = [
@@ -204,10 +240,11 @@ export const handlers = [
     const profile = PROFILES.find((p) => p.name === body.profile);
     if (!profile) return fail(400, 'unknown_profile', 'no such profile');
     if (state.requireTeam && !body.team) return fail(400, 'team_required', 'choose a team: this installation has no clusters without one');
-    if (state.clusters.some((c) => c.name === body.name && c.owner === me().name)) return fail(409, 'already_yours', 'you already have a cluster with this name', { cluster: body.name, deleting: false });
+    if (state.clusters.some((c) => c.name === body.name && owns(c))) return fail(409, 'already_yours', 'you already have a cluster with this name', { cluster: body.name, deleting: false });
     if (state.clusters.some((c) => c.name === body.name)) return fail(409, 'name_taken', 'this cluster name is not available');
     const hours = Number.parseInt(profile.maxAge, 10) * 24;
     const cluster = { ...makeCluster(body.name, me().name, profile, hours, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
+    if (body.owner?.kind === 'Team' && body.team) Object.assign(cluster, { owner: body.team, ownerKind: 'Team' });
     state.clusters.push(cluster);
     record('cluster.create', body.name);
     return HttpResponse.json(view(cluster), { status: 201 });
@@ -221,6 +258,19 @@ export const handlers = [
     if (!c) return fail(404, 'not_found', 'cluster not found');
     c.lastActivity = new Date().toISOString();
     record('cluster.keep', c.name);
+    return HttpResponse.json(view(c));
+  }),
+  http.put(`${API}/clusters/:name/owner`, async ({ params, request }) => {
+    const c = found(String(params.name));
+    if (!c) return fail(404, 'not_found', 'cluster not found');
+    const { kind, name } = (await request.json()) as OwnerRef;
+    if (!newOwners(c).includes(kind)) return fail(403, 'owner_not_allowed', 'you may not give the cluster to this owner');
+    const owner = kind === 'Team' ? (c.team ?? name) : name;
+    if (!owner) return fail(400, 'bad_request', 'the name of the owner is missing');
+    if (kind === 'User' && ownedBy(owner).length >= LIMITS.clusters) return fail(409, 'limit_exceeded', 'the limit on clusters per owner would be exceeded');
+    if (kind === 'Team') c.team = owner;
+    Object.assign(c, { ownerKind: kind, owner });
+    record('cluster.owner', c.name);
     return HttpResponse.json(view(c));
   }),
   http.delete(`${API}/clusters/:name`, ({ params }) => {
@@ -241,29 +291,17 @@ export const handlers = [
       ],
     });
   }),
-  http.post(`${API}/clusters/:name/kubeconfig`, ({ params }) => {
+  http.get(`${API}/clusters/:name/kubeconfig`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
     if (c.phase !== 'Ready') return fail(409, 'kubeconfig_not_ready', 'the kubeconfig is not ready; try again later');
-    record('kubeconfig.download', c.name);
-    return HttpResponse.json({ kind: 'temporary', kubeconfig: MOCK_KUBECONFIG, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString() });
+    return HttpResponse.json({ kubeconfig: MOCK_KUBECONFIG });
   }),
 
   http.get(`${API}/tokens`, () => HttpResponse.json({ items: state.tokens.filter((t) => admin() || t.owner === me().name) })),
   http.post(`${API}/tokens`, async ({ request }) => {
     const body = (await request.json()) as CreateToken;
-    const info: Token = {
-      id: `00000000-0000-4000-8000-${String(state.tokens.length + 1).padStart(12, '0')}`,
-      name: body.name,
-      owner: me().name,
-      permissions: body.permissions,
-      description: body.description ?? null,
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + (body.expiresInDays ?? 30) * 86_400_000).toISOString(),
-      lastUsedAt: null,
-      revokedAt: null,
-      status: 'active',
-    };
+    const info = newToken(body, me().name, state.tokens.length + 1);
     state.tokens.push(info);
     record('token.create', null);
     return HttpResponse.json({ token: MOCK_TOKEN_VALUE, info }, { status: 201 });
@@ -278,11 +316,70 @@ export const handlers = [
     return HttpResponse.json({ revoked: active.length });
   }),
   http.delete(`${API}/tokens/:id`, ({ params }) => {
-    const t = state.tokens.find((x) => x.id === params.id);
+    const t = [...state.tokens, ...state.robots.flatMap((r) => r.tokens)].find((x) => x.id === params.id);
     if (!t) return fail(404, 'not_found', 'token not found');
     t.status = 'revoked';
     t.revokedAt = new Date().toISOString();
     record('token.revoke', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.get(`${API}/robots`, () =>
+    HttpResponse.json({
+      items: state.robots.filter((r) => manages(r.team)).map((r): Robot => ({ ...r, known: true, grantable: grantable(r.team), clusters: inTeam(r.team).filter((c) => c.ownerKind === 'Robot' && c.owner === r.name).map((c) => c.name) })),
+      teams: Object.keys(TEAMS).filter(manages),
+      permissions: ROBOT_PERMISSIONS,
+    }),
+  ),
+  http.post(`${API}/robots`, async ({ request }) => {
+    const body = (await request.json()) as CreateRobot;
+    if (state.robots.some((r) => r.team === body.team && r.name === body.name)) return fail(409, 'robot_exists', 'the team already has a robot with this name');
+    const robot: StoredRobot = { team: body.team, name: body.name, description: body.description ?? null, createdBy: me().name, createdAt: new Date().toISOString(), tokens: [] };
+    state.robots.push(robot);
+    record('robot.create', null);
+    return HttpResponse.json({ ...robot, known: true, grantable: grantable(robot.team), clusters: [] }, { status: 201 });
+  }),
+  http.delete(`${API}/robots/:team/:name`, ({ params }) => {
+    state.robots = state.robots.filter((r) => r.team !== params.team || r.name !== params.name);
+    record('robot.delete', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post(`${API}/robots/:team/:name/tokens`, async ({ params, request }) => {
+    const robot = state.robots.find((r) => r.team === params.team && r.name === params.name);
+    if (!robot) return fail(404, 'not_found', 'robot not found');
+    const body = (await request.json()) as CreateToken;
+    const missing = body.permissions.find((p) => !grantable(robot.team).includes(p));
+    if (missing) return fail(403, 'forbidden', `you can give a robot only permissions that you have in its team, and you do not have ${missing} there`);
+    const info = newToken(body, `robot:${robot.team}/${robot.name}`, 200 + robot.tokens.length);
+    robot.tokens.push(info);
+    record('token.create', null);
+    return HttpResponse.json({ token: MOCK_TOKEN_VALUE, info }, { status: 201 });
+  }),
+
+  http.get(`${API}/people`, () => {
+    if (!admin()) return fail(403, 'forbidden', 'requires permission tokens:admin');
+    const active = state.tokens.filter((t) => t.status === 'active');
+    const names = [...new Set([...state.accounts, ...active.map((t) => t.owner), ...state.robots.flatMap((r) => r.tokens.filter((t) => t.status === 'active').map((t) => t.createdBy)), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
+    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, robotTokens: robotTokensOf(name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) }));
+    return HttpResponse.json({ items });
+  }),
+  http.delete(`${API}/people/:name/access`, ({ params }) => {
+    const name = String(params.name);
+    const sessions = state.sessions[name] ?? 0;
+    const active = state.tokens.filter((t) => t.owner === name && t.status === 'active');
+    for (const t of active) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
+    state.sessions = Object.fromEntries(Object.entries(state.sessions).filter(([k]) => k !== name));
+    const ofRobots = robotTokensOf(name);
+    for (const { token } of ofRobots) Object.assign(token, { status: 'revoked', revokedAt: new Date().toISOString() });
+    record('access.end', null);
+    const robotTokens = ofRobots.map(({ token, robot }) => ({ id: token.id, name: token.name, robot: { team: robot.team, name: robot.name } }));
+    return HttpResponse.json({ sessions, tokens: active.length, robotTokens } satisfies EndedAccess);
+  }),
+  http.delete(`${API}/people/:name/account`, ({ params }) => {
+    const name = String(params.name);
+    if (ownedBy(name).length) return fail(409, 'clusters_owned', 'this person still owns clusters');
+    state.accounts = state.accounts.filter((n) => n !== name);
+    record('access.release', null);
     return new HttpResponse(null, { status: 204 });
   }),
 

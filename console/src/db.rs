@@ -2,6 +2,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use franshub_auth::ApiToken;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -9,14 +10,90 @@ use uuid::Uuid;
 use crate::model::Sensitive;
 
 const SCHEMA_LOCK: i64 = 0x6661_7374_636c_7501;
-const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
+pub const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
 
 const SCHEMA: &[&str] = &[
     "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
     "create index if not exists console_token_grants_owner on console_token_grants (owner)",
     "create table if not exists console_cluster_activity (uid text primary key, pods_seen timestamptz not null)",
+    "create table if not exists console_robots (id uuid primary key, team text not null, name text not null, description text, created_by text not null, created_at timestamptz not null default now(), unique (team, name))",
+    "alter table console_robots add column if not exists epoch bigint not null default 0",
+    "alter table console_token_grants add column if not exists robot_id uuid references console_robots (id) on delete cascade",
+    "create index if not exists console_token_grants_robot on console_token_grants (robot_id)",
 ];
 
+macro_rules! grants {
+    ($rest:literal) => {
+        concat!("select g.token_id, g.name, g.owner, g.groups, g.permissions, r.team as robot_team, r.name as robot_name, g.robot_id, g.person_id from console_token_grants g left join console_robots r on r.id = g.robot_id where ", $rest)
+    };
+}
+
+/// A token that works at this moment.
+macro_rules! active {
+    () => {
+        "(not t.revoked and t.revoked_at is null and t.expires_at > now())"
+    };
+}
+
+/// Grants with the rows of their tokens.
+macro_rules! tokens {
+    ($($rest:tt)*) => {
+        concat!("select g.token_id, g.name, g.owner, g.groups, g.permissions, r.team as robot_team, r.name as robot_name, g.robot_id, g.person_id, t.sha256, t.role, t.scopes, t.global, t.description, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.revoked, t.parent_id from console_token_grants g join platform_api_tokens t on t.id = g.token_id left join console_robots r on r.id = g.robot_id where ", $($rest)*)
+    };
+}
+
+/// A robot is unique by its name in its team.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RobotName {
+    pub team: String,
+    pub name: String,
+}
+
+impl RobotName {
+    /// Reads what `Display` writes.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (team, name) = text.strip_prefix("robot:")?.rsplit_once('/')?;
+        Some(Self {
+            team: team.into(),
+            name: name.into(),
+        })
+    }
+}
+
+/// The colon and the slash keep it apart from the names that can own a cluster as a person.
+impl std::fmt::Display for RobotName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "robot:{}/{}", self.team, self.name)
+    }
+}
+
+/// The id keeps the tokens of a deleted robot apart from a new one with the same name.
+#[derive(Clone, Debug)]
+pub struct Robot {
+    pub id: Uuid,
+    pub name: RobotName,
+    pub description: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    /// Counts how often all its tokens were revoked together.
+    pub epoch: i64,
+}
+
+fn robot(r: &sqlx::postgres::PgRow) -> sqlx::Result<Robot> {
+    Ok(Robot {
+        id: r.try_get("id")?,
+        name: RobotName {
+            team: r.try_get("team")?,
+            name: r.try_get("name")?,
+        },
+        description: r.try_get("description")?,
+        created_by: r.try_get("created_by")?,
+        created_at: r.try_get("created_at")?,
+        epoch: r.try_get("epoch")?,
+    })
+}
+
+/// The owner is a person, or the display name of the robot when there is one.
 #[derive(Clone, Debug)]
 pub struct Grant {
     pub token_id: Uuid,
@@ -24,16 +101,46 @@ pub struct Grant {
     pub owner: String,
     pub groups: Vec<String>,
     pub permissions: Vec<String>,
+    pub robot_id: Option<Uuid>,
+    pub robot: Option<RobotName>,
+    /// The account of the owner; `None` for a robot.
+    pub person_id: Option<Uuid>,
 }
 
 fn grant(r: &sqlx::postgres::PgRow) -> sqlx::Result<Grant> {
+    let team: Option<String> = r.try_get("robot_team")?;
+    let name: Option<String> = r.try_get("robot_name")?;
     Ok(Grant {
         token_id: r.try_get("token_id")?,
         name: r.try_get("name")?,
         owner: r.try_get("owner")?,
         groups: r.try_get("groups")?,
         permissions: r.try_get("permissions")?,
+        robot_id: r.try_get("robot_id")?,
+        robot: team.zip(name).map(|(team, name)| RobotName { team, name }),
+        person_id: r.try_get("person_id")?,
     })
+}
+
+fn token(r: &sqlx::postgres::PgRow) -> sqlx::Result<(Grant, ApiToken)> {
+    let grant = grant(r)?;
+    let token = ApiToken {
+        id: grant.token_id,
+        name: grant.token_id.to_string(),
+        sha256: r.try_get("sha256")?,
+        role: r.try_get("role")?,
+        scopes: r.try_get("scopes")?,
+        global: r.try_get("global")?,
+        description: r.try_get("description")?,
+        created_by: r.try_get("created_by")?,
+        created_at: r.try_get("created_at")?,
+        expires_at: r.try_get("expires_at")?,
+        last_used_at: r.try_get("last_used_at")?,
+        revoked_at: r.try_get("revoked_at")?,
+        revoked: r.try_get("revoked")?,
+        parent_id: r.try_get("parent_id")?,
+    };
+    Ok((grant, token))
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +163,7 @@ impl Db {
             .bind(SCHEMA_LOCK)
             .execute(&mut *tx)
             .await?;
-        for statement in SCHEMA {
+        for statement in SCHEMA.iter().chain(crate::identity::SCHEMA) {
             sqlx::query(*statement).execute(&mut *tx).await?;
         }
         tx.commit().await?;
@@ -91,20 +198,50 @@ impl Db {
         Ok(tx)
     }
 
-    pub async fn insert_grant(&self, g: &Grant) -> sqlx::Result<()> {
-        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions) values ($1, $2, $3, $4, $5)")
+    /// Gives a token its rights. False when the access of its creator has ended, or all tokens of the owner were revoked,
+    /// since the request read them. The locks have the order of every other change: the person, the robot, the grant.
+    pub async fn insert_grant(
+        &self,
+        g: &Grant,
+        (creator, epoch): (Uuid, i64),
+        robot: Option<&Robot>,
+    ) -> sqlx::Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let now: Option<i64> =
+            sqlx::query_scalar("select epoch from console_people where id = $1 for share")
+                .bind(creator)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if now != Some(epoch) {
+            return Ok(false);
+        }
+        if let Some(robot) = robot {
+            let now: Option<i64> =
+                sqlx::query_scalar("select epoch from console_robots where id = $1 for share")
+                    .bind(robot.id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            // A robot that is gone fails below, with its own answer.
+            if now.is_some_and(|now| now != robot.epoch) {
+                return Ok(false);
+            }
+        }
+        sqlx::query("insert into console_token_grants (token_id, name, owner, groups, permissions, robot_id, person_id) values ($1, $2, $3, $4, $5, $6, $7)")
             .bind(g.token_id)
             .bind(&g.name)
             .bind(&g.owner)
             .bind(&g.groups)
             .bind(&g.permissions)
-            .execute(&self.pool)
+            .bind(g.robot_id)
+            .bind(g.person_id)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
-        sqlx::query("select token_id, name, owner, groups, permissions from console_token_grants where token_id = $1")
+        sqlx::query(grants!("g.token_id = $1"))
             .bind(token_id)
             .fetch_optional(&self.pool)
             .await?
@@ -113,26 +250,118 @@ impl Db {
             .transpose()
     }
 
-    pub async fn grants(&self, owner: Option<&str>) -> sqlx::Result<Vec<Grant>> {
-        sqlx::query("select token_id, name, owner, groups, permissions from console_token_grants where $1::text is null or owner = $1 order by token_id desc limit 10000")
+    /// The grant of a token that works at this moment. The platform remembers a token for some seconds, so another replica
+    /// may have revoked it.
+    pub async fn live_grant(&self, token_id: Uuid) -> sqlx::Result<Option<Grant>> {
+        sqlx::query(tokens!("g.token_id = $1 and ", active!()))
+            .bind(token_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(grant)
+            .transpose()
+    }
+
+    /// The tokens of one person or of all people: every active one, and those that have ended among the newest 10 000.
+    pub async fn tokens(&self, owner: Option<&str>) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+        sqlx::query(tokens!("g.robot_id is null and ($1::text is null or g.owner = $1) and (", active!(), " or g.token_id in (select n.token_id from console_token_grants n where n.robot_id is null and ($1::text is null or n.owner = $1) order by n.token_id desc limit 10000)) order by g.token_id desc"))
             .bind(owner)
             .fetch_all(&self.pool)
             .await?
             .iter()
-            .map(grant)
+            .map(token)
             .collect()
     }
 
-    /// Runs at every request of a signed-in person, because any replica may have stored a token since the last one.
-    pub async fn narrow_owner_groups(&self, owner: &str, groups: &[String]) -> sqlx::Result<()> {
-        sqlx::query(
-            "update console_token_grants set groups = array(select unnest(groups) intersect select unnest($2::text[])) where owner = $1 and not groups <@ $2::text[]",
+    /// The tokens of robots, like those of people.
+    pub async fn robot_tokens(&self, robots: &[Uuid]) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+        sqlx::query(tokens!("g.robot_id = any($1) and (", active!(), " or g.token_id in (select n.token_id from console_token_grants n where n.robot_id = any($1) order by n.token_id desc limit 10000)) order by g.token_id desc"))
+            .bind(robots)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(token)
+            .collect()
+    }
+
+    /// Every active token that a person holds, or everybody: their own ones, and those of robots that they created.
+    pub async fn active_tokens(
+        &self,
+        person: Option<&str>,
+    ) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+        sqlx::query(tokens!(active!(), " and ($1::text is null or case when g.robot_id is null then g.owner else t.created_by end = $1) order by g.token_id desc"))
+            .bind(person)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(token)
+            .collect()
+    }
+
+    /// Every active token of a robot, whoever created it.
+    pub async fn active_robot_tokens(&self, robot: Uuid) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+        sqlx::query(tokens!(
+            active!(),
+            " and g.robot_id = $1 order by g.token_id desc"
+        ))
+        .bind(robot)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(token)
+        .collect()
+    }
+
+    pub async fn robots(&self) -> sqlx::Result<Vec<Robot>> {
+        sqlx::query("select id, team, name, description, created_by, created_at, epoch from console_robots order by team, name")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(robot)
+            .collect()
+    }
+
+    pub async fn robot(&self, name: &RobotName) -> sqlx::Result<Option<Robot>> {
+        sqlx::query("select id, team, name, description, created_by, created_at, epoch from console_robots where team = $1 and name = $2")
+            .bind(&name.team)
+            .bind(&name.name)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(robot)
+            .transpose()
+    }
+
+    /// False when the team has a robot of that name.
+    pub async fn insert_robot(&self, r: &Robot) -> sqlx::Result<bool> {
+        let done = sqlx::query("insert into console_robots (id, team, name, description, created_by, created_at) values ($1, $2, $3, $4, $5, $6) on conflict (team, name) do nothing")
+            .bind(r.id)
+            .bind(&r.name.team)
+            .bind(&r.name.name)
+            .bind(&r.description)
+            .bind(&r.created_by)
+            .bind(r.created_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Its grants go with it, and no token works without a grant.
+    pub async fn delete_robot(&self, id: Uuid) -> sqlx::Result<bool> {
+        let done = sqlx::query("delete from console_robots where id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// The live browser sessions of each person.
+    pub async fn sessions(&self) -> sqlx::Result<Vec<(String, i64)>> {
+        sqlx::query_as(
+            "select name, count(*) from platform_sessions where expires_at > now() group by name",
         )
-        .bind(owner)
-        .bind(groups)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Remembers when each cluster last had a Pod. A cluster that never had one counts from its creation.

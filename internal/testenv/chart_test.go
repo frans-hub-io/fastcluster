@@ -46,6 +46,26 @@ func TestConsoleTrustsAPrivateCAOfTheIdentityProvider(t *testing.T) {
 	}
 }
 
+func TestConsoleHasTheKeyAndTheLeaseButNoRightOnSecrets(t *testing.T) {
+	out := consoleTemplate(t)
+	for _, want := range []string{
+		"kind: Lease\nmetadata:\n  name: fastcluster-console\n",
+		"secretName: fastcluster-credential-key",
+		"mountPath: /etc/fastcluster-console/credential-key\n              readOnly: true",
+		"keyFile: /etc/fastcluster-console/credential-key/key.pem",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the chart has no %q", want)
+		}
+	}
+	if strings.Contains(out, "optional: true") {
+		t.Error("a replica may start without the key and refuse credentials until the kubelet brings it")
+	}
+	if strings.Contains(out, `"secrets"`) {
+		t.Error("a role of the console names Secrets")
+	}
+}
+
 func TestChartRefusesNestedDomains(t *testing.T) {
 	if _, err := os.ReadFile("../../charts/fastcluster/templates/deployment.yaml"); err != nil {
 		t.Fatal(err)

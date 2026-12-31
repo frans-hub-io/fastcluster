@@ -411,6 +411,36 @@ func TestCredentials(t *testing.T) {
 	a.refuses("the old credential", signature, token)
 }
 
+// TestConsoleCredentials takes what the tests of the console have issued: hack/test.sh of the console runs them.
+func TestConsoleCredentials(t *testing.T) {
+	path := os.Getenv("FASTCLUSTER_TEST_CREDENTIALS")
+	if path == "" || !haveServers {
+		t.Skip("runs with the tests of the console")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued struct {
+		Console, Key string
+		Credentials  []struct{ UID, User, Token string }
+	}
+	if err := json.Unmarshal(data, &issued); err != nil || len(issued.Credentials) != 2 {
+		t.Fatal(err, len(issued.Credentials))
+	}
+	key := map[string][]byte{controlplane.CredentialKeyFile: []byte(issued.Key)}
+	for i, credential := range issued.Credentials {
+		a := newTrusting(t, credential.UID, controlplane.Settings{ConsoleURL: issued.Console}, key)
+		a.serveKeys()
+		a.eventually(credential.User, credential.Token)
+		user, err := a.whoami(credential.Token)
+		if err != nil || user.Username != credential.User || !slices.Contains(user.Groups, controlplane.AdminGroup) {
+			t.Errorf("%+v %v", user, err)
+		}
+		a.refuses("a credential of another cluster", "expected audience", issued.Credentials[1-i].Token)
+	}
+}
+
 func raw(t *testing.T, claims any) string {
 	t.Helper()
 	data, err := json.Marshal(claims)

@@ -30,7 +30,7 @@ running now.
 
 **Console branch**
 
-1. `spec.owner` is an object with `kind` and `name` (section 18). Until [C1] the console writes `kind: User` only.
+1. `spec.owner` is an object with `kind` and `name` (section 18). The console sets it from the caller.
 2. `spec.team` can be set once on an object that has none; the rule is in section 18. The test that adds a team to
    a cluster without one now expects success.
 3. The permission `kubeconfig:read` is named `clusters:connect`, before any token that carries the old name is stored
@@ -44,8 +44,8 @@ running now.
    usage, CSV export, limits per person set in the interface. Chart values and a message to the administrator do for
    version 1.
 
-The right of the console to read the Secret `kubeconfig`, and the download of a kubeconfig with a certificate, stay
-until [C2] removes them.
+The right of the console to read the Secret `kubeconfig`, and the download of a kubeconfig with a certificate, stayed
+until package C2.
 
 ## Packages
 

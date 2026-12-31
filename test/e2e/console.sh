@@ -15,10 +15,12 @@ CLASS=${STORAGE_CLASS:-standard}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 A=e2e-web
 B=e2e-agent
+C=e2e-loose
 NS=console-e2e
 CONSOLE=https://console.example.com
 IDP=idp.$NS.svc.cluster.local
 WORK=$(mktemp -d)
+mkdir "$WORK/bin"
 PF_PIDS=()
 FAILED=0
 
@@ -79,7 +81,7 @@ tool_is() {
   value_is "$want" jq -r "$filter" "$WORK/body"
 }
 new_cluster() { jq -cn --arg name "$1" --arg team "$2" '{name: $name, team: $team, profile: "small"}'; }
-va() { listening 18454; command kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
+va() { listening 18454; E2E_WHO=${E2E_WHO:-ann} E2E_WORK=$WORK FC_TOKEN=${TOKEN:-} PATH=$WORK/bin:$PATH command kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
 
 echo "== identity provider, database and proxy"
 PASSWORD=password
@@ -103,7 +105,9 @@ YAML
 }
 cat > "$WORK/dex.yaml" <<YAML
 issuer: https://$IDP
-storage: {type: memory}
+storage:
+  type: postgres
+  config: {host: postgres.$NS.svc.cluster.local, port: 5432, database: dex, user: postgres, password: $DATABASE_PASSWORD, ssl: {mode: disable}}
 web: {https: "0.0.0.0:5554", tlsCert: /tls/tls.crt, tlsKey: /tls/tls.key}
 oauth2: {skipApprovalScreen: true}
 enablePasswordDB: true
@@ -141,6 +145,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: idp}
 spec:
+  replicas: 0
   selector: {matchLabels: {app: idp}}
   template:
     metadata: {labels: {app: idp}}
@@ -198,8 +203,11 @@ kind: Service
 metadata: {name: proxy}
 spec: {selector: {app: proxy}, ports: [{port: 443, targetPort: 8443}]}
 YAML
-check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
 check "the database runs" kubectl -n "$NS" rollout status deploy/postgres --timeout=180s
+sql() { kubectl -n "$NS" exec deploy/postgres -- psql -U postgres -d "${2:-postgres}" -Atc "$1"; }
+sql "create database dex" > /dev/null
+kubectl -n "$NS" scale deploy/idp --replicas=1 > /dev/null
+check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --timeout=180s
 
 echo "== chart"
 cat > "$WORK/values.yaml" <<YAML
@@ -216,7 +224,7 @@ console:
     clientId: console
     existingSecret: console-oidc
     caKey: ca.crt
-    scopes: [openid, profile, email, groups]
+    scopes: [openid, profile, email, groups, offline_access]
   access:
     - {subject: "group:payments", role: developer, scopes: [payments]}
     - {subject: "group:shipping", role: developer, scopes: [shipping]}
@@ -246,12 +254,13 @@ forward idp "$NS" idp 18453
 echo "== without a session"
 check "the image has the interface" eventually answers 200 nobody GET /
 check "it is the built one" grep -q 'src="/assets/' "$WORK/body"
-for route in info me profiles clusters "clusters/$A" "clusters/$A/events" tokens usage teams audit; do
+for route in info me profiles clusters "clusters/$A" "clusters/$A/events" tokens usage teams robots people audit; do
   check "GET /api/v1/$route is refused" refused 401 unauthorized nobody GET "/api/v1/$route"
 done
 check "GET /api/openapi.json is refused" refused 401 unauthorized nobody GET /api/openapi.json
 check "creating a cluster is refused" refused 401 unauthorized nobody POST /api/v1/clusters "$(new_cluster "$A" payments)"
-check "a kubeconfig is refused" refused 401 unauthorized nobody POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "a kubeconfig is refused" refused 401 unauthorized nobody GET "/api/v1/clusters/$A/kubeconfig"
+check "a credential is refused" refused 401 unauthorized nobody POST "/api/v1/clusters/$A/credential"
 check "deleting a cluster is refused" refused 401 unauthorized nobody DELETE "/api/v1/clusters/$A"
 check "MCP is refused" refused 401 unauthorized nobody POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
@@ -274,12 +283,38 @@ check "it becomes ready" long_wait field_is Ready .phase ann GET "/api/v1/cluste
 check "its history has events" eventually field_is true '.items | length > 0' ann GET "/api/v1/clusters/$A/events"
 
 echo "== use"
-check "ann takes the kubeconfig" eventually answers 200 ann POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "ann takes the kubeconfig" eventually answers 200 ann GET "/api/v1/clusters/$A/kubeconfig"
+jq -r .kubeconfig "$WORK/body" > "$WORK/$A.kubeconfig"
+check "it holds no secret" refute grep -Eq 'client-(key|certificate)-data|token:|password' "$WORK/$A.kubeconfig"
+cat > "$WORK/bin/fastcluster" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 4 && "$1 $2 $3" == "credential --console https://console.example.com" ]]
+if [[ "$E2E_WHO" == token ]]; then auth=(-H "Authorization: Bearer $FC_TOKEN"); else auth=(-b "$E2E_WORK/$E2E_WHO.jar" -H "X-FransHub-Request: 1"); fi
+curl -sS --fail-with-body --max-time 60 --cacert "$E2E_WORK/ca.crt" --connect-to "console.example.com:443:127.0.0.1:18452" \
+  -X POST "${auth[@]}" "$3/api/v1/clusters/$4/credential" |
+  jq -c '{apiVersion: "client.authentication.k8s.io/v1", kind: "ExecCredential", status: {token: .token, expirationTimestamp: .expiresAt}}'
+STUB
+chmod +x "$WORK/bin/fastcluster"
+check "ann gets a credential" answers 200 ann POST "/api/v1/clusters/$A/credential"
 check "no cache keeps it" grep -qi '^cache-control: no-store' "$WORK/headers"
-( umask 077; jq -r .kubeconfig "$WORK/body" > "$WORK/$A.kubeconfig" )
+CREDENTIAL=$(jq -r '.token // empty' "$WORK/body")
 rm -f "$WORK/body"
+active() { kubectl get vc "$A" -o json | jq -e '.metadata.annotations["fastcluster.franshub.io/last-activity"]'; }
+check "issuing it is activity" active
 forward "$A" "vc-$A-system" kube-apiserver 18454
-check "the kubeconfig belongs to no person" eventually value_is fastcluster:kubeconfig va auth whoami -o jsonpath='{.status.userInfo.username}'
+whoami() { E2E_WHO=$1 va auth whoami -o jsonpath='{.status.userInfo.username}'; }
+check "kubectl connects as ann" eventually value_is fastcluster:user:ann@example.com whoami ann
+check "another developer does not connect with the same file" refute whoami ben
+check "the console has no binding in the system namespace" refute kubectl -n "vc-$A-system" get rolebinding console
+as_console() { kubectl auth can-i "$@" --as system:serviceaccount:fastcluster:fastcluster-console; }
+check "it may read clusters" as_console get virtualclusters.fastcluster.franshub.io
+check "but not the certificate of the cluster" refute as_console get secrets/kubeconfig -n "vc-$A-system"
+check "nor the signing key" refute as_console get secrets/fastcluster-credential-key -n fastcluster
+lease() { kubectl -n fastcluster get lease fastcluster-console -o json | jq -r "$1"; }
+fresh() { lease '(.spec.renewTime | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (now - $t) < 90' | grep -x true > /dev/null; }
+check "the console renews its Lease" eventually fresh
+ACQUIRED=$(lease .spec.acquireTime)
 workload() {
   va create ns work --dry-run=client -o yaml | va apply -f - && va -n work apply -f - <<YAML
 apiVersion: v1
@@ -319,13 +354,13 @@ check "another developer cannot see it" refused 404 not_found ben GET "/api/v1/c
 check "nor its events" refused 404 not_found ben GET "/api/v1/clusters/$A/events"
 check "nor its usage" refused 404 not_found ben GET /api/v1/usage?scope=owner:ann@example.com
 check "nor the usage of the team" refused 404 not_found ben GET /api/v1/usage?scope=team:payments
-check "nor connect to it" refused 404 not_found ben POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "nor connect to it" refused 404 not_found ben POST "/api/v1/clusters/$A/credential"
 check "nor keep it" refused 404 not_found ben POST "/api/v1/clusters/$A/keep"
 check "nor delete it" refused 404 not_found ben DELETE "/api/v1/clusters/$A"
 check "nor read the audit log" refused 403 forbidden ben GET /api/v1/audit
 check "the lead sees the cluster" field_is "$A false" '"\(.name) \(.own)"' lea GET "/api/v1/clusters/$A"
-check "but cannot take its kubeconfig" refused 403 forbidden lea POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
-check "nor can the administrator" refused 403 forbidden ada POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "but cannot take its kubeconfig" refused 403 forbidden lea POST "/api/v1/clusters/$A/credential"
+check "nor can the administrator" refused 403 forbidden ada POST "/api/v1/clusters/$A/credential"
 check "a request without the header of the interface changes nothing" value_is 403 \
   web -X DELETE -b "$WORK/ann.jar" -o /dev/null -w '%{http_code}' "$CONSOLE/api/v1/clusters/$A"
 check "the cluster is still there" field_is "Ready false" '"\(.phase) \(.deleting)"' ann GET "/api/v1/clusters/$A"
@@ -337,11 +372,11 @@ TOKEN=$(jq -r .token "$WORK/body")
 TOKEN_ID=$(jq -r .info.id "$WORK/body")
 rm -f "$WORK/body"
 check "it reads over REST" field_is "$A" '.items[].name' token GET /api/v1/clusters
-check "it cannot take the kubeconfig" refused 403 forbidden token POST "/api/v1/clusters/$A/kubeconfig" '{"kind":"temporary"}'
+check "it cannot take the kubeconfig" refused 403 forbidden token POST "/api/v1/clusters/$A/credential"
 check "it cannot create tokens" refused 403 forbidden token POST /api/v1/tokens '{"name":"more","permissions":["clusters:read"]}'
 initialize() { rpc token initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' > /dev/null; value_is fastcluster jq -r .result.serverInfo.name "$WORK/body"; }
 check "it opens MCP" initialize
-tools() { rpc token tools/list '{}' > /dev/null; value_is 9 jq -r '.result.tools | length' "$WORK/body"; }
+tools() { rpc token tools/list '{}' > /dev/null; value_is 10 jq -r '.result.tools | length' "$WORK/body"; }
 check "MCP lists the tools" tools
 check "MCP reads the cluster" tool_is Ready .result.structuredContent.cluster.phase get_cluster "{\"name\":\"$A\"}"
 check "MCP gives no kubeconfig" tool_is forbidden .error.data.code get_kubeconfig "{\"name\":\"$A\"}"
@@ -362,13 +397,38 @@ revoked() { local i; for i in $(seq 1 10); do refused 401 unauthorized token GET
 check "REST refuses it on every replica" eventually revoked
 check "MCP refuses it" refused 401 unauthorized token POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
+echo "== team and robot"
+owner_is() { local want=$1; shift; field_is "$want" '"\(.ownerKind) \(.owner) \(.team)"' "$@"; }
+check "ann hands the cluster over to the team" owner_is "Team payments payments" ann PUT "/api/v1/clusters/$A/owner" '{"kind":"Team"}'
+check "and still connects" answers 200 ann POST "/api/v1/clusters/$A/credential"
+rm -f "$WORK/body"
+check "it cannot leave the team" refused 400 bad_request ada PUT "/api/v1/clusters/$A/owner" '{"kind":"Team","name":"shipping"}'
+check "the administrator creates a cluster without a team" answers 201 ada POST /api/v1/clusters "{\"name\":\"$C\",\"profile\":\"small\"}"
+check "and gives it to a team" owner_is "Team payments payments" ada PUT "/api/v1/clusters/$C/owner" '{"kind":"Team","name":"payments"}'
+check "a developer creates no robot" refused 403 forbidden ann POST /api/v1/robots '{"team":"payments","name":"ci"}'
+check "the lead creates a robot" answers 201 lea POST /api/v1/robots '{"team":"payments","name":"ci"}'
+check "but gives it no right that the lead does not have" refused 403 forbidden lea POST /api/v1/robots/payments/ci/tokens \
+  '{"name":"job","permissions":["clusters:read","clusters:connect"],"expiresInDays":1}'
+check "the administrator creates its token" answers 201 ada POST /api/v1/robots/payments/ci/tokens \
+  '{"name":"job","permissions":["clusters:read","clusters:create","clusters:delete","clusters:connect"],"expiresInDays":1}'
+TOKEN=$(jq -r .token "$WORK/body")
+rm -f "$WORK/body"
+check "the robot does not see the cluster of its team" refused 404 not_found token GET "/api/v1/clusters/$A"
+check "nor over MCP" tool_is not_found .error.data.code get_cluster "{\"name\":\"$A\"}"
+check "nor delete it" refused 404 not_found token DELETE "/api/v1/clusters/$A"
+check "the lead gives it a cluster" owner_is "Robot ci payments" lea PUT "/api/v1/clusters/$C/owner" '{"kind":"Robot","name":"ci"}'
+check "the robot gets a credential for it" answers 200 token POST "/api/v1/clusters/$C/credential"
+check "that one the robot deletes" answers 202 token DELETE "/api/v1/clusters/$C"
+check "the lead deletes the robot" answers 204 lea DELETE /api/v1/robots/payments/ci
+check "its token ends on every replica" revoked
+
 echo "== delete"
 volumes() { kubectl get pv -o jsonpath='{range .items[*]}{.spec.claimRef.namespace}{" "}{.metadata.name}{"\n"}{end}' | awk -v a="vc-$A" -v b="vc-$A-system" '$1 == a || $1 == b {print $2}'; }
 volume_count() { volumes | grep -c .; }
 check "the cluster has a volume for its database and one for the Pod" value_is 2 volume_count
 VOLUMES=$(volumes)
 check "ann deletes the cluster" answers 202 ann DELETE "/api/v1/clusters/$A"
-for name in "$A" "$B"; do
+for name in "$A" "$B" "$C"; do
   check "$name is gone" long_wait refused 404 not_found ann GET "/api/v1/clusters/$name"
   no_namespaces() { ! kubectl get ns "vc-$name" && ! kubectl get ns "vc-$name-system"; }
   check "so are its namespaces" long_wait no_namespaces
@@ -380,11 +440,21 @@ check "nothing counts against ann" eventually field_is 0 .quota.granted.clusters
 
 echo "== audit"
 recorded() { field_is "$1" "[.items[] | select(.action == \"$2\") | .principal] | unique | join(\" \")" ada GET "/api/v1/audit?cluster=$A&limit=200"; }
-for action in cluster.create kubeconfig.download cluster.delete; do
+for action in cluster.create credential.issue cluster.delete; do
   check "$action is recorded with its person" recorded ann@example.com "$action"
 done
 check "refusals are recorded" field_is true '[.items[] | select(.action | endswith(".denied")) | .principal] | contains(["ben@example.com", "lea@example.com"])' ada GET "/api/v1/audit?cluster=$A&limit=200"
 check "with the address in front of the proxy" field_is 127.0.0.1 '[.items[].detail.clientAddress] | unique | join(" ")' ada GET "/api/v1/audit?cluster=$A&limit=200"
+echo "== confirmation by the identity provider"
+aged() { sql "update console_people set confirmed_at = now() - interval '61 minutes', tried_at = null where name = '$1@example.com'"; }
+REFRESH=$(sql "select refresh_token from console_people where name = 'ann@example.com'")
+aged ann > /dev/null
+check "the provider confirms ann again" answers 200 ann GET /api/v1/me
+check "with the groups of now" value_is "payments true" sql "select array_to_string(groups, ',') || ' ' || (confirmed_at > now() - interval '1 minute') from console_people where name = 'ann@example.com'"
+check "the provider forgets the sign-in of ben" value_is "DELETE 1" sql "delete from refresh_token where claims_email = 'ben@example.com'" dex
+aged ben > /dev/null
+check "a person whom it no longer confirms is out" eventually refused 401 sign_in_again ben GET /api/v1/me
+check "the Lease had no gap" value_is "$ACQUIRED" lease .spec.acquireTime
 console_pods() { kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o name; }
 for pod in $(console_pods); do
   kubectl -n fastcluster logs "$pod" --tail=-1 > "$WORK/log-${pod#pod/}"
@@ -392,8 +462,8 @@ done
 cat "$WORK"/log-* > "$WORK/log"
 serving() { grep -l 'audit event' "$WORK"/log-* | grep -c .; }
 check "both replicas served requests" value_is 2 serving
-check "the log has the events" grep -q kubeconfig.download "$WORK/log"
-check "and no secret" refute grep -qF -e "$TOKEN" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
+check "the log has the events" grep -q credential.issue "$WORK/log"
+check "and no secret" refute grep -qF -e "$TOKEN" -e "${CREDENTIAL:-missing}" -e "${REFRESH:-missing}" -e "$SECRET" -e "$DATABASE_PASSWORD" "$WORK/log"
 
 echo "== sign-out"
 check "ann signs out" answers 200 ann POST /auth/logout

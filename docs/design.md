@@ -383,7 +383,7 @@ All others stay on, including `ephemeral-volume`, `endpointslice`, `root-ca-cert
 the API server reads again when it changes. The group `fastcluster:admins` is bound to `cluster-admin` through a
 ClusterRoleBinding. No credential of a developer is in `system:masters`, which cannot be revoked. The
 Secret `kubeconfig` holds a client certificate of that group, valid for 24 hours and reissued by the operator. It is for
-administrators of the host; until [C2] the console hands it out too. Developers use credentials of the console (section 19).
+administrators of the host, and the console cannot read it. Developers use credentials of the console (section 19).
 
 **Certificates:** separate CAs for serving, clients, front proxy and kubelet clients, plus the ServiceAccount key.
 All are Secrets in the system namespace. Leaf certificates rotate at two thirds of their lifetime.
@@ -659,8 +659,10 @@ Differences of sections 18 to 25 from the direction they implement:
 | `Robot` | A robot of the team | Required | The robot, and everybody who may connect in that team | The team |
 
 A robot is a named principal of a team that is not a person. A team lead or an administrator creates it in the console,
-and it holds tokens as a person does. It lives as long as the team, not as long as the account of whoever made it, so
-a pipeline does not stop when a person leaves.
+and it holds tokens as a person does. It lives as long as the team, not as long as the account of whoever made it, and
+keeps its clusters when a person leaves. It never signs in and has no session. Its name is unique in the team.
+Deleting it ends its tokens at the next request; its clusters stay with the team, and a new robot of the same name owns
+them again, but the old tokens stay dead.
 
 **Validation**, as CEL rules of the CRD:
 
@@ -680,7 +682,7 @@ no text from `spec.owner` ever becomes a user name. The certificate in the Secre
 `fastcluster:kubeconfig` and that group, so a change of owner does not replace it. The operator uses the owner only for
 display and for the annotation on a retained namespace.
 
-**Who sets what.** The console never takes these values from a request body:
+**Who sets what.** The console never takes these values from a request body without a check:
 
 | Field | Source |
 |---|---|
@@ -697,12 +699,33 @@ display and for the annotation on a retained namespace.
 |---|---|---|---|
 | Read, keep, delete | The owner; a lead of the team; an administrator | Members; an administrator | The robot; members; an administrator |
 | Connect (`clusters:connect`) | The owner only | Members | The robot; members |
-| Change the owner | The owner, to a team they belong to; a lead, inside the team; an administrator | A lead, inside the team; an administrator | A lead, inside the team; an administrator |
+| Change the owner | The owner, to the team of the cluster, or to one of theirs when it has none, when they may create clusters there; a lead, to the team or one of its robots; an administrator | A lead, to a robot of the team; an administrator | A lead, to the team or another of its robots; an administrator |
 
 - A token of a robot acts only on clusters that the robot owns, whatever permissions the token has in the team. A
   pipeline or an agent with such a token cannot delete the shared cluster of its team.
+- Whoever creates a token of a robot can use it. So it carries only permissions that its creator has in the team of the
+  robot at that moment; an administrator gives any of the five. A lead who is also a member with `clusters:connect` can
+  give that one, a lead who is not cannot. A token cannot be extended or changed, only replaced under the same rule.
+- At use, a token of a robot is not compared with the rights of its creator. The console sees the groups of somebody only
+  while they use it, so such a check would rest on old groups, and a pipeline would stop when a colleague changes teams.
+  The token shows who created it (`createdBy`) and ends at its expiry, when it is revoked, or with its robot.
+- "End access" of a person also revokes the active tokens that they created for robots, because they know the values. The
+  answer and the audit record name each token and its robot. The robot stays, with its clusters and the tokens that other
+  people created for it. A release of the user name alone leaves the tokens of robots.
+- A person and a robot are told apart by their kind, never by the text of the name. A user name can read like
+  `robot:<team>/<name>`; it gives no right over that robot. All tokens of a robot are revoked by whoever manages it and
+  by `tokens:admin`.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
   a cluster of somebody else through the console.
+- Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while
+  they use it, so it cannot tell a lead who belongs to the team; and a lead who could choose a person could choose
+  themselves and connect. A lead who needs access to a personal cluster hands it over to the team, where everybody sees it.
+- A cluster without a team can be handed to one, and `team` is then set with the owner, for good. That needs the right
+  to create clusters in that team. The owner, the team and the activity (section 22) are one write, so the new owner does
+  not get a cluster that is about to end for idleness.
+- A change of owner is checked against the limits that the receiver did not have before, under the lock of a creation.
+  It is recorded with both owners before it happens, whoever asks for it, and fails when that is not possible. So is every
+  change to a cluster of somebody else, which for a person includes the clusters of teams and robots.
 - A cluster of another owner answers `404`, the same as one that does not exist. A name that was used by another
   owner or team in the last seven days answers as taken [C5], because the name is part of the host names of
   applications (section 20).
@@ -713,13 +736,16 @@ display and for the annotation on a retained namespace.
 | Change the owner from inside the virtual cluster | The object lives on the host; nothing in the virtual cluster can write it |
 | Use a robot token against other clusters of the team | The rule above, checked on the server for REST and MCP alike |
 | Put `system:masters` or another reserved name into `owner.name` | The patterns allow no colon, and the name is never used as a user or a group |
+| Give a cluster to somebody who does not want it, or to a robot that does not exist | Only an administrator chooses a person; the robot must exist in the team of the cluster |
 | Move a cluster into another team to use its quota | `team` cannot change once set |
+| Get a permission in a team through a robot | The token of a robot carries only what its creator has in the team |
 | A lead reads what runs in a personal cluster | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 
 Tests: every CEL rule with one accepted and one refused object; a robot token gets `404` for a cluster of its team that
-it does not own; a lead is refused a credential for a personal cluster; after a change of owner the old owner is
-refused and the new one connects, with no write to the virtual cluster; a create with a foreign owner in the body is
-refused.
+it does not own; the end of access of a person revokes the robot tokens that they created and no others; a lead is
+refused a credential for a personal cluster; after a change of owner the old owner is refused and the new one connects,
+with no write to the virtual cluster; a create with a foreign owner in the body is refused; a lead without
+`clusters:connect` cannot give it to a robot.
 
 Left out: lists of members with roles other than administrator on one cluster; moving a cluster between teams;
 sign-in of a pipeline with the identity token of its CI system; access for support staff through the console.
@@ -756,7 +782,7 @@ console only signs with the key in the Secret and puts the key id into the heade
 | `aud` | `fastcluster:<UID of the VirtualCluster>`. Every other cluster refuses the token |
 | `sub` | `user:<name>` or `robot:<team>/<name>`, with the characters that `spec.owner` allows: letters, digits and `. _ % + @ -` for a user, a letter or digit first; DNS labels for a team and a robot. So the two cannot collide, and no name looks like another |
 | `groups` | `["admins"]`, a list with this one entry |
-| `iat`, `nbf`, `exp` | 10 minutes by default; the administrator may set 5 to 60. `nbf` is required, and `exp` is at most one hour after it |
+| `iat`, `nbf`, `exp` | Integers. The console sets a lifetime of 10 minutes, which is not a setting. `nbf` is required, and `exp` is at most one hour after it |
 | `jti` | Unique. The console records it, and the API server adds it to the user as `authentication.kubernetes.io/credential-id`, with the prefix `JTI=`, so the audit events of the virtual cluster name the credential |
 
 Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcluster:admins`. The mapping uses
@@ -787,22 +813,60 @@ comprehension over the claim does not compile, hence `claim` and `prefix`.
 ### Issuing
 
 `POST /api/v1/clusters/{name}/credential` answers with the token and its end. The caller needs `clusters:connect`
-and must pass the rules of section 18. The check reads the token store and the access bindings at that moment, without
-a cache. Every issue is an audit event with principal, cluster, `jti`, channel and client address. The token is never
-written to a log, an audit event or an error, and the answer carries `Cache-Control: no-store`. One principal gets at
-most 30 credentials per cluster in a minute.
+and must pass the rules of section 18. The check reads the cluster, its owner and the token at that moment, without
+a cache. Every new credential is an audit event with principal, cluster, `jti`, channel and client address, written before
+the answer; without the record there is no credential. The token is never written to a log, an audit event or an error, and
+the answer carries `Cache-Control: no-store`.
 
-A person can be disabled at the identity provider without the console hearing of it. Therefore the console issues a
-credential for a person, whether the request comes with a session or with a token of that person, only while the
-provider has confirmed the person within the last hour. It asks again with the refresh token when that time has
-passed, and refuses if the provider refuses. With a provider that gives no refresh token, the person signs in again
-every 12 hours. A robot has no such check; a lead or an administrator removes it. Unattended work therefore belongs to
-robots, not to tokens of people.
+- **The log stays small.** While a credential has at least five minutes left, the same caller (the same token or kind of
+  sign-in, from the same address) gets it again from the memory of the replica, after the same checks. So a client that
+  stores nothing leaves at most one record in five minutes per replica. One principal gets at most 30 new credentials per
+  cluster in a minute from a replica; refusals beyond 30 a minute are answered but not recorded.
+- **Issuing is activity** (section 22). It writes `last-activity` when the last one is older than five minutes, and needs no
+  `clusters:update` for that. A failed write does not stop the credential; the next one tries again.
+- A user name that the pattern of `spec.owner` refuses gets no credential, and neither does a static token of the
+  configuration, which stands for nobody.
+
+### Who a person is
+
+The rights of a person belong to the `sub` of the identity provider, not to the user name, which a provider can give to
+somebody else later. The first `sub` that signs in with a name keeps it, also when the provider renames the person. Another
+one with the same name is refused (`name_taken`) until an administrator releases the name on the page of the person, which
+is possible only when the first one owns no cluster any more, because the next one would get it.
+
+A person can be disabled at the identity provider without the console hearing of it. Therefore every use of a session or
+of a token of a person, not only a request for a credential, needs a confirmation by the provider within the last hour.
+
+- The console asks with the refresh token of the last sign-in when a confirmation is older than 20 minutes and somebody
+  uses it. It reads the groups again at the same time, and the tokens of the person lose the groups that are gone. All
+  replicas together ask once, because many providers accept each refresh token only once.
+- When the provider refuses, sessions and tokens of the person answer `401` with the code `sign_in_again` until the
+  person signs in, and bearer tokens that the provider issued before no longer count.
+- When the provider does not answer, the last confirmation counts until it is an hour old; after that the answer is `503`.
+- A provider that gives no refresh token confirms a person only at a sign-in. Sessions and tokens then work for one hour
+  after each sign-in in the browser. Many providers give one only for the scope `offline_access`.
+- A bearer token of the provider itself is a confirmation at its `iat` and counts for an hour, whatever its `exp` says.
+  Its first use gives the account its name, so a token without the claim of the user name is refused until the account is
+  known.
+- "End access" and a refusal by the provider also hold for requests that are under way. Each one raises a number, the
+  epoch, in the row of the person. A new token, of the person or of a robot, is created under a lock on the row of its
+  creator, and only with the epoch that the request was let in with; a bearer token confirms nobody across a change of it.
+  Revoking all tokens of a person raises it too, and a robot has one of its own for the same purpose. A bearer token
+  counts again when its `iat` is more than a minute after the end, which leaves room for different clocks.
+- A release of the user name sets the same mark as an end, in the transaction that forgets the account. Bearer tokens
+  from before do not take the name back.
+- Every change locks the row of the person first, then the robot, tokens, the mark of the end, and sessions.
+- A cluster is created only while the account still has its name, checked under the lock of a creation.
+- A refresh token is deleted when the person has neither a session nor an active token.
+
+A robot has no such check; a lead or an administrator removes it. Unattended work therefore belongs to robots, not to
+tokens of people.
 
 `GET /api/v1/clusters/{name}/kubeconfig` and the MCP tool `get_kubeconfig` return the address, the certificate
 authority from `status.certificateAuthority` and an `exec` entry that runs `fastcluster credential`. There is no
-secret in it, so it may be stored, pasted and shown to a model. The `kubeconfig:read` permission and the download of a
-kubeconfig with a certificate are removed, and the console loses its right to read the Secret `kubeconfig`.
+secret in it, so it may be stored, pasted and shown to a model. The console has no right to read the Secret `kubeconfig`;
+the operator deletes the RoleBinding `console` that earlier versions made in the system namespaces, with or without a
+console.
 
 `fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person confirms it in the
 console, and the program stores a session token that is valid for 12 hours, is listed on the Tokens page and can be
@@ -830,11 +894,11 @@ the API domain and the application domain (section 20) are equal or one is insid
 
 ### What revocation means
 
-1. Revoking a token or a session, removing a robot, or removing a person from a team stops the console from issuing
-   for that principal at the next request. Disabling a person at the identity provider does so when the console asks
-   the provider the next time, within an hour.
-2. A credential that was issued before ends by itself within the configured lifetime, 10 minutes by default. Kubernetes
-   checks credentials when a request starts.
+1. Revoking a token or a session, removing a robot, a change of owner, or "end access" of a person stops the console from
+   issuing at the next request, on every replica. Disabling a person at the identity provider, or taking them out of a
+   group there, does so when the console asks the provider the next time, within an hour.
+2. A credential that was issued before ends by itself within 10 minutes. Kubernetes checks credentials when a request
+   starts.
 3. To end all access to a cluster, delete the cluster. Its administrators manage users, roles and ServiceAccounts inside
    it themselves, as in any Kubernetes cluster, and FastCluster does not manage those. The documents for administrators
    say this where they describe how a person leaves. A cluster whose people are gone records no activity and ends by its
@@ -1202,11 +1266,11 @@ leaves, and `maxAge` bounds it.
   three minutes. The console renews it every 30 seconds, and sets a new `acquireTime` when it finds the Lease older
   than three minutes. A notice period that started before `acquireTime` starts again. Without a console (no
   `--console-lease` flag) the Lease plays no part.
-- The Lease is a contract with the console, and its tests are an exit criterion of [C2]: `renewTime` every 30 seconds; a
+- The Lease is a contract with the console: `renewTime` every 30 seconds; a
   new `acquireTime` after every gap of more than three minutes, also when the same process renews it again, and no new one
   otherwise. The usual leader election does not keep this contract, because it leaves `acquireTime` as it is when the
-  holder returns, so it must not use this Lease. Until [C2] nobody writes the Lease, so with a configured console no
-  cluster ends for idleness.
+  holder returns, so it must not use this Lease. The chart creates the Lease, and every replica of the console renews it
+  while it reaches the Kubernetes API and its database. Its only right on Leases is to read and update this one.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
   the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
   creation time of an object in a dry run.

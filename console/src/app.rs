@@ -26,16 +26,20 @@ use crate::access::{catalog, check_bindings, known_teams};
 use crate::audit::Audit;
 use crate::cluster::Clusters;
 use crate::config::Config;
+use crate::credential::Issuer;
 use crate::db::Db;
 use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
-use crate::{api, mcp, tokens, ui, usage};
+use crate::provider::Provider;
+use crate::{api, lease, mcp, signin, tokens, ui, usage};
 
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
 const LOGIN_WINDOW_SECONDS: f64 = 600.0;
 /// Credential checks at a time for all addresses that failed too often.
 const SUSPECT_CHECKS: usize = 4;
+/// New credentials of one principal for one cluster, on each replica.
+const CREDENTIALS_PER_MINUTE: u32 = 30;
 const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
@@ -46,6 +50,9 @@ pub struct AppState {
     pub db: Db,
     pub audit: Arc<Audit>,
     pub oidc: Option<Arc<OidcRuntime>>,
+    pub provider: Option<Arc<Provider>>,
+    pub issuer: Arc<Issuer>,
+    pub credentials: Arc<Buckets>,
     pub hosts: Arc<Vec<String>>,
     pub failures: Arc<Buckets>,
     pub failure_audit: Arc<Buckets>,
@@ -54,6 +61,12 @@ pub struct AppState {
     pub teams: Arc<BTreeSet<String>>,
     pub create_lock: Arc<tokio::sync::Mutex<()>>,
     pub stop: CancellationToken,
+}
+
+impl AppState {
+    pub async fn ready(&self) -> bool {
+        self.clusters.ready() && self.db.ping().await && !self.stop.is_cancelled()
+    }
 }
 
 pub struct Inputs {
@@ -107,6 +120,17 @@ fn allowed_hosts(cfg: &Config) -> Vec<String> {
     hosts
 }
 
+fn client_secret(c: &OidcConfig) -> anyhow::Result<crate::model::Sensitive> {
+    let text = match (&c.client_secret, &c.client_secret_file) {
+        (Some(s), _) => s.clone(),
+        (None, Some(f)) => {
+            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?
+        }
+        (None, None) => String::new(),
+    };
+    Ok(crate::model::Sensitive::new(text.trim().to_string()))
+}
+
 pub async fn build(
     cfg: Config,
     inputs: Inputs,
@@ -121,10 +145,13 @@ pub async fn build(
     let audit = Arc::new(Audit::new(store.clone()));
     let policy = inputs.policy;
     let teams = Arc::new(known_teams(&policy));
+    let mut provider = None;
     let oidc = match inputs.oidc {
         None => None,
         Some(c) => {
+            let secret = client_secret(&c)?;
             let client = Oidc::new(OidcSettings::new(c)?)?;
+            provider = Some(Arc::new(Provider::new(client.clone(), secret)?));
             let rt = Arc::new(
                 OidcRuntime::new(client, store.clone(), policy.clone())
                     .with_audit(audit.clone())
@@ -165,10 +192,17 @@ pub async fn build(
         db,
         audit,
         oidc,
+        provider,
+        issuer: Arc::default(),
+        credentials: Arc::new(Buckets::new(
+            f64::from(CREDENTIALS_PER_MINUTE) / 60.0,
+            CREDENTIALS_PER_MINUTE,
+        )),
         stop,
     };
     tokio::spawn(maintain(state.clone()));
     tokio::spawn(usage::watch(state.clone()));
+    tokio::spawn(lease::keep(state.clone()));
     Ok(state)
 }
 
@@ -182,6 +216,9 @@ async fn maintain(s: AppState) {
         s.platform.maintain().await;
         if let Err(e) = s.db.purge_grants().await {
             tracing::warn!(error = %e, "purging token grants failed");
+        }
+        if let Err(e) = s.db.purge_people().await {
+            tracing::warn!(error = %e, "purging refresh tokens failed");
         }
         let cutoff = Utc::now() - chrono::Duration::days(i64::from(s.cfg.audit.retention_days));
         if let Err(e) = s.audit.purge_older_than(cutoff).await {
@@ -209,7 +246,7 @@ pub fn router(state: AppState) -> Router {
     let routes = api::router()
         .method_not_allowed_fallback(method_not_allowed)
         .merge(mcp::router(&state))
-        .merge(state.platform.oidc_router::<AppState>())
+        .merge(signin::router(&state))
         .merge(ui::router::<AppState>())
         .fallback(route_not_found)
         .with_state(state.clone())
@@ -230,7 +267,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn ready(State(s): State<AppState>) -> (StatusCode, &'static str) {
-    if s.clusters.ready() && s.db.ping().await && !s.stop.is_cancelled() {
+    if s.ready().await {
         (StatusCode::OK, "ready")
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "not ready")
