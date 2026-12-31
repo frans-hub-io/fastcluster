@@ -1,9 +1,7 @@
 # FastCluster design
 
-License: Apache-2.0, fully open source. Stages 1 to 4 of 9 are implemented: control plane, Pods, nodes,
-tokens, Services, DNS, volumes, logs, exec and NetworkPolicy. A stage number in brackets, such as [3], marks planned work.
-Sections 18 to 25 describe the rest of version 1. Their work is cut into packages in [v1-plan.md](v1-plan.md), and a
-package in brackets, such as [P8b], marks what it delivers.
+How FastCluster works and why, for people who change it or decide whether to trust it. It describes version 1 as it is
+built. To install it, read [install.md](install.md); what it does not do is in [limits.md](limits.md).
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -14,14 +12,14 @@ Checked on 2026-12-29. Rule: no release younger than two weeks.
 
 | Component | Version | Note |
 |---|---|---|
-| Virtual Kubernetes | 1.37.4 | The only minor in v1. 1.38.0 is 13 days old. Older minors lack default-on manifest-based admission (section 7) |
+| Virtual Kubernetes | 1.37.4 | The only minor. 1.38.0 was too young. Older minors lack default-on manifest-based admission (section 7) |
 | Host Kubernetes | 1.36, 1.37 | 1.35 reaches end of life on 2027-02-28; 1.38 is added after the e2e suite passes on it |
 | Go | 1.27.5 | |
 | controller-runtime / client-go | 0.25.3 / 0.37.x | controller-runtime 0.25.3 requires `k8s.io/*` 0.37.0 |
 | kubebuilder | 4.16.0 | |
 | kine | 0.17.9 | 0.17.10 and 0.18.0 are 12 days old |
 | CoreDNS | 1.15.0 | |
-| Cilium | 1.20.x | Exact patch pinned in stage 1. Only CNI tested in v1 |
+| Cilium | 1.20.x | The tests pin the exact patch. The only network plugin that they cover |
 | Gateway API (host) | 1.7.0 | Needed only when an administrator sets a Gateway for the addresses of sections 19 and 20. `HTTPRoute` and `TLSRoute` are `v1` in the standard channel since 1.5. 1.7.1 is 12 days old |
 | kind | 0.33.0 | |
 
@@ -54,20 +52,18 @@ that does not carry the UID of this `VirtualCluster`.
 Cluster-scoped. Only administrators of the host and the console write this object; a developer never does. Where a
 section says who may set a field, it means which rule of the console leads to it (section 18).
 
-Changes against the draft in the task:
-
-| Field | Decision |
+| Field | Meaning |
 |---|---|
 | `owner` | Object with `kind` (`User`, `Team` or `Robot`) and `name`. It says who answers for the cluster. It gives no rights by itself (section 18) |
 | `team` | Optional. It can be set once and never changes after that. Required for the kinds `Team` and `Robot` |
 | `budget.cpu`, `budget.memory` | Applied to both `requests` and `limits`. Limiting only requests lets a Pod burst past the budget |
-| `budget.ephemeralStorage` | New. Without it `emptyDir` and container layers use node disk outside the budget |
+| `budget.ephemeralStorage` | Without it `emptyDir` and container layers use node disk outside the budget |
 | `budget.storage`, `budget.pods` | `requests.storage` and `pods` |
-| `isolation.podSecurity` | New: `baseline` (default) or `restricted`. The stock nginx image runs as root and fails `restricted` |
-| `storageClasses` | New: list of allowed host classes, one of which can be the default. Empty means no PVC |
-| `dns.upstreams` | New: up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
+| `isolation.podSecurity` | `baseline` (default) or `restricted`. The stock nginx image runs as root and fails `restricted` |
+| `storageClasses` | List of allowed host classes, one of which can be the default. Empty means no PVC |
+| `dns.upstreams` | Up to three resolvers for names outside the cluster. Unset means the resolvers of the node |
 | `nodeSelector` | Which host nodes the cluster uses. Set only by the administrator |
-| `egress` | New: what the developer's Pods may reach outside the cluster (section 21) |
+| `egress` | What the developer's Pods may reach outside the cluster (section 21) |
 | `routing.gateway` | `None` (default) or `Shared`, which gives applications an address (section 20) |
 | `lifetime.idleTimeout`, `lifetime.maxAge` | The cluster ends after a time without activity, and at the latest at a fixed age (section 22) |
 | `deletionPolicy.persistentVolumeClaims` | `Retain` (default) or `Delete`. The console always sets `Delete`, because a self-service cluster that leaves its volumes behind also blocks its name |
@@ -83,7 +79,7 @@ The control plane PVC holds the virtual database and follows the same policy.
 Conditions: `Ready`, `ControlPlaneReady`, `ControlPlaneCurrent`, `QuotaApplied`, `EgressApplied`, `RoutingReady`, `Expiring`,
 `SyncPaused`, `HostObjectsHeld` and `NamespaceConflict`. Phase is derived from them and is only for display.
 
-New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
+Further status fields: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
 and when it changed, section 22), `certificateAuthority` (the public certificate that
 a kubeconfig needs), `routing`, `refused` (section 24).
@@ -189,7 +185,7 @@ The virtual API server is pinned to the same minor as `k8s.io/api`, so unknown J
 | `hostname` | Virtual `hostname`, or the virtual Pod name; cut to 63 characters as kubelet does |
 | `subdomain` | Not set on the host; served by virtual DNS (section 8) |
 | `dnsPolicy`, `dnsConfig` | `ClusterFirst` becomes `None` with virtual CoreDNS and virtual search domains. `Default` and `None` are kept |
-| `nodeSelector`, `affinity` | Labels and namespaces translated. The administrator's `nodeSelector` is added and wins. Non-empty `namespaceSelector` is rejected in v1 |
+| `nodeSelector`, `affinity` | Labels and namespaces translated. The administrator's `nodeSelector` is added and wins. Non-empty `namespaceSelector` is rejected |
 | `enableServiceLinks` | Always `false` on the host. If true virtually, the syncer writes the variables for virtual Services |
 | `serviceAccountName`, `serviceAccount` (deprecated alias), `automountServiceAccountToken` | Host uses a dedicated ServiceAccount without permissions, automount `false` |
 | `securityContext` | Table below |
@@ -321,7 +317,7 @@ The virtual EndpointSlice controller builds slices from synced Pod IPs and the v
 headless Services and names such as `web-0.nginx.default.svc.cluster.local` work without host objects.
 
 Limitation: `hostname -f` returns the short name. Setting `subdomain` on the host would write the host namespace into
-`/etc/hosts`. The full name still resolves through DNS. Stage 3 tests this with a real StatefulSet.
+`/etc/hosts`. The full name still resolves through DNS. An end-to-end test covers this with a real StatefulSet.
 
 ## 9. Nodes, logs, exec and port-forward
 
@@ -356,7 +352,7 @@ restart it after pauses of up to five minutes.
 A node that no longer qualifies stays visible while a Pod of the cluster runs on it. A node that left the host shows
 `Ready=Unknown` until no Pod refers to it.
 
-Other kubelet paths return 404. `kubectl top` and HPA on CPU or memory therefore do not work in v1.
+Other kubelet paths return 404. `kubectl top` and HPA on CPU or memory therefore do not work.
 
 A developer can edit Node objects. The syncer restores them, and the API server's egress policy keeps a changed
 address from reaching anything outside the allowed list.
@@ -510,7 +506,7 @@ a virtual policy can select any label of a virtual Pod.
 - A Pod waits with the reason `VolumeInUse` while a held object (section 13) uses or is its volume. Two Pods that do not know
   each other must not write to one disk.
 - `WaitForFirstConsumer` works, since the host sees the Pod and the PVC. Expansion copies the larger request.
-- `dataSource`, `dataSourceRef`, `volumeAttributesClassName`, `volumeName` and `selector` are rejected in v1.
+- `dataSource`, `dataSourceRef`, `volumeAttributesClassName`, `volumeName` and `selector` are rejected.
 
 ## 13. Deletion and recovery
 
@@ -578,65 +574,59 @@ first, and the duration of the Service webhook. No label has a name from the vir
 **Unused copies.** Copies of Secrets and ConfigMaps are not deleted with their source, because a running Pod needs them for a
 restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
 
-**Backup.** SQLite with kine supports one instance. v1 offers volume snapshots of the control plane PVC by the
-administrator.
+**Backup.** There is no way yet to accept a restored database, so a backup of a virtual cluster is a source to read data from
+and not a way to continue it. [operations.md](operations.md) says what an administrator backs up.
 
-## 14. Not in v1
+## 14. Not supported
 
-Requested exclusions: several hosts, HA control plane, private nodes, sleep mode, billing.
-
-Found during design, and visible to developers:
-
-- `Ingress` objects are not synced. An `HTTPRoute` gives an application a public address (section 20).
-- Each of the sections 18 to 24 ends with what it leaves out.
-- `kubectl top`, HPA by resource metrics, PodDisruptionBudget against host drains, in-place resize, volume snapshots.
-- Annotations that a host CNI or sidecar injector would read have no effect.
+[limits.md](limits.md) has the list for administrators and developers. Each of the sections 18 to 24 ends with what it leaves
+out.
 
 ## 15. Tests that prove the design
 
-| Decision | Test | Stage |
-|---|---|---|
-| Field table is complete | Reflection test over `PodSpec`, container and security context types | 2 |
-| Forbidden fields | One negative test per row, for regular, init and ephemeral containers | 2 |
-| No host token in Pods | Pod with a `service-account-token` Secret; assert no host token in the Pod | 2 |
-| Namespace ambiguity | `ivan` and `ivan-system`: the second is refused | 1 |
-| Reconcile is idempotent | Second reconcile makes no write requests | 1 |
-| Service IP | 100 parallel creates in two clusters; IPs equal on both sides | 3 |
-| Volumes | A StatefulSet keeps its data over a restart; a lost volume is not replaced; a held volume is not mounted | 3 |
-| Streaming | Every certificate but that of the API server gets 401; a held Pod and other kubelet paths get 404 | 3 |
-| Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work | 3 |
-| Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail | 1, 3 |
-| Unknown database | Empty database and old copy: no host Pod is deleted or created | 2, 5 |
-| Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator | 2, 5 |
-| Failures | The operator, the syncer, the virtual or the host API server is away while objects change on both sides: no running Pod is replaced or deleted, and afterwards both sides agree | 5 |
-| Deletion is quick | A Pod that asks for an hour to stop gets 30 seconds; no Pod gets more than an hour; the syncer creates no Pod after the first step | 5 |
-| Finished Pods are limited | Pods that have ended count in the quota of the cluster | 5 |
-| Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host | 4 |
-| Operators cope | A changed resource request replaces the Pods; a cordon moves the primary | 4 |
-| Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files | 4 |
-| NetworkPolicy only narrows | Every translated rule is checked against the isolation; the host refuses wide policies of a syncer | 4 |
-| EndpointSlices | An address of another cluster is reported and gets no traffic | 4 |
-| Developer webhooks | A webhook that cannot be reached does not stop Pods | 2 |
-| Owner model | Each CRD rule with an accepted and a refused object; a robot token cannot act on a cluster it does not own; a lead gets no credential for a personal cluster | P1, C1 |
-| Warnings | The handler and the syncer name the same fields for the same fixtures; no value of an object appears in a warning | P2 |
-| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance | P3 |
-| Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness | P4 |
-| Update limit | Never more clusters than the limit in an update; a bad image stops at the limit | P5 |
-| Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster | P6, C2 |
-| Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone | P7 |
-| Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing | P7 |
-| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector | P7 |
-| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB; with four clusters full of the largest admitted ones the heap stays below half of the limit in the chart | P7, P8 |
-| A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client | F1 |
+| Decision | Test |
+|---|---|
+| Field table is complete | Reflection test over `PodSpec`, container and security context types |
+| Forbidden fields | One negative test per row, for regular, init and ephemeral containers |
+| No host token in Pods | Pod with a `service-account-token` Secret; assert no host token in the Pod |
+| Namespace ambiguity | `ivan` and `ivan-system`: the second is refused |
+| Reconcile is idempotent | Second reconcile makes no write requests |
+| Service IP | 100 parallel creates in two clusters; IPs equal on both sides |
+| Volumes | A StatefulSet keeps its data over a restart; a lost volume is not replaced; a held volume is not mounted |
+| Streaming | Every certificate but that of the API server gets 401; a held Pod and other kubelet paths get 404 |
+| Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work |
+| Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail |
+| Unknown database | Empty database and old copy: no host Pod is deleted or created |
+| Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator |
+| Failures | The operator, the syncer, the virtual or the host API server is away while objects change on both sides: no running Pod is replaced or deleted, and afterwards both sides agree |
+| Deletion is quick | A Pod that asks for an hour to stop gets 30 seconds; no Pod gets more than an hour; the syncer creates no Pod after the first step |
+| Finished Pods are limited | Pods that have ended count in the quota of the cluster |
+| Two operators | Two clusters run different CloudNativePG versions; both databases answer; no CRD of them is on the host |
+| Operators cope | A changed resource request replaces the Pods; a cordon moves the primary |
+| Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files |
+| NetworkPolicy only narrows | Every translated rule is checked against the isolation; the host refuses wide policies of a syncer |
+| EndpointSlices | An address of another cluster is reported and gets no traffic |
+| Developer webhooks | A webhook that cannot be reached does not stop Pods |
+| Owner model | Each CRD rule with an accepted and a refused object; a robot token cannot act on a cluster it does not own; a lead gets no credential for a personal cluster |
+| Warnings | The handler and the syncer name the same fields for the same fixtures; no value of an object appears in a warning |
+| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance |
+| Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness |
+| Update limit | Never more clusters than the limit in an update; a bad image stops at the limit |
+| Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster |
+| Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone |
+| Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing |
+| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector |
+| Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB; with four clusters full of the largest admitted ones the heap stays below half of the limit in the chart |
+| A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client |
 
 ## 16. Open questions
 
 1. Should Pods always run in a user namespace (`hostUsers: false`)? GA since 1.36. Planned as an administrator option,
    off by default until storage drivers are tested.
 
-## 17. Differences from the first specification
+## 17. Decisions that surprise
 
-| Difference | Reason |
+| Decision | Reason |
 |---|---|
 | Tolerations and priority are ignored and reported instead of rejected | They never reach the host, and rejecting them would stop common charts |
 | Syncer rights are RoleBindings to ClusterRoles of the chart instead of Role objects | Same rights in the same namespaces; the operator need not hold them itself |
@@ -648,9 +638,9 @@ Found during design, and visible to developers:
 | No virtual PersistentVolumes; a lost disk gives `Lost` | Section 12 |
 | Deletes wait for the syncer | Same as a stopped kubelet; the price of the finalizer |
 
-Differences of sections 18 to 25 from the direction they implement:
+In sections 18 to 25:
 
-| Difference | Reason |
+| Decision | Reason |
 |---|---|
 | A host name is `<label>--<cluster>.<domain>`, not `<service>-<cluster>.<domain>` | With one hyphen a name can belong to two clusters (section 20) |
 | A refusal is a warning at `kubectl apply`, and the object is stored | One place decides; a denial written a second time as a policy could differ from the translator (section 24) |
@@ -980,7 +970,7 @@ Requirements on the host:
    of the Gateway only, would attach nothing.
 3. The proxies of the Gateway run as Pods on the Pod network, so that a standard NetworkPolicy can name them. A
    Gateway that is part of the network plugin or runs on the host network needs a policy kind that NetworkPolicy does
-   not have; it is not supported in version 1.
+   not have; it is not supported.
 4. The domain is used for nothing else and is not a subdomain of a domain whose cookies matter. A browser sends the
    cookies of a parent domain to every application below it.
 5. Applications below one domain can share cookies: an application of one cluster can set a cookie for the whole domain, and
@@ -1444,7 +1434,7 @@ they start an update. Only an administrator releases a place, as described in st
 
 **Availability during an update.** Kubernetes sets one limit that this does not remove: a control plane with one API
 server on a volume that one node mounts is away for about a minute during its update. Only a highly available control plane would avoid that, and
-that is not in version 1.
+that does not exist.
 
 Tests: with twelve ready clusters and a new image, at no moment more than the limit have a new template and are not
 ready, and all become current; with workloads that never get ready the update stops at the limit and the others keep

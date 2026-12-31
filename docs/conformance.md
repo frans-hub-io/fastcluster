@@ -65,4 +65,4 @@ The other tests pass. They cover workloads, Services with cluster addresses, DNS
 webhooks, aggregated API servers, RBAC, quotas, logs, exec and port-forward.
 
 The cluster of the tests has Pod Security `baseline`. With `restricted`, more Pods are refused.
-What the design leaves out and these tests do not cover is in section 14 of [design.md](design.md).
+What the design leaves out and these tests do not cover is in [limits.md](limits.md).

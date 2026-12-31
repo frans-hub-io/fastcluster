@@ -9,12 +9,12 @@ In the examples `kubectl` works on the host cluster, and `demo` is a virtual clu
 
 | Requirement | Check |
 |---|---|
-| Kubernetes 1.36 or 1.37 on the API servers and on all nodes. The tests run on 1.37 | `kubectl version`; `kubectl get nodes` |
+| Kubernetes 1.36 or 1.37 on the API servers and on all nodes. The tests run on 1.37, and a whole day of use on both | `kubectl version`; `kubectl get nodes` |
 | Linux nodes of one architecture, or images for each one | `kubectl get nodes -L kubernetes.io/arch,kubernetes.io/os` |
 | The admission plugins `ValidatingAdmissionPolicy`, `ResourceQuota`, `LimitRanger` and `PodSecurity` are on, as by default | None of them is in `--disable-admission-plugins` of the API servers |
 | The policies of the chart and their bindings are there and their failure policy is `Fail` | `kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings \| grep fastcluster` |
 | No tool changes or deletes objects in the namespaces `vc-*`, and no other person has rights there | `kubectl auth can-i --list -n vc-demo --as=<user>` for a user who is no administrator |
-| Mutating webhooks of the host leave `vc-*` alone or accept that Pods there keep the ServiceAccount `workload` and run without a token | `kubectl get mutatingwebhookconfigurations -o yaml`, field `namespaceSelector` |
+| Mutating webhooks of the host leave `vc-*` alone. At least, they add no finalizers and no owners to objects there, because Pods with one are refused, and they accept that Pods there keep the ServiceAccount `workload` and run without a token | `kubectl get mutatingwebhookconfigurations -o yaml`, field `namespaceSelector`: it leaves out namespaces with the labels `fastcluster.franshub.io/workload` and `fastcluster.franshub.io/system` |
 | API Priority and Fairness is on, as by default. It shares the host API server between its clients, and each syncer and the operator are among them | `--enable-priority-and-fairness=false` is not among the flags of the API servers |
 | The Pod garbage collector of the host runs with its default threshold or a lower one | `--terminated-pod-gc-threshold` of the controller manager |
 
@@ -99,7 +99,7 @@ other, to a node, and to the host API must run into a timeout, and one inside th
 | The container runtime applies limits for CPU, memory and process ids | The kubelet has a `podPidsLimit` |
 | Nodes for developers are apart from the control plane of the host | `kubectl describe nodes \| grep Taints` |
 | The StorageClass of the control planes has durable volumes: a write that was confirmed survives the loss of power. The database of a cluster is on one volume, and there is one copy | The documentation of the driver; the value of `spec.controlPlane.storage.className` or the default class |
-| If clusters must be restored, the driver offers snapshots and somebody takes them | `kubectl get volumesnapshotclasses` |
+| If the data of a lost cluster must stay readable, the driver offers snapshots and somebody takes them. A cluster cannot continue from one, see [operations.md](operations.md) | `kubectl get volumesnapshotclasses` |
 | Every class in `spec.storageClasses` enforces the size of a volume. The storage budget counts what the claims request | In a virtual cluster, a Pod with a claim of 1 GiB writes 2 GiB to it and gets `No space left on device` |
 | Every class in `spec.storageClasses` has the reclaim policy that the data needs | `kubectl get storageclasses` |
 
@@ -120,7 +120,7 @@ These hold when `appGateway` is set. Section 20 of the design describes the feat
 **Egress of the Gateway.** The proxies of the shared Gateway may connect only to the Pods of virtual clusters, to the host API and to DNS. The
 namespaces with the Pods of developers have the label `fastcluster.franshub.io/workload: "true"`. When the same Gateway serves API addresses, it
 also connects to the virtual API servers: Pods with `fastcluster.franshub.io/component: apiserver` in namespaces with
-`fastcluster.franshub.io/system: "true"`, TCP port 6443. The example allows both; without API addresses leave that rule out. A Gateway that also serves
+`fastcluster.franshub.io/system: "true"`, TCP port 6443. The example allows both, and the console on the same Gateway; leave out the rules that you do not need. A Gateway that also serves
 applications outside the clusters needs their namespaces as well; a Gateway of its own for the clusters is simpler.
 [examples/gateway-egress.yaml](../examples/gateway-egress.yaml) is a policy for Cilium and Traefik; change the namespace and the labels to those of
 your Gateway. The end-to-end tests use this file.

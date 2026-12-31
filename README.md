@@ -3,12 +3,55 @@
 FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
 budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
 
-**Status: in development, not ready for use.** The virtual control plane, budget, network isolation and deletion work.
-Pods created in a virtual cluster do not run yet; that is the next stage.
+**Status: in development, no release yet.** Everything described here works and is tested end to end, on host Kubernetes 1.36
+and 1.37. You build the images yourself, and the API can still change until the first release.
+
+## What you get
+
+- **For a developer:** a cluster in about a minute, with Pods, Services, volumes, custom resources, webhooks and operators, and
+  a web address for applications. `kubectl` works as with any cluster.
+- **For a team:** clusters that belong to the team and not to a person, robots for pipelines, and an MCP server for agents.
+- **For an administrator:** a budget for each cluster and limits for each person and team, networks that are apart, clusters that end
+  by themselves when nobody uses them, and an audit log.
+
+## A cluster in five commands
+
+The [console](docs/console.md) lets people make clusters themselves. The program `fastcluster` connects `kubectl` to them:
+
+```sh
+fastcluster login --console https://console.example.com
+fastcluster create demo --wait
+fastcluster kubeconfig demo
+kubectl apply -f examples/application.yaml
+kubectl get pods
+```
+
+- `login` shows a code that you enter in the browser. It lasts 12 hours.
+- `create` asks for `--profile` when there are several, and for `--team` when your administrator wants one. The page **New cluster** of the
+  console lists both.
+- The kubeconfig has no secret. `kubectl` runs `fastcluster` for a credential that lasts ten minutes, so the program must be
+  in the `PATH`.
+- Replace `demo` and `apps.example.com` in [examples/application.yaml](examples/application.yaml) with the name of your cluster and the domain
+  on its page. The application then answers at `https://web--demo.apps.example.com`. The parent of the route is always `shared` in the
+  namespace `fastcluster`. You do not find either of them in your cluster; they stand for the Gateway of the installation.
+
+A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`. An agent uses the MCP server at `/mcp` of the console. There is no
+release yet; build the program with Rust 1.99:
+
+```sh
+cargo install --locked --path console/cli
+```
+
+## Install
+
+[docs/install.md](docs/install.md) goes from an empty host cluster to the first virtual one. You need:
+
+- Host Kubernetes 1.36 or 1.37 with Cilium. Other network plugins are not tested.
+- For the console PostgreSQL, an identity provider with OIDC, and a Gateway.
 
 ## How it works
 
-An administrator creates one object:
+One object describes a cluster. The console writes it, or an administrator with `kubectl`:
 
 ```yaml
 apiVersion: fastcluster.franshub.io/v1beta1
@@ -24,18 +67,19 @@ spec:
     pods: 100
 ```
 
-The operator then creates two host namespaces:
+The operator then makes two host namespaces:
 
 | Namespace | Contents |
 |---|---|
-| `vc-anna-system` | Virtual kube-apiserver with SQLite storage, controller manager, certificates |
+| `vc-anna-system` | The virtual control plane: kube-apiserver with SQLite storage, controller manager, DNS, and the syncer |
 | `vc-anna` | The developer's Pods, with a ResourceQuota, a LimitRange, Pod Security Admission and network policies |
 
-The design, with the reasons behind it, is in [docs/design.md](docs/design.md).
+The syncer copies Pods, Services, volumes and routes to the host, where the scheduler and the nodes of the host run them. The developer
+has no rights there.
 
-## Try it
+## Try it without the console
 
-You need Docker, kind, Helm, kubectl, Go and make. This creates a local kind cluster with Cilium:
+You need Docker, kind, Helm, kubectl, Go and make. This makes a local kind cluster with Cilium:
 
 ```sh
 make image
@@ -44,7 +88,7 @@ kubectl apply -f examples/virtualcluster.yaml
 kubectl wait vc anna --for=condition=Ready --timeout=3m
 ```
 
-Connect with the issued kubeconfig. The certificate in it is valid for 24 hours and the operator renews it.
+Connect with the kubeconfig for administrators of the host. Its certificate is valid for 24 hours, and the operator renews it.
 
 ```sh
 kubectl -n vc-anna-system get secret kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > anna.kubeconfig
@@ -52,42 +96,29 @@ kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
 kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
 ```
 
-## With the console
-
-The [console](docs/console.md) lets people create clusters themselves. The program `fastcluster` connects `kubectl` to them:
-
-```sh
-fastcluster login --console https://console.example.com
-fastcluster create demo --wait
-fastcluster kubeconfig demo
-kubectl get nodes
-```
-
-`login` shows a code that you enter in the browser. The kubeconfig has no secret; `kubectl` runs `fastcluster` for a
-credential that lasts ten minutes, so the program must be in the `PATH`. A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves
-out `login`. There is no release yet. Build the program with Rust 1.99:
-
-```sh
-cargo install --locked --path console/cli
-```
-
 ## Good to know as a developer
 
-Finished Pods count: a cluster holds at most the Pods of its budget and 500 more that have ended. When that many are left, no new Pod
-starts, and an Event says so. Set `ttlSecondsAfterFinished` on Jobs, so that they and their Pods are removed, and delete failed and
-evicted Pods that you do not need any more.
+- **A cluster ends.** Its page says when. If the reason is that nobody uses it, a `kubectl` command, **Keep** or `fastcluster keep`
+  moves the end. All data goes with the cluster, so keep manifests in Git and data in a backup.
+- **Finished Pods count.** A cluster holds at most the Pods of its budget and 500 more that have ended. When that many are left, no new Pod
+  starts, and an Event says so. Set `ttlSecondsAfterFinished` on Jobs, so that they and their Pods are removed, and delete failed
+  and evicted Pods that you do not need any more.
+- **Some fields are refused**, such as `hostNetwork`. `kubectl apply` warns, and the page of the cluster says what to do.
+- **After a hand-over** look for what the last owner left inside the cluster, such as ServiceAccounts and role bindings.
 
-## Requirements
+## Documents
 
-- Host Kubernetes 1.36 or 1.37. The tests run on 1.37.
-- Cilium. Other network plugins are not tested.
-
-[docs/host-requirements.md](docs/host-requirements.md) has the full list with a check for each requirement.
-[docs/conformance.md](docs/conformance.md) says what the virtual clusters support of Kubernetes, by the upstream conformance tests.
+| For | Read |
+|---|---|
+| People who use a cluster | This page, and [the console](docs/console.md) |
+| Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [settings of the console](console/README.md) |
+| Everybody, before a decision | [What is not supported](docs/limits.md), [conformance](docs/conformance.md) |
+| People who change FastCluster | [The design](docs/design.md) |
 
 ## Development
 
-`make vet`, `make test` (unit and envtest), `make lint-chart`, and `test/e2e/stage1.sh` against the kind cluster.
+`make vet`, `make test` (unit and envtest) and `make lint-chart`. The scripts in `test/e2e` need the kind cluster;
+`test/e2e/day.sh` walks a whole day as a person, a robot and an agent.
 
 ## License
 

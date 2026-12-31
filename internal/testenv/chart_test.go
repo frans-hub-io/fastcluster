@@ -6,6 +6,7 @@ package testenv
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -156,5 +157,26 @@ func TestChartRefusesAProfileThatTheInstallationCannotServe(t *testing.T) {
 		if (err == nil) != (c.reason == "") || !strings.Contains(out, c.reason) {
 			t.Errorf("%v: %v\n%.300s", c.set, err, out)
 		}
+	}
+}
+
+// TestChartTakesTheValuesOfTheInstallationGuide keeps the guide true.
+func TestChartTakesTheValuesOfTheInstallationGuide(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(guide), "## 5. Values\n\n```yaml\n")
+	values, _, end := strings.Cut(rest, "\n```\n")
+	if !found || !end {
+		t.Fatal("the guide has no values")
+	}
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "helm", "template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.36.0", "-n", "fastcluster", "-f", file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%.1000s", err, out)
 	}
 }

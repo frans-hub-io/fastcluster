@@ -1,7 +1,34 @@
 # Console: web UI, MCP server, sign-in and audit
 
-Status: design. Stages 7 to 9 build it. The engine (operator and syncers) works without it, and stopping the console
-stops no virtual cluster.
+The console is where people, pipelines and agents get their clusters. The engine (operator and syncers) works without it, and
+stopping the console stops no virtual cluster.
+
+## A day with the console
+
+**A person.** Ann opens the console, signs in with the account of the organisation and chooses **New cluster**: a team, a
+profile and a name. The page of the cluster says `Ready` after about a minute. **Connect** shows the commands: Ann runs
+`fastcluster login` once a day, enters the code that it shows on the page `/login`, and `fastcluster kubeconfig shop` once for
+each cluster. From then on `kubectl` works as with any cluster, and Ann is its administrator. An `HTTPRoute` for
+`shop.apps.example.com` or `web--shop.apps.example.com` gives an application an address, and the page of the cluster has the
+link to it a minute or two later.
+
+**The team.** Until now only Ann connects. **Hand over to the team** gives the cluster to everybody who may connect in the
+team. Ann cannot take it back; an administrator can give it to a person again.
+
+**A pipeline.** A lead makes a robot on the page **Robots** and a token for it. The pipeline sets `FC_CONSOLE` and `FC_TOKEN` and
+runs `fastcluster create shop-ci --team payments --profile small --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
+`fastcluster delete shop-ci --yes`. It uses the same names again and again, because the name of a deleted cluster stays
+reserved for seven days, and a robot can hold only `limits.reservedNamesPerOwner` of them.
+
+**An agent.** Ann makes a token on the page **Tokens** and copies the configuration for the MCP client from there. The agent creates a
+cluster with `create_cluster`, asks `get_cluster` until the phase is `Ready`, and works inside with `kubectl` and the same token.
+
+**The end.** Nobody has used the cluster for a week. Its page says when it is deleted, the list says so too, and the webhook tells the
+people whom the administrator chose. **Keep**, `fastcluster keep shop` or simply the next `kubectl` command moves the end. Without
+one the cluster goes with its volumes and all its data.
+
+**Ann leaves.** An administrator ends the access on the page **People** and gives the clusters that Ann still owns to somebody else.
+Robots and the clusters of the team go on. Tokens that Ann made for robots end as well, so those pipelines need new ones.
 
 ## 1. Shape
 
@@ -164,7 +191,8 @@ cluster when it is created; a later change of the profile changes no existing cl
 ranges, over REST and MCP too. The operator applies `allow` only with `hostCIDRs`, and addresses need `appGateway`; the
 conditions `EgressApplied` and `RoutingReady` of a cluster say when something is missing.
 
-The page **New cluster** says for each profile what the Pods reach and whether applications can have an address.
+The page **New cluster** says for each profile what the Pods reach and whether applications can have an address. The page of
+a cluster, REST and MCP (`egress`) say what this cluster has.
 
 ### Addresses and refused fields
 
@@ -431,16 +459,10 @@ The lists come from a watch. Every 20 seconds the console compares what it holds
 agreed for more than a minute, the answers of clusters and usage carry `staleSince` and the interface says so. Readiness does
 not change, because everything that reads directly, such as deleting a cluster or revoking a token, still works.
 
-## 10. Stages
+## 10. Not built
 
-| Stage | Result | Exit criterion |
-|---|---|---|
-| 7 | REST API, sign-in, profiles, tokens, audit | A user signs in through a real OIDC provider, creates a cluster and connects to it; a second user gets `404` for it; both are in the audit log |
-| 8 | Interface | The same path in a browser at 390 and 1440 px, without axe violations |
-| 8a | Quotas and usage (section 11) | A member, a team lead and an administrator each see exactly their part; a create that would pass a team limit is refused under parallel requests |
-| 9 | MCP | An MCP client creates, reads and deletes a cluster with a token from the interface; a token without `clusters:connect` is refused |
-
-Stage 7 can be built before stages 2 to 6, because it needs only the CRD.
+Limits that an administrator sets in the interface, requests for higher ones with their approval, the history of usage, and CSV
+export. Section 11 describes them where they would belong and marks them as deferred.
 
 ## 11. Quotas and usage
 
@@ -505,8 +527,8 @@ administrators; a request for a team goes to administrators only. Nobody approve
 | **Overview** for administrators and auditors | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %; ten of each and a link to all. Deferred: open requests |
 
 Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
-adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and person are not
-part of version 1.
+adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and
+person are left out.
 
 ### REST and MCP
 

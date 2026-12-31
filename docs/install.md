@@ -1,0 +1,211 @@
+# Install FastCluster
+
+From an empty host cluster to the first virtual cluster, for the administrator of the host. Plan an hour, most of it for DNS,
+certificates and the identity provider. [operations.md](operations.md) is for the time after that.
+
+There is no release yet, so you build the images yourself and push them to a registry that the host can read:
+
+```sh
+make image console-image
+docker tag franshub/fastcluster:dev registry.example.com/fastcluster:dev
+docker tag franshub/fastcluster-console:dev registry.example.com/fastcluster-console:dev
+docker push registry.example.com/fastcluster:dev
+docker push registry.example.com/fastcluster-console:dev
+```
+
+## 1. What you need
+
+| Part | For |
+|---|---|
+| Kubernetes 1.36 or 1.37 with Cilium 1.20 | Everything. [host-requirements.md](host-requirements.md) has the full list with a check for each point. Go through its first four sections before you install |
+| A StorageClass with durable volumes | One volume of 5 GiB for the database of each cluster, and the volumes of the developers |
+| A Gateway of Gateway API 1.5 or newer whose proxies run as Pods on the Pod network | The addresses of the clusters, the applications and the console |
+| Two domains for nothing else, here `api.example.com` and `apps.example.com`, and a host name for the console outside both, here `console.example.com` | The same. A console inside one of the two domains is refused |
+| PostgreSQL | The console |
+| An identity provider with OIDC | Sign-in |
+| Helm 3 or newer and `kubectl` | The installation |
+
+Without the console you need only the first two: an administrator then makes clusters with `kubectl`, see
+[the README](../README.md).
+
+## 2. The Gateway
+
+One Gateway with three listeners on port 443 is enough. DNS: `*.api.example.com`, `*.apps.example.com` and
+`console.example.com` point to it.
+
+| Listener | Protocol | Takes routes from namespaces with | Certificate |
+|---|---|---|---|
+| `api`, `*.api.example.com` | `TLS`, mode `Passthrough` | `fastcluster.franshub.io/system: "true"` | None. Each cluster has its own certificate |
+| `apps`, `*.apps.example.com` | `HTTPS` | `fastcluster.franshub.io/workload: "true"` | For `*.apps.example.com` |
+| `console`, `console.example.com` | `HTTPS` | `kubernetes.io/metadata.name: fastcluster` | For `console.example.com` |
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: shared, namespace: gateway}
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: api
+      port: 443
+      protocol: TLS
+      hostname: "*.api.example.com"
+      tls: {mode: Passthrough}
+      allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/system: "true"}}}}
+    - name: apps
+      port: 443
+      protocol: HTTPS
+      hostname: "*.apps.example.com"
+      tls: {certificateRefs: [{name: apps}]}
+      allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/workload: "true"}}}}
+    - name: console
+      port: 443
+      protocol: HTTPS
+      hostname: console.example.com
+      tls: {certificateRefs: [{name: console}]}
+      allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {kubernetes.io/metadata.name: fastcluster}}}}
+```
+
+Some Gateways, Traefik among them, want the port on which the proxy itself listens, for example 8443, in place of 443. The people
+outside need port 443: the kubeconfig and the links in the console have no other port.
+
+Limit what the Gateway can reach with the policy in [examples/gateway-egress.yaml](../examples/gateway-egress.yaml), and check
+it as [host-requirements.md](host-requirements.md) describes. The policy also lets the Gateway reach the console; take
+that rule out when the console has another way.
+
+## 3. The identity provider
+
+Register a client for the console:
+
+| Setting | Value |
+|---|---|
+| Type | Confidential, authorization code |
+| Redirect address | `https://console.example.com/auth/callback` |
+| Scopes | `openid profile email groups offline_access` |
+| Claims | A stable user name, and the groups of the person |
+
+The console needs a refresh token, because it asks the provider about every person once an hour. Many providers give one
+only for the scope `offline_access`. Without it people sign in again every hour.
+
+The user name becomes the owner of clusters. It has letters, digits and `. _ % + @ -`. `console.oidc.usernameClaim` and
+`console.oidc.groupsClaim` name other claims than the usual ones.
+
+## 4. Secrets
+
+```sh
+kubectl create namespace fastcluster
+kubectl -n fastcluster create secret generic console-database --from-file=url=database-url.txt
+kubectl -n fastcluster create secret generic console-oidc --from-file=client-secret=client-secret.txt
+openssl rand -hex 32 > webhook-key.txt
+kubectl -n fastcluster create secret generic console-webhook --from-file=key=webhook-key.txt
+```
+
+`database-url.txt` has one line, `postgres://<user>:<password>@<host>:5432/<database>`. The database is empty; the console
+makes its tables. When the identity provider or the webhook has a certificate of a private authority, add that authority as PEM
+to the same Secret with `--from-file=ca.crt=<file>` and set `caKey: ca.crt`.
+
+The operator makes the Secret `fastcluster-credential-key` itself, and the Pods of the console wait for it.
+
+## 5. Values
+
+```yaml
+image: {repository: registry.example.com/fastcluster, tag: dev}
+hostCIDRs: [10.244.0.0/16, 198.51.100.0/24]
+apiGateway:
+  listener: gateway/shared/api
+  domain: api.example.com
+  pods: gateway/app.kubernetes.io/name=traefik
+appGateway:
+  listener: gateway/shared/apps
+  domain: apps.example.com
+  pods: gateway/app.kubernetes.io/name=traefik
+console:
+  enabled: true
+  image: {repository: registry.example.com/fastcluster-console, tag: dev}
+  replicas: 2
+  publicUrl: https://console.example.com
+  trustedProxies: [10.244.0.0/16]
+  httpRoute:
+    parentRefs: [{name: shared, namespace: gateway, sectionName: console}]
+  database: {existingSecret: console-database}
+  oidc:
+    issuer: https://idp.example.com
+    clientId: fastcluster-console
+    existingSecret: console-oidc
+    scopes: [openid, profile, email, groups, offline_access]
+  notifications:
+    webhook: {url: "https://hooks.example.com/fastcluster", existingSecret: console-webhook}
+  access:
+    - {subject: "group:payments", role: developer, scopes: [payments]}
+    - {subject: "group:payments-leads", role: team-lead, scopes: [payments]}
+    - {subject: "group:platform", role: admin, global: true}
+  profiles:
+    - name: small
+      description: One developer, short experiments
+      budget: {cpu: "2", memory: 4Gi, storage: 10Gi, pods: 30}
+      maxAge: 30d
+      idleTimeout: 7d
+      storageClasses: [{name: standard, default: true}]
+      egress: {internet: true}
+      routing: {gateway: Shared}
+  limits:
+    clustersPerOwner: 3
+    totalPerOwner: {cpu: "6", memory: 12Gi, storage: 30Gi}
+    clustersPerTeam: 10
+    totalPerTeam: {cpu: "20", memory: 40Gi, storage: 100Gi}
+```
+
+What people get wrong most often:
+
+- **`hostCIDRs`** has the Pod range, the node range and every other address of the platform. Developers' Pods never reach them. A
+  profile with `egress.allow` is refused without it.
+- **`listener`** is `<namespace>/<name of the Gateway>/<name of the listener>`, and **`pods`** is
+  `<namespace>/<label selector>` of the proxies. A profile with `routing.gateway: Shared` is refused without `appGateway`.
+- **`trustedProxies`** has the addresses from which the Gateway connects to the console, so usually the Pod range. Without it the
+  console sees one address for everybody.
+- **`egress.internet`** is needed in every profile and has no default.
+- **`access`** makes the teams: a team exists when a binding names it in `scopes`. A lead has no right to create or to connect;
+  somebody who leads and works is in both groups.
+- **Setting `console.profiles` replaces the profile of the chart** and does not add to it. The same holds for every list.
+
+[console/README.md](../console/README.md) explains every setting of the console.
+
+## 6. Install and check
+
+```sh
+helm upgrade --install fastcluster charts/fastcluster -n fastcluster -f values.yaml --wait --timeout 5m
+```
+
+| Check | Expected |
+|---|---|
+| `kubectl -n fastcluster get pods` | The operator and two Pods of the console are ready |
+| `kubectl get validatingadmissionpolicies \| grep fastcluster` | The policies of the chart |
+| `kubectl -n fastcluster get httproute fastcluster-console -o yaml` | The Gateway has accepted the route |
+| `https://console.example.com` in a browser | The page **Sign in** |
+| Sign in as an administrator, page **About** | Your groups and the role that they give |
+
+When the Pods of the console do not start, read `kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console`: the
+console names the setting that it refuses.
+
+## 7. The first cluster
+
+Sign in as a developer, choose **New cluster**, and wait until its page says `Ready`. Then, on the computer of the developer:
+
+```sh
+cargo install --locked --path console/cli
+fastcluster login --console https://console.example.com
+fastcluster kubeconfig demo
+kubectl get nodes
+```
+
+| Check | Expected |
+|---|---|
+| `kubectl get virtualcluster demo -o wide` on the host | `Ready` |
+| `kubectl get virtualcluster demo -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'` | `RoutingReady` and `EgressApplied` are `True`; `SyncPaused` is not |
+| The commands of [the README](../README.md) that deploy an application | It answers at `https://web--demo.apps.example.com`, and the page of the cluster has the link |
+| A Pod in each of two clusters | They do not reach each other, see [host-requirements.md](host-requirements.md) |
+
+`vc` is only a short name: `kubectl get vc` and `kubectl get virtualcluster` are the same. If another product on the host uses
+`vc` as well, `kubectl` takes one of the two, so write `virtualclusters.fastcluster.franshub.io` in scripts.
+
+To see a cluster end without waiting for days, rehearse it, see [operations.md](operations.md).

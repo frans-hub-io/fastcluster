@@ -1,0 +1,103 @@
+# Operate FastCluster
+
+For the administrator of the host, after the [installation](install.md).
+
+## Upgrade
+
+1. Read the notes below for the version, and render the chart with your values first:
+   `helm template fastcluster charts/fastcluster -n fastcluster --kube-version <version of the host> -f values.yaml > /dev/null`.
+   It refuses values that the installation cannot serve and names them.
+2. Look for clusters that are not in order: `kubectl get virtualclusters` and the metric `fastcluster_updates_stalled`. Each one holds
+   a place in the update.
+3. Follow "Before an upgrade" in [host-requirements.md](host-requirements.md).
+4. `helm upgrade`. The chart updates the resource definition too. The operator then updates the control planes, at most
+   `maxConcurrentUpdates` at a time. The API server of a cluster is away for about a minute; its Pods go on.
+5. Watch `kubectl get virtualclusters -w` and the alert on `fastcluster_updates_stopped`. Section 23 of the
+   [design](design.md) says what to do when updates stop.
+
+Go back to an older version only when its notes say that it can read what the newer one has written.
+
+### To the first version with `v1beta1`
+
+`v1beta1` is the only version of the API. There is no conversion from the `v1alpha1` of development builds: delete the
+clusters of such an installation, uninstall the chart, delete the resource definition
+`virtualclusters.fastcluster.franshub.io`, and install again.
+
+Values files of development builds need these changes:
+
+- Every profile has `egress.internet`, `true` or `false`.
+- `routing.gateway: Shared` in a profile needs `appGateway`, and `egress.allow` needs `hostCIDRs`.
+- The host of `console.publicUrl` is outside `apiGateway.domain` and `appGateway.domain`.
+- `maxAge` takes the place of `maxTtl`, and `idleTimeout` is new.
+
+## Back up
+
+| What | Why | How |
+|---|---|---|
+| The values of the chart and the Secrets of the console in the namespace `fastcluster` | To install again | Your secret store and Git |
+| The PostgreSQL database of the console | People, robots, tokens, audit log, reserved names. It lets people keep their sign-in, so protect a copy like the original | The backup of PostgreSQL |
+| The `VirtualCluster` objects | Who has which cluster, with which budget | `kubectl get virtualclusters -o yaml`, without `status` |
+| The volumes of the control planes, `kubectl get pvc -A --field-selector metadata.name=state` | To read objects of a cluster after its volume is lost | Snapshots of the storage driver |
+| The volumes of the applications, in `vc-<name>` | The data of the developers | Snapshots, or a backup inside the cluster that the developer makes |
+
+**What a backup does not do.** Version 1 cannot continue a cluster from a restored database. The syncer knows its database, and with
+another one, an older copy of the same one included, it pauses: the running Pods go on, and nothing is created or deleted. The
+cluster stays so until the known database is back or you delete the cluster. So:
+
+- keep what a cluster needs outside of it: manifests in Git, data in a backup;
+- after the loss of a control plane volume, save the data in the volumes of `vc-<name>`, delete the cluster, create it again
+  and deploy again.
+
+The Secret `fastcluster-credential-key` needs no backup. When it is gone the operator makes a new one, and `kubectl` gets new
+credentials by itself.
+
+## A cluster is paused
+
+The condition `SyncPaused` is true and its message has the reason. `fastcluster_syncer_paused` is 1.
+
+1. Ask whether somebody has replaced or restored the volume `state` in `vc-<name>-system`. If the original still exists, put
+   it back; the cluster goes on by itself.
+2. Otherwise save the data that is still needed and delete the cluster: `kubectl delete virtualcluster <name>`. With
+   `deletionPolicy.persistentVolumeClaims: Delete`, the setting of every cluster of the console, its volumes go too. An administrator can
+   change it to `Retain` before.
+
+Its lifetime goes on during a pause.
+
+## Volumes that were kept
+
+With `Retain`, the default of a cluster that you make with `kubectl`, the namespace `vc-<name>` stays with its volumes, and the
+name cannot be used again until you delete the namespace:
+`kubectl get namespaces -l fastcluster.franshub.io/retained=true`.
+
+## A person leaves
+
+1. Disable the person at the identity provider.
+2. In the console, page **People**, open the person and choose **End access**. Sign-ins, tokens and the tokens that the person made for
+   robots end at once, and a credential for a cluster within ten minutes.
+3. Give the clusters to a team or to another person there.
+4. Tell the new owners to look for what the person has left **inside** the clusters: ServiceAccounts with tokens, roles and
+   bindings. The console does not see them. `kubectl get clusterrolebindings,rolebindings,serviceaccounts -A` lists them. When
+   nobody can say what they are for, create a new cluster.
+
+## Rehearse the end of a cluster
+
+A cluster ends after days, and you may want to see the warnings, the webhook and the deletion before that. On an installation
+for tests set
+
+```yaml
+testing: {lifetimeHourMinutes: 1}
+```
+
+An hour in every lifetime, notice period and warning then lasts one minute: `idleTimeout: 8h` ends a cluster after eight
+minutes without use. The console still writes 8h. Never set this on an installation with clusters that matter: their ends come nearer at
+once, and what is over is deleted.
+
+## Remove FastCluster
+
+```sh
+kubectl delete virtualclusters --all
+helm uninstall fastcluster -n fastcluster
+kubectl delete crd virtualclusters.fastcluster.franshub.io
+```
+
+Wait until the first command is done. Without the operator nothing removes the namespaces of the clusters.
