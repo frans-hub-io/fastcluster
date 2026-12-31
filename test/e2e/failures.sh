@@ -128,13 +128,18 @@ check "it runs" va -n app rollout status deploy/web --timeout=180s
 check "the witness runs" va -n app wait pod witness stubborn --for=condition=Ready --timeout=120s
 witnessed() { [[ "$(va -n app logs witness --tail=3 | grep -c 'app=200 api=200')" == 3 ]]; }
 check "the witness reaches the application and the virtual API server" eventually witnessed
+host_pod() { host get pods -o json | jq -r --arg n "$1" '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] == $n) | .metadata.name'; }
+streams() { va -n app logs witness --tail=1 --request-timeout=5s | grep -q app= && va -n app exec witness --request-timeout=5s -- true; }
+syncer_restarts() { system get pod -l fastcluster.franshub.io/component=syncer -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}'; }
 seen() {
-  va -n app logs witness | awk -v from="$1" -v to="$2" -v least="$3" '
+  host logs "$(host_pod witness)" | awk -v from="$1" -v to="$2" -v least="$3" '
     $1 >= from && $1 <= to {n++; if ($2 != "app=200" || $3 != "api=200") {bad++; print}}
     END {print n+0 " looks, " bad+0 " failed"; exit !(n >= least && bad+0 == 0)}'
 }
 
 echo "== the host API server is away"
+check "logs and exec work" eventually streams
+SYNCER_RESTARTS=$(syncer_restarts)
 apps > "$WORK/before"
 RESTARTS=$(system get pod apiserver-0 -o jsonpath='{.metadata.uid} {.status.containerStatuses[*].restartCount}')
 NODE=$(system get pod apiserver-0 -o jsonpath='{.spec.nodeName}')
@@ -156,6 +161,10 @@ TO=$(date +%s)
 docker exec "$KIND-control-plane" mv /root/kube-apiserver.yaml "$MANIFEST"
 host_back() { kubectl get --raw /readyz --request-timeout=2s; }
 check "it is back" long_wait host_back
+BACK=$(date +%s)
+check "logs and exec work again" long_wait streams
+echo "      after $(($(date +%s) - BACK)) s"
+check "the syncer did not fail again and again" test "$(syncer_restarts)" -le $((SYNCER_RESTARTS + 1))
 check "the cluster is ready" long_wait cluster_ready
 check "the application and the virtual API answered all the time" eventually seen "$FROM" "$TO" $((AWAY / 3))
 check "the application has its new size" long_wait ready_apps 3

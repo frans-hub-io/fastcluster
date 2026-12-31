@@ -347,6 +347,12 @@ points to the syncer Service. The syncer serves the kubelet paths `/containerLog
 3. It opens the same subresource on the host API with its own Role and joins the two streams. The host request is built from
    parsed options. Of the headers only those of the protocol upgrade are passed on. Errors show the virtual names.
 
+Logs, exec, attach and port-forward need the syncer and the host API server. While either is away or restarts, the virtual
+API server answers these requests with an error, and no Service can be created (section 7); running Pods, existing
+Services, DNS and the rest of the virtual API go on. When the host API server is away, the syncer loses its Lease,
+restarts once and then waits for that server. Without this wait it would fail at every start, and the kubelet would
+restart it after pauses of up to five minutes.
+
 A node that no longer qualifies stays visible while a Pod of the cluster runs on it. A node that left the host shows
 `Ready=Unknown` until no Pod refers to it.
 

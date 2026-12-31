@@ -118,6 +118,10 @@ func run() error {
 	virtualConfig = virtualapi.NoRedirects(virtualConfig)
 	virtualConfig.QPS, virtualConfig.Burst = 100, 200
 
+	ctrl.Log.Info("Waiting for the host API server")
+	if err := syncer.WaitHost(ctx, hostConfig); err != nil {
+		return err
+	}
 	trimmer, err := syncer.NewTrimmer(hostConfig, scheme, c)
 	if err != nil {
 		return err

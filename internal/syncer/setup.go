@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -407,14 +409,35 @@ func startRoutes(ctx context.Context, mgr ctrl.Manager, host cluster.Cluster, r 
 		Complete(tracked("HTTPRoute", r))
 }
 
+// WaitHost returns when the host API server answers. Without it the syncer cannot start, and the kubelet restarts a Pod
+// that fails again and again after longer and longer pauses.
+func WaitHost(ctx context.Context, config *rest.Config) error {
+	config = rest.CopyConfig(config)
+	config.Timeout = watchPeriod
+	host, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return err
+	}
+	return retry(ctx, func(context.Context) error {
+		_, err := host.ServerGroups()
+		return err
+	})
+}
+
 // Wait returns when the virtual API server answers and the operator has given the syncer its rights.
 func Wait(ctx context.Context, virtual client.Reader) error {
-	for {
-		attempt, cancel := context.WithTimeout(ctx, watchPeriod)
-		err := virtual.List(attempt, &corev1.PodList{}, client.Limit(1))
-		if err == nil {
-			err = virtual.Get(attempt, client.ObjectKey{Name: metav1.NamespaceSystem}, &corev1.Namespace{})
+	return retry(ctx, func(ctx context.Context) error {
+		if err := virtual.List(ctx, &corev1.PodList{}, client.Limit(1)); err != nil {
+			return err
 		}
+		return virtual.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &corev1.Namespace{})
+	})
+}
+
+func retry(ctx context.Context, attempt func(context.Context) error) error {
+	for {
+		limited, cancel := context.WithTimeout(ctx, watchPeriod)
+		err := attempt(limited)
 		cancel()
 		if err == nil {
 			return nil
