@@ -265,12 +265,18 @@ console:
       idleTimeout: 2h
       storageClasses: [{name: $CLASS, default: true}]
       volumes: Delete
+      egress: {internet: false, allow: [{cidr: 203.0.113.0/24, ports: [{protocol: TCP, port: 443}]}]}
+      routing: {gateway: Shared}
   limits:
     clustersPerOwner: 2
     totalPerOwner: {cpu: "8", memory: 16Gi, storage: 10Gi}
     clustersPerTeam: 5
     totalPerTeam: {cpu: "20", memory: 40Gi, storage: 20Gi}
 YAML
+sed '/^      egress:/d' "$WORK/values.yaml" > "$WORK/incomplete.yaml"
+unnamed() { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" 2>&1 > /dev/null | grep egress; }
+check "a profile without egress is refused by name" unnamed "$WORK/incomplete.yaml"
+check "but not the one with it" refute unnamed "$WORK/values.yaml"
 check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
   -n fastcluster -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl -n fastcluster get pods
@@ -312,6 +318,8 @@ check "ann creates a cluster from the profile" answers 201 ann POST /api/v1/clus
 check "the server sets the owner" value_is "ann@example.com payments" jq -r '"\(.owner) \(.team)"' "$WORK/body"
 lifetime() { kubectl get vc "$A" -o jsonpath='{.spec.lifetime.idleTimeout} {.spec.lifetime.maxAge}'; }
 check "the profile sets the lifetime" value_is "2h 8h" lifetime
+network() { kubectl get vc "$A" -o json | jq -r '.spec | "\(.egress.internet) \(.egress.allow[0].cidr) \(.egress.allow[0].ports[0].port) \(.routing.gateway)"'; }
+check "and the network" value_is "false 203.0.113.0/24 443 Shared" network
 check "it becomes ready" long_wait field_is Ready .phase ann GET "/api/v1/clusters/$A"
 check "its history has events" eventually field_is true '.items | length > 0' ann GET "/api/v1/clusters/$A/events"
 
@@ -375,6 +383,10 @@ YAML
 check "a Pod with a volume is accepted" eventually workload
 check "the Pod runs" va -n work wait pod/tools --for=condition=Ready --timeout=180s
 check "it answers" eventually value_is written va -n work exec tools -- sh -c 'echo written > /data/file && cat /data/file'
+check "a Pod with the network of the host is accepted there" va -n work run onhost --image="$TOOLS" --overrides='{"spec":{"hostNetwork":true}}'
+check "the console shows the refused field" long_wait field_is "Pod spec.hostNetwork 1" '.refused[] | "\(.kind) \(.field) \(.count)"' ann GET "/api/v1/clusters/$A"
+check "and what to do" field_is true '.refused[0].advice | startswith("Remove it")' ann GET "/api/v1/clusters/$A"
+check "it is deleted again" va -n work delete pod onhost --wait=false
 
 echo "== usage"
 check "ann reads the own usage" eventually field_is "1 2 500m 100Mi" '"\(.quota.granted.clusters) \(.quota.granted.cpu) \(.quota.used.cpu) \(.quota.used.storage)"' ann GET /api/v1/usage
@@ -478,6 +490,17 @@ for volume in $VOLUMES; do
   check "volume $volume is gone" long_wait refute kubectl get pv "$volume"
 done
 check "nothing counts against ann" eventually field_is 0 .quota.granted.clusters ann GET /api/v1/usage
+
+echo "== name of a deleted cluster"
+check "another owner does not get it" refused 409 name_taken ben POST /api/v1/clusters "$(new_cluster "$B" shipping)"
+check "the refusal says when it is free" jq -e '.details.freeAt | fromdateiso8601 - now | . > 6.9 * 86400 and . < 7.1 * 86400' "$WORK/body"
+check "and not whose it was" refute grep -q ann "$WORK/body"
+again() { local i; for i in $(seq 1 6); do refused 409 name_taken ben POST /api/v1/clusters "$(new_cluster "$B" shipping)" || return 1; done; }
+check "on every replica" again
+check "no cluster was created" refute kubectl get vc "$B"
+check "the same owner gets it" answers 201 ann POST /api/v1/clusters "$(new_cluster "$B" payments)"
+check "and deletes it" answers 202 ann DELETE "/api/v1/clusters/$B"
+check "it is gone again" long_wait refused 404 not_found ann GET "/api/v1/clusters/$B"
 
 echo "== end of the sign-in"
 LOGIN=$(jq -r '.logins[].token' "$WORK/home/ann/.cache/fastcluster/credentials.json")

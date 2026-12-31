@@ -704,8 +704,11 @@ display and for the annotation on a retained namespace.
   It is recorded with both owners before it happens, whoever asks for it, and fails when that is not possible. So is every
   change to a cluster of somebody else, which for a person includes the clusters of teams and robots.
 - A cluster of another owner answers `404`, the same as one that does not exist. A name that was used by another
-  owner or team in the last seven days answers as taken [C5], because the name is part of the host names of
-  applications (section 20).
+  owner or team in the last seven days answers as taken, because the name is part of the host names of
+  applications (section 20). The refusal says when the name is free and not whose it was.
+- The seven days start when the console finds the cluster gone, and the last owner counts: a person, a team and a robot
+  of a team are three owners, also with the same name. After a release of a user name the next account is another owner.
+  The console keeps this in its database, also for clusters that it did not create. `kubectl` on the host is not bound by it.
 
 | What somebody can try | What stops it |
 |---|---|

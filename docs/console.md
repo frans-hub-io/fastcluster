@@ -8,7 +8,7 @@ stops no virtual cluster.
 `fastcluster-console` is one binary in `console/`: a Rust service (axum) with an embedded React interface, as in the other
 FransHub products. It uses the shared `franshub-platform` crates for sign-in, tokens, roles, audit and telemetry, and
 `@franshub/ui-shell` for the interface. PostgreSQL stores sessions, people with their
-refresh tokens, robots, token hashes, audit events and when each cluster last had a Pod. Virtual clusters are
+refresh tokens, robots, token hashes, audit events, when each cluster last had a Pod and who had the name of a cluster last. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
 It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`). When the
@@ -124,13 +124,54 @@ Developers choose a **profile**, not free numbers. The administrator defines pro
 largest age, versions, storage classes, and what happens to volumes. A profile with storage names at least one class, because
 a cluster without classes gets no volumes. Clusters of the console are deleted with their volumes and database, unlike the
 default of the resource. A profile with `volumes: Retain` is refused at start, because kept volumes count against no limit; an
-administrator can create such a cluster with `kubectl`. `limits.clustersPerOwner` and `limits.totalPerOwner`
+administrator can create such a cluster with `kubectl`. A profile also says what the Pods may reach and whether applications
+can have an address, see "Network" below. `limits.clustersPerOwner` and `limits.totalPerOwner`
 (CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL,
 so parallel requests cannot pass it together. What needs no lock (permission, name, profile, team) is refused before it.
 
 A name is 1 to 40 lowercase letters, digits and single dashes, starts and ends with a letter or digit, and does not end with
 `-system`. A taken name answers `name_taken`, or `already_yours` when the cluster is the caller's own. When the Kubernetes API
 does not answer a create in time, the console looks for the cluster and reports success if it is there.
+
+When a cluster is gone, its name stays reserved for its last owner for seven days, because it is part of the addresses of
+applications: nobody else receives their bookmarks and cookies. Another owner gets `name_taken` with `freeAt` in the details,
+the time from which the name is free; the answer does not say whose it was. The same owner can use the name again at once.
+
+- The owner is the last one of the cluster: a person, a team, or a robot of a team. After a hand-over that is the team, so a
+  member then creates the cluster for the team to get the name again.
+- The time starts when the console finds the cluster gone, within a minute, also when it ended by itself or an administrator
+  deleted it. While the console is down the start waits.
+- After a release of a user name the next account with that name is somebody else and waits too.
+- The rule holds for the console. An administrator who needs a name earlier creates the cluster with `kubectl`, and should then
+  know that visitors of the old applications can arrive at the new ones.
+
+### Network
+
+| In the profile | Meaning |
+|---|---|
+| `egress.internet` | `true`: Pods reach every public address, and no private network. `false`: only what `allow` opens. The console does not start with a profile that leaves it out |
+| `egress.allow` | At most 32 address ranges, each with up to 8 ports; without ports every port is open |
+| `routing.gateway` | `Shared`: applications can get an address on the Gateway of the installation. `None`, the default: they cannot |
+
+The console checks the ranges at start with the rules of the resource ([design.md](design.md), section 21). They go into the
+cluster when it is created; a later change of the profile changes no existing cluster. Everybody who may read profiles sees the
+ranges, over REST and MCP too. The operator applies `allow` only with `hostCIDRs`, and addresses need `appGateway`; the
+conditions `EgressApplied` and `RoutingReady` of a cluster say when something is missing.
+
+The page **New cluster** says for each profile what the Pods reach and whether applications can have an address.
+
+### Addresses and refused fields
+
+The page of a cluster, REST and MCP show what the operator writes into the status:
+
+- `applications`: the host names of accepted routes, at most 20, and how many there are. `null` when the profile gives no
+  addresses. A new one can take two minutes to appear.
+- `refused`: the fields that the host does not take now, with the kind, the number of objects and `advice`, what to do about
+  them. At most 20.
+
+Both come from inside the cluster, where the developer is the administrator. The console leaves out a host name that the
+cluster cannot have and a field that is not a path. The page shows them as text and makes a link only of a host name that it
+has checked again. MCP gives them only in `get_cluster`, under `untrusted`. The advice is a fixed text of the console.
 
 ### Lifetime
 
@@ -302,7 +343,7 @@ own access.
 | Tool | Changes state | Needs |
 |---|---|---|
 | `list_profiles` | no | `clusters:read` |
-| `list_clusters`, `get_cluster` (status, budget use, conditions, events) | no | `clusters:read` |
+| `list_clusters`, `get_cluster` (status, budget use, addresses, refused fields, conditions, events) | no | `clusters:read` |
 | `get_usage` (scope) | no | the rights of the scope, section 11 |
 | `list_teams` | no | a sign-in or token; shows the teams of the caller |
 | `create_cluster` (name, profile, team) | yes | `clusters:create` |
@@ -329,7 +370,8 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, budget use, conditions, events, how to connect, change of owner, delete),
+Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, refused fields, addresses of
+applications, budget use, conditions, events, how to connect, change of owner, delete),
 New cluster, Tokens, Sign in a program, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
 takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
 Playwright and axe.
