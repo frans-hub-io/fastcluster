@@ -446,10 +446,11 @@ apply only in the two namespaces of the cluster.
 It cannot create Roles, read other namespaces or read host PersistentVolumes.
 
 **Operator permissions.** Cluster-wide it manages namespaces and bindings. It may `bind` only the named ClusterRoles of
-the chart, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets
+the chart, each one only to the ServiceAccount and in the namespace that need it, and has no `escalate` or `impersonate`. In each `vc-*` namespace it binds itself to a ClusterRole for Secrets
 and the other kinds it manages there, so it cannot read Secrets anywhere else, except the one Secret with the signing
 key in its own namespace (section 19). A `ValidatingAdmissionPolicy` limits its writes to its own namespace, where that
-key is the only Secret it can create, and to namespaces with a cluster UID label. The right on the key exists only when
+key is the only Secret it can create, and to namespaces with a cluster UID label. These enforce the Pod Security level
+`baseline` or `restricted`. It makes no token Secrets for ServiceAccounts. The right on the key exists only when
 the chart installs a console.
 
 **Host admission policies.** Two more policies hold for every user in workload namespaces, and others for the syncers: Pods need the `workload`
@@ -580,6 +581,20 @@ first, and the duration of the Service webhook. No label has a name from the vir
 
 **Unused copies.** Copies of Secrets and ConfigMaps are not deleted with their source, because a running Pod needs them for a
 restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
+
+**The rate of copies.** The API server of the host keeps every version of an object until the next compaction, up to ten minutes
+later. So the copies of one cluster may write 32 MiB at once, and 128 KiB per second after that; the 32 MiB are there again after
+about four minutes. Only writes count, not a restart of the syncer or a Secret that no Pod uses. Above the limit each
+object waits for a turn of its own, so one that changes all the time does not hold up the others, and arrives in its latest
+version. The Pods that use it get the Event `CopyDelayed`, and a new Pod starts when each of its copies is
+at least as new as the Pod. ServiceAccount
+tokens of running Pods never wait. The metric `fastcluster_syncer_copy_delays_total` counts the delays by kind.
+
+**Audit log.** The virtual API server writes audit events of the level `Metadata` to its standard output: who, what, when, from
+where, and the id of the credential, never the content of an object. The address of a request is part of an event, so the
+arguments of a `kubectl exec` are in the log. Left out are health checks and discovery, the requests of the API server to
+itself, reads by the controller manager, the syncer, the DNS and the operator, the tokens that the controller manager
+requests, the minutely record of the syncer, and reads and renewals of Leases.
 
 **Backup.** There is no way yet to accept a restored database, so a backup of a virtual cluster is a source to read data from
 and not a way to continue it. [The operation guide](operations.md) says what an administrator backs up.
@@ -718,7 +733,8 @@ display and for the annotation on a retained namespace.
   The token shows who created it (`createdBy`) and ends at its expiry, when it is revoked, or with its robot.
 - "End access" of a person also revokes the active tokens that they created for robots, because they know the values. The
   answer and the audit record name each token and its robot. The robot stays, with its clusters and the tokens that other
-  people created for it. A release of the user name alone leaves the tokens of robots.
+  people created for it. A release of the user name alone leaves the tokens of robots. When the identity provider refuses
+  the person, the same tokens end 72 hours later (section 19).
 - A person and a robot are told apart by their kind, never by the text of the name. All tokens of a robot are revoked by whoever manages it and
   by `tokens:admin`.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
@@ -752,7 +768,8 @@ display and for the annotation on a retained namespace.
 | What runs in a personal cluster is visible to its owner only | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 
 Tests: every CEL rule with one accepted and one refused object; a robot token gets `404` for a cluster of its team that
-it does not own; the end of access of a person revokes the robot tokens that they created and no others; a lead is
+it does not own; the end of access of a person revokes the robot tokens that they created and no others; so does a refusal
+by the provider after 72 hours, once with several replicas, and not when the person came back; a lead is
 refused a credential for a personal cluster; after a change of owner the old owner is refused and the new one connects,
 with no write to the virtual cluster; a create with a foreign owner in the body is refused; a lead without
 `clusters:connect` cannot give it to a robot.
@@ -852,6 +869,11 @@ of a token of a person, not only a request for a credential, needs a confirmatio
   replicas together ask once, because many providers accept each refresh token only once.
 - When the provider refuses, sessions and tokens of the person answer `401` with the code `sign_in_again` until the
   person signs in, and bearer tokens that the provider issued before no longer count.
+- The tokens that the person made for robots go on for 72 hours after a refusal. A provider also refuses when a session of
+  its own has ended, after a new password or a long absence, and a pipeline must not stop at once for that. When the
+  provider confirms the person again in that time, by a sign-in in the browser or with a new bearer token, nothing
+  changes. Otherwise the hourly maintenance revokes them. A second refusal does not extend the time. Only a refusal of the
+  person counts: an outage or an error in the settings starts nothing.
 - When the provider does not answer, the last confirmation counts until it is an hour old; after that the answer is `503`.
 - A provider that gives no refresh token confirms a person only at a sign-in. Sessions and tokens then work for one hour
   after each sign-in in the browser. Many providers give one only for the scope `offline_access`.
@@ -869,7 +891,7 @@ of a token of a person, not only a request for a credential, needs a confirmatio
 - A cluster is created only while the account still has its name, checked under the lock of a creation.
 - A refresh token is deleted when the person has neither a session nor an active token.
 
-A robot has no such check; a lead or an administrator removes it. Unattended work therefore belongs to robots, not to
+A robot itself has no such check; a lead or an administrator removes it. Unattended work therefore belongs to robots, not to
 tokens of people.
 
 `GET /api/v1/clusters/{name}/kubeconfig` and the MCP tool `get_kubeconfig` return the address, the certificate
@@ -915,7 +937,8 @@ the API domain and the application domain (section 20) are equal or one is insid
 
 1. Revoking a token or a session, removing a robot, a change of owner, or "end access" of a person stops the console from
    issuing at the next request, on every replica. Disabling a person at the identity provider, or taking them out of a
-   group there, does so when the console asks the provider the next time, within an hour.
+   group there, does so when the console asks the provider the next time, within an hour. The tokens that a disabled person
+   made for robots follow 72 hours after that; "end access" ends them at once.
 2. A credential that was issued before ends by itself within 10 minutes. Kubernetes checks credentials when a request
    starts.
 3. To end all access to a cluster, delete the cluster. Its administrators manage users, roles and ServiceAccounts inside

@@ -30,7 +30,9 @@ people whom the administrator chose. **Keep**, `fastcluster keep shop` or simply
 one the cluster goes with its volumes and all its data.
 
 **Ann leaves.** An administrator ends the access on the page **People** and gives the clusters that Ann still owns to somebody else.
-Robots and the clusters of the team go on. Tokens that Ann made for robots end as well, so those pipelines need new ones.
+Robots and the clusters of the team go on. Tokens that Ann made for robots end as well, so those pipelines need new ones. Without an
+administrator Ann loses the access within an hour after the identity provider has disabled the account, and the tokens for robots
+end 72 hours later.
 
 ## 1. Shape
 
@@ -131,7 +133,15 @@ in, and creates its tokens. A robot never signs in. Its name is a DNS label, uni
 
 A person who is disabled at the identity provider, or taken out of a group there, loses the rights in the console within an
 hour, without an administrator. The page **People** of an administrator shows who has an account, an active token, a
-cluster, or created an active token of a robot. The page of a person
+cluster, or created an active token of a robot.
+
+The tokens that the person made for robots go on for 72 hours after the provider has refused the person, because it also
+refuses after a new password or a long absence. When the provider confirms the person again in that time, by a sign-in in the browser or with a new
+bearer token, they stay. Otherwise the console revokes them within the hour after it. A second refusal does not extend the time,
+and a provider that does not answer or has an error starts nothing. The audit log has both steps: `auth.unconfirmed` names the
+tokens in `robotTokens` and their end in `robotTokensUntil`, and `access.expired` names the ones that were revoked.
+
+The page of a person, for an administrator who does not want to wait,
 
 - ends their access at once: sessions, tokens, and bearer tokens that the identity provider issued before. A credential for a
   cluster ends within ten minutes. The active tokens that the person created for robots are revoked too, because whoever
@@ -380,7 +390,8 @@ replica. The page also shows a ready MCP client configuration.
 - **Groups.** A token keeps the groups its owner had when creating it and gains none. A group that the owner loses is
   removed from it for good when the identity provider confirms the owner the next time, within an hour.
 - **Sign-in.** A token of a person stops working when the identity provider no longer confirms the person
-  (`sign_in_again`). After the next sign-in in the browser it works again. A token of a robot has no such check.
+  (`sign_in_again`). After the next sign-in in the browser it works again. A token of a robot has no such check, but it ends 72
+  hours after the provider has refused the person who made it, see "When a person leaves" in section 3.
 - **Revoking for somebody else.** `tokens:admin` revokes one token or all active tokens of a person or a robot. Whoever
   manages a robot does the same for that robot.
 - **Long lists.** The lists show every active token, and those that have ended among the newest 10 000.
@@ -443,7 +454,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 - **Console events**: sign-in with the `sub`, a refusal with the groups that arrived, the first use of a user name by an account, cluster create
   (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
   that was not delivered, token create and revoke, robot create and delete, end of access,
-  release of a user name, a freed cluster name, a person whom the provider refuses, a confirmed or refused sign-in of the
+  release of a user name, a freed cluster name, a person whom the provider refuses, the end of the robot tokens of such a person, a confirmed or refused sign-in of the
   program, each with time, principal, how it authenticated (browser, token,
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
@@ -451,7 +462,9 @@ virtual cluster is returned as data, shortened and marked as untrusted.
   to a cluster of somebody else. Without the record nothing happens. When a token is then not created, `token.create.denied`
   has the same `id`. When the cluster exists, `cluster.created` adds its `uid`.
 - **Virtual API events**: the API server of each virtual cluster writes Kubernetes audit events at level `Metadata` to standard output,
-  so the host log pipeline collects who did what inside. Request bodies are never recorded, because they can hold Secrets.
+  so the host log pipeline collects who did what inside, with the id of the credential (`credential-id`) that the console records when it
+  issues one. Request bodies are never recorded, because they can hold Secrets. The address of a request is, so the arguments of
+  `kubectl exec` are in the log. Routine requests of the components are left out.
 
 ## 8. Interface
 

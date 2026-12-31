@@ -236,6 +236,9 @@ async fn maintain(s: AppState) {
             _ = tick.tick() => {}
         }
         s.platform.maintain().await;
+        if let Err(e) = crate::identity::end_robot_tokens(&s).await {
+            tracing::warn!(error = %e, "ending the tokens of robots failed");
+        }
         if let Err(e) = s.db.purge_grants().await {
             tracing::warn!(error = %e, "purging token grants failed");
         }

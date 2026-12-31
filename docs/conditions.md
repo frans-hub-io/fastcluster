@@ -144,3 +144,9 @@ conflict.
 
 `status.refused` counts the Pods and other objects of a cluster that carry a field that the host does not take, such as `hostNetwork`.
 The developer acts: [what is not supported](limits.md) says what to use instead.
+
+## Copies that arrive later
+
+The Event `CopyDelayed` at a Pod is not a condition of the cluster. It says that the cluster writes its Secrets and ConfigMaps faster
+than the host takes them: 32 MiB at once, then 128 KiB per second. The copy arrives later in its latest version, and a new Pod waits
+for it. The developer acts: find what changes a large Secret or ConfigMap all the time.

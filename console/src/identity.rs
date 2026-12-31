@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::{HeaderMap, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use franshub_access::{AuditEvent, AuditStore, Principal};
 use franshub_auth::ApiToken;
 use franshub_http::ApiError;
@@ -27,6 +27,9 @@ use crate::tokens;
 const RENEW_AFTER: f64 = 20.0 * 60.0;
 /// The oldest confirmation that counts.
 const VALID_FOR: f64 = 60.0 * 60.0;
+/// The robot tokens of a person whom the provider refuses go on for this time. The refusal can come from a session that has
+/// ended at the provider, and pipelines must not stop for that.
+const ROBOTS_GO_ON: &str = "72 hours";
 /// How long a request waits for the renewal that another request has started.
 const WAIT: Duration = Duration::from_secs(6);
 /// The end of an attempt. Others start one after 30 seconds, or 10 seconds after one that has ended.
@@ -48,7 +51,8 @@ pub const SCHEMA: &[&str] = &[
     "alter table console_token_grants add column if not exists person_id uuid references console_people (id) on delete cascade",
     "create index if not exists console_token_grants_person on console_token_grants (person_id)",
     "alter table console_people add column if not exists epoch bigint not null default 0",
-    "alter table console_people add column if not exists in_doubt boolean not null default false",
+    // The end of the robot tokens after a refusal. It counts only while confirmed_at is null, so every confirmation ends it.
+    "alter table console_people add column if not exists robots_until timestamptz",
 ];
 
 macro_rules! people {
@@ -89,10 +93,9 @@ struct Claimed {
     subject: String,
     name: String,
     token: Sensitive,
-    /// The provider may have used the refresh token up in an attempt whose answer got lost. A refusal then says nothing
-    /// about the person.
-    in_doubt: bool,
 }
+
+type Held = Vec<(Grant, ApiToken)>;
 
 /// What a person signs in with, checked by the provider.
 pub struct SignedIn<'a> {
@@ -126,17 +129,12 @@ async fn refuse_earlier(tx: &mut Transaction<'static, Postgres>, name: &str) -> 
 }
 
 /// Whoever made a token of a robot knows its value. The row of the person is locked, so no other one comes meanwhile.
-async fn revoke_made_for_robots(
+async fn made_for_robots(
     tx: &mut Transaction<'static, Postgres>,
     name: &str,
-) -> sqlx::Result<Vec<(Grant, ApiToken)>> {
+) -> sqlx::Result<Held> {
     let mut held = held_tokens(&mut **tx, Some(name)).await?;
     held.retain(|(grant, _)| grant.robot_id.is_some());
-    let ids: Vec<Uuid> = held.iter().map(|(grant, _)| grant.token_id).collect();
-    sqlx::query("update platform_api_tokens set revoked = true, revoked_at = now() where id = any($1) and revoked_at is null")
-        .bind(&ids)
-        .execute(&mut **tx)
-        .await?;
     Ok(held)
 }
 
@@ -209,7 +207,7 @@ impl Db {
         refresh: Option<&Sensitive>,
     ) -> sqlx::Result<Option<Person>> {
         let mut tx = self.pool().begin().await?;
-        sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false, in_doubt = false where id = $1")
+        sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false where id = $1")
             .bind(person)
             .bind(groups)
             .bind(refresh.map(Sensitive::expose))
@@ -252,7 +250,7 @@ impl Db {
         tx.commit().await
     }
 
-    async fn access_ended(&self, name: &str) -> sqlx::Result<Option<DateTime<chrono::Utc>>> {
+    async fn access_ended(&self, name: &str) -> sqlx::Result<Option<DateTime<Utc>>> {
         sqlx::query_scalar("select at from console_access_ended where name = $1")
             .bind(name)
             .fetch_optional(self.pool())
@@ -261,7 +259,7 @@ impl Db {
 
     /// The refresh token, for one request at a time on all replicas: many providers accept each only once.
     async fn claim_renewal(&self, id: Uuid) -> sqlx::Result<Option<Claimed>> {
-        let row = sqlx::query("update console_people set tried_at = now(), in_doubt = in_doubt or trying, trying = true where id = $1 and refresh_token is not null and (tried_at is null or tried_at <= now() - case when trying then interval '30 seconds' else interval '10 seconds' end) returning subject, name, refresh_token, in_doubt")
+        let row = sqlx::query("update console_people set tried_at = now(), trying = true where id = $1 and refresh_token is not null and (tried_at is null or tried_at <= now() - case when trying then interval '30 seconds' else interval '10 seconds' end) returning subject, name, refresh_token")
             .bind(id)
             .fetch_optional(self.pool())
             .await?;
@@ -270,38 +268,33 @@ impl Db {
                 subject: r.try_get("subject")?,
                 name: r.try_get("name")?,
                 token: Sensitive::new(r.try_get("refresh_token")?),
-                in_doubt: r.try_get("in_doubt")?,
             })
         })
         .transpose()
     }
 
     /// Stores the end of a renewal, unless the person has signed in or lost their access in the meantime: then the answer
-    /// is `None`. A clear refusal revokes the tokens that the person made for robots, and they are returned.
+    /// is `None`. After a clear refusal it has the tokens that the person made for robots, and until when they go on.
     async fn finish_renewal(
         &self,
         id: Uuid,
         Claimed {
-            name,
-            token: old,
-            in_doubt,
-            ..
+            name, token: old, ..
         }: &Claimed,
         end: &End,
-    ) -> sqlx::Result<Option<Vec<(Grant, ApiToken)>>> {
-        let (groups, refresh, ended, lost) = match end {
-            End::Confirmed { groups, refresh } => (Some(groups), refresh.as_ref(), false, false),
-            End::Refused(_) => (None, None, true, false),
-            End::Unread { refresh, lost, .. } => (None, refresh.as_ref(), false, *lost),
+    ) -> sqlx::Result<Option<(Held, Option<DateTime<Utc>>)>> {
+        let (groups, refresh, ended) = match end {
+            End::Confirmed { groups, refresh } => (Some(groups), refresh.as_ref(), false),
+            End::Refused(_) => (None, None, true),
+            End::Unread { refresh, .. } => (None, refresh.as_ref(), false),
         };
         let mut tx = self.pool().begin().await?;
-        let done = sqlx::query("update console_people set trying = false, refresh_token = $3, groups = coalesce($4, groups), epoch = epoch + case when $5 then 1 else 0 end, confirmed_at = case when $5 then null when $4::text[] is null then confirmed_at else now() end, in_doubt = $6 where id = $1 and refresh_token = $2")
+        let done = sqlx::query("update console_people set trying = false, refresh_token = $3, groups = coalesce($4, groups), epoch = epoch + case when $5 then 1 else 0 end, confirmed_at = case when $5 then null when $4::text[] is null then confirmed_at else now() end, robots_until = case when confirmed_at is null then robots_until end where id = $1 and refresh_token = $2")
             .bind(id)
             .bind(old.expose())
             .bind(refresh.map(Sensitive::expose))
             .bind(groups)
             .bind(ended)
-            .bind(lost)
             .execute(&mut *tx)
             .await?
             .rows_affected()
@@ -311,16 +304,46 @@ impl Db {
         {
             narrow(&mut tx, id, groups).await?;
         }
-        let mut revoked = Vec::new();
+        let (mut held, mut until) = (Vec::new(), None);
         if ended && done {
-            // The tokens before the mark, in the order of every other change.
-            if end.is_about_the_person() && !in_doubt {
-                revoked = revoke_made_for_robots(&mut tx, name).await?;
+            if end.is_about_the_person() {
+                held = made_for_robots(&mut tx, name).await?;
+            }
+            if !held.is_empty() {
+                until = sqlx::query_scalar("update console_people set robots_until = coalesce(robots_until, now() + $2::interval) where id = $1 returning robots_until")
+                    .bind(id)
+                    .bind(ROBOTS_GO_ON)
+                    .fetch_one(&mut *tx)
+                    .await?;
             }
             refuse_earlier(&mut tx, name).await?;
         }
         tx.commit().await?;
-        Ok(done.then_some(revoked))
+        Ok(done.then_some((held, until)))
+    }
+
+    /// Revokes the robot tokens of one person whose time is over. The row stays locked until the end, so a sign-in comes
+    /// before or after it, and other replicas pass it over.
+    async fn end_robot_tokens(&self) -> sqlx::Result<Option<(String, Held)>> {
+        let mut tx = self.pool().begin().await?;
+        let found: Option<(Uuid, String)> = sqlx::query_as("select id, name from console_people where robots_until <= now() and confirmed_at is null limit 1 for update skip locked")
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some((id, name)) = found else {
+            return Ok(None);
+        };
+        let held = made_for_robots(&mut tx, &name).await?;
+        let ids: Vec<Uuid> = held.iter().map(|(grant, _)| grant.token_id).collect();
+        sqlx::query("update platform_api_tokens set revoked = true, revoked_at = now() where id = any($1) and revoked_at is null")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("update console_people set robots_until = null where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some((name, held)))
     }
 
     /// Ends the sessions of a person and refuses every bearer token of theirs that exists now.
@@ -412,11 +435,9 @@ enum End {
     },
     /// The provider no longer vouches for the person.
     Refused(String),
-    /// Nothing was learnt about the person. The refresh token to try next is kept. `lost` says that the provider may have
-    /// used it up without an answer.
+    /// Nothing was learnt about the person. The refresh token to try next is kept.
     Unread {
         refresh: Option<Sensitive>,
-        lost: bool,
         error: anyhow::Error,
     },
 }
@@ -460,7 +481,6 @@ async fn ask(provider: &Provider, claimed: &Claimed) -> End {
         Err(Failure::Unavailable(error)) => {
             return End::Unread {
                 refresh: keep(),
-                lost: true,
                 error,
             };
         }
@@ -492,7 +512,6 @@ async fn ask(provider: &Provider, claimed: &Claimed) -> End {
             Ok(None) => {
                 return End::Unread {
                     refresh: None,
-                    lost: false,
                     error: anyhow::anyhow!("a refresh gives neither an ID token nor userinfo"),
                 };
             }
@@ -501,11 +520,7 @@ async fn ask(provider: &Provider, claimed: &Claimed) -> End {
     };
     match groups {
         Ok(groups) => End::Confirmed { groups, refresh },
-        Err(error) => End::Unread {
-            refresh,
-            lost: false,
-            error,
-        },
+        Err(error) => End::Unread { refresh, error },
     }
 }
 
@@ -516,11 +531,9 @@ async fn renew(s: &AppState, provider: &Provider, id: Uuid) -> sqlx::Result<()> 
     let end = tokio::time::timeout(ATTEMPT, ask(provider, &claimed)).await;
     let end = end.unwrap_or_else(|_| End::Unread {
         refresh: Some(Sensitive::new(claimed.token.expose().to_string())),
-        lost: true,
         error: anyhow::anyhow!("no answer in time"),
     });
     let stored = s.db.finish_renewal(id, &claimed, &end).await?;
-    let robot_tokens = stored.as_deref().map(|held| tokens::ended(s, held));
     let result = match &end {
         End::Confirmed { .. } => "confirmed",
         End::Refused(_) => "refused",
@@ -528,12 +541,12 @@ async fn renew(s: &AppState, provider: &Provider, id: Uuid) -> sqlx::Result<()> 
     };
     metrics::counter!("fastcluster_console_confirmations_total", "result" => result).increment(1);
     match end {
-        End::Refused(code) if stored.is_some() => {
+        End::Refused(code) if let Some((held, until)) = stored => {
             let event = AuditEvent::anonymous(
                 &claimed.name,
                 Some("user"),
                 "auth.unconfirmed",
-                json!({"reason": code, "robotTokens": robot_tokens}),
+                json!({"reason": code, "robotTokens": tokens::of_robots(&held), "robotTokensUntil": until}),
             );
             let _ = s.audit.append(&event).await;
         }
@@ -541,6 +554,25 @@ async fn renew(s: &AppState, provider: &Provider, id: Uuid) -> sqlx::Result<()> 
             tracing::warn!(error = %format!("{error:#}"), "the identity provider did not confirm a person");
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Ends the robot tokens of everybody whom the provider refused and who did not come back in time.
+pub async fn end_robot_tokens(s: &AppState) -> sqlx::Result<()> {
+    while let Some((name, held)) = s.db.end_robot_tokens().await? {
+        tokens::forget(s, &held);
+        if held.is_empty() {
+            continue;
+        }
+        let detail = json!({"owner": name, "robotTokens": tokens::of_robots(&held)});
+        let event = AuditEvent::anonymous(
+            "fastcluster-console",
+            Some("system"),
+            "access.expired",
+            detail,
+        );
+        let _ = s.audit.append(&event).await;
     }
     Ok(())
 }

@@ -26,10 +26,16 @@ import (
 // copies remembers which version of a Secret or ConfigMap is on the host, so that a Pod event needs no request.
 type copies struct{ sync.Map }
 
+type copied struct {
+	version string
+	read    time.Time
+}
+
 // syncCopies brings the Secrets and ConfigMaps of a Pod to the host. A missing one is not an error: the kubelet waits
 // for it or starts without it, as on any cluster. One that waits for its turn does not hold up the others, and the error
-// names the first turn.
-func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *translate.Pod) error {
+// names the first turn. For a new Pod, since is the time of its creation: a copy that was read after it is new enough to
+// start with. Without that, a Pod could wait for ever for the last version of an object that changes all the time.
+func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *translate.Pod, since *metav1.Time) error {
 	var first *delayedError
 	later := func(err error) error {
 		var delayed *delayedError
@@ -43,7 +49,7 @@ func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *t
 	}
 	for _, name := range pod.Secrets {
 		source := &corev1.Secret{}
-		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "Secret", source, func() client.Object {
+		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "Secret", source, since, func() client.Object {
 			return translate.Secret(source, r.Cluster.options())
 		})
 		if err := later(err); err != nil {
@@ -52,7 +58,7 @@ func (r *PodReconciler) syncCopies(ctx context.Context, namespace string, pod *t
 	}
 	for _, name := range pod.ConfigMaps {
 		source := &corev1.ConfigMap{}
-		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "ConfigMap", source, func() client.Object {
+		err := r.syncCopy(ctx, client.ObjectKey{Namespace: namespace, Name: name}, "ConfigMap", source, since, func() client.Object {
 			return translate.ConfigMap(source, r.Cluster.options())
 		})
 		if err := later(err); err != nil {
@@ -81,18 +87,23 @@ func (r *PodReconciler) delayed(ctx context.Context, virtual *corev1.Pod, err er
 	return delayed.wait, nil
 }
 
-func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind string, source client.Object, build func() client.Object) error {
+func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind string, source client.Object, since *metav1.Time, build func() client.Object) error {
 	known := metadata(kind)
 	if err := r.Virtual.Get(ctx, key, known); client.IgnoreNotFound(err) != nil {
 		return err
 	}
 	cacheKey := copyKey(kind, key)
-	if version, ok := r.copies.Load(cacheKey); ok && known.ResourceVersion != "" && version == known.ResourceVersion {
-		return nil
+	if v, ok := r.copies.Load(cacheKey); ok && known.ResourceVersion != "" {
+		last := v.(copied)
+		// The time of the creation has whole seconds.
+		if last.version == known.ResourceVersion || since != nil && last.read.After(since.Add(time.Second)) {
+			return nil
+		}
 	}
 	if wait := r.budget.left(turnKey(kind, translate.HostName(key.Namespace, key.Name)), r.Now()); wait > 0 {
 		return &delayedError{kind, wait} // Without reading it, however often it changes.
 	}
+	read := r.Now()
 	if found, err := live(ctx, r.Virtual.Live, key.Namespace, key.Name, source); err != nil || !found {
 		return err
 	}
@@ -102,7 +113,7 @@ func (r *PodReconciler) syncCopy(ctx context.Context, key client.ObjectKey, kind
 	if err := r.applyData(ctx, build(), false); err != nil {
 		return err
 	}
-	r.copies.Store(cacheKey, source.GetResourceVersion())
+	r.copies.Store(cacheKey, copied{source.GetResourceVersion(), read})
 	return nil
 }
 

@@ -218,7 +218,7 @@ func TestBusySecretsAreCopiedAtALimitedRate(t *testing.T) {
 	}
 	w.eventually("an Event about the delay", func() bool { return w.hasEvent(reasonDelayed, "copied later") })
 	w.secret("quiet", []byte("quiet"))
-	w.secretPod("quiet", "quiet", "busy-0")
+	w.secretPod("quiet", "quiet", "busy-0", "busy-1", "busy-2")
 	w.eventually("the copy of another Secret", func() bool { return string(w.hostSecret("quiet")) == "quiet" })
 	w.eventually("the Pod that uses it", func() bool { return w.hostPod("quiet") != nil })
 	time.Sleep(time.Until(began.Add(8 * time.Second)))

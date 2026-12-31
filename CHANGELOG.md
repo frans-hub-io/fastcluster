@@ -5,6 +5,71 @@ All notable changes to FastCluster are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- --8<-- [start:releases] -->
+## 0.1.1 (unreleased)
+
+### Security
+
+- **Narrower rights of the operator.** The policies of the chart let it bind each role only to the ServiceAccount and in the
+  namespace that need it, and the namespaces of virtual clusters must enforce the Pod Security level `baseline` or `restricted`.
+- **A limit for copies.** The Secrets and ConfigMaps of one cluster write at most 32 MiB at once and 128 KiB per second after that to
+  the host. A copy above the limit arrives later, and its Pod gets the Event `CopyDelayed`. The metric
+  `fastcluster_syncer_copy_delays_total` counts the delays.
+- **Audit events of virtual clusters.** Each virtual API server writes who did what to its standard output, with the id of the credential
+  and without the content of objects. Arguments of `kubectl exec` are in these events.
+- **Tokens of robots end with their maker.** 72 hours after the identity provider has refused a person, the console revokes the tokens that this
+  person made for robots, unless the person signs in again before. The audit log names the tokens and the time. **End access**
+  still ends them at once.
+- **Dependencies.** `golang.org/x/net` 0.64.0 with the security fixes since 0.61.0. Every change and, once a week, `main` are checked
+  for known vulnerabilities in the dependencies of the operator and the console.
+
+### Console
+
+- **Clusters** starts with what needs attention and who has to act, then with what is left for you and your teams. The address keeps
+  search, filters and sorting, and the profile is a new filter. Each cluster has a menu: copy the `kubectl` command or the
+  endpoint, connect, keep, and create another cluster with the same settings.
+- **The page of a cluster** answers first whether it is healthy, how to use it, how full it is and when it ends. It explains the conditions in
+  plain words, with what helps and who acts; `health` is also in the REST and MCP answers. The conditions and events of the
+  host are under **Raw details**.
+- **What has happened** on that page, and `GET /api/v1/clusters/{name}/timeline`: creation, keeping, owners, credentials, updates and
+  warnings. Names of other people need `audit:read`.
+- **Connect** has commands for macOS, Linux and Windows and for a pipeline, and the settings of an MCP client. It now says which token
+  a pipeline needs: one of the robot that owns the cluster, or of a person who may connect to it.
+- **Signed in without a role.** The page shows the user name and the groups that the identity provider sent, and so does the audit
+  log. **About** shows groups, roles and teams.
+- **Whom to ask.** `console.support` in the chart names the people, wherever the console says to ask an administrator.
+- **Overview** counts clusters by team and profile and lists those that are not in order and the largest unused budgets. **Usage** shows
+  used of granted for CPU, memory and storage and sorts by each.
+
+### Program and MCP
+
+- `fastcluster create --reuse` takes your cluster of the name when it has the same profile and team, and says what differs if not. With
+  `--wait` it first waits until an old cluster of the name is gone, and it ends with the reason when the cluster stays `Blocked` for
+  ten seconds.
+- `fastcluster delete --wait` waits until the cluster is gone, and `fastcluster kubeconfig --wait` until it is ready.
+- `fastcluster list` and `fastcluster get NAME`, with `--output json` for scripts in a documented form.
+- **Exit codes.** 7 is new: refused because of a limit or the name of the cluster. A kubeconfig that is not ready yet is 6, and a
+  missing `--team` is 2 and names your teams. All of these were 1.
+- **MCP.** A refusal of the console is a result of the tool with `isError` and the same code, message and details as in the REST API.
+  Until now it was an error of the protocol, which many clients do not show to the model.
+
+### Operation and documentation
+
+- `kubectl get virtualclusters` shows broken clusters: new columns `READY`, `TEAM` and `EXPIRES`, and with `-o wide` `CURRENT` and `PAUSED`.
+- Every change is tested with an upgrade from the last release: the Pods, volumes and addresses of the applications stay, the
+  console goes on with its database, and the program of the last release still works.
+- New pages: the values of the chart, the conditions of a cluster, what the tests run on, sizing, and versions and support. The
+  installation guide says what a private registry needs, and the pipeline recipe can run again after a cancelled run.
+- Corrected: what `kubectl get virtualclusters` shows, what `Retain` leaves behind, which metrics a scraper reaches, and the network rule to
+  the host API.
+
+### Upgrade
+
+- The control plane of every cluster restarts once, at most `maxConcurrentUpdates` at a time. Its API is away for about a minute, and
+  its Pods go on.
+- The standard output of the virtual API servers has more lines now. Look at your log pipeline and who may read it.
+- Use **End access** for people who left before the upgrade: the time of 72 hours starts only at a refusal by version 0.1.1.
+- Check scripts that compare the exit code of `fastcluster` with 1.
+
 ## 0.1.0 - 2026-12-31
 
 The first release.

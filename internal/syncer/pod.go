@@ -215,7 +215,7 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	if err != nil {
 		return r.hostRefusal(ctx, virtual, err)
 	}
-	if err := r.syncCopies(ctx, virtual.Namespace, pod); err != nil {
+	if err := r.syncCopies(ctx, virtual.Namespace, pod, &virtual.CreationTimestamp); err != nil {
 		return r.hostRefusal(ctx, virtual, err)
 	}
 	if err := r.Host.Create(ctx, pod.Host); apierrors.IsAlreadyExists(err) {
@@ -277,7 +277,7 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 		return ctrl.Result{}, nil // It ran with an earlier version of the rules and keeps running.
 	}
 	// A copy that waits for its turn holds up neither the tokens nor the changes of the Pod.
-	copied, err := r.delayed(ctx, virtual, r.syncCopies(ctx, virtual.Namespace, pod))
+	copied, err := r.delayed(ctx, virtual, r.syncCopies(ctx, virtual.Namespace, pod, nil))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

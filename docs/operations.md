@@ -95,11 +95,41 @@ kubectl delete namespace vc-demo-system vc-demo
 
 1. Disable the person at the identity provider.
 2. In the console, page **People**, open the person and choose **End access**. Sign-ins, tokens and the tokens that the person made for
-   robots end at once, and a credential for a cluster within ten minutes.
+   robots end at once, and a credential for a cluster within ten minutes. This is the immediate way; see below what happens without it.
 3. Give the clusters to a team or to another person there.
 4. Tell the new owners to look for what the person has left **inside** the clusters: ServiceAccounts with tokens, roles and
    bindings. The console does not see them. `kubectl get clusterrolebindings,rolebindings,serviceaccounts -A` lists them. When
    nobody can say what they are for, create a new cluster.
+
+**What happens by itself.** After step 1 the console learns of it when somebody uses a sign-in or a token of the person and the last
+confirmation is too old, at the latest an hour after it.
+
+| When | What ends |
+|---|---|
+| At that refusal | Sign-ins and tokens of the person. The audit event `auth.unconfirmed` names the tokens that the person made for robots, and until when they go on |
+| 72 hours later, within the hour | Those tokens for robots, with the audit event `access.expired`. A sign-in of the person before that keeps them |
+| Not by itself | The clusters of the person, apart from their lifetime, and what the person made inside clusters |
+
+When nobody uses a sign-in or a token of the person any more, there is no refusal either, and the tokens for robots go on until
+their expiry date. So step 2 is the way that is certain.
+
+A provider also refuses after a new password or when its own session has ended. When `auth.unconfirmed` names tokens of a person who
+still works with you, ask the person to sign in to the console, or replace the tokens before that time.
+
+A console of version 0.1.0 did not record such a time. For people who left before the upgrade to 0.1.1, use **End access**: the
+page **People** shows who made active tokens of robots.
+
+## The audit log of a cluster
+
+The virtual API server of each cluster writes who did what to its standard output, as audit events of Kubernetes. Collect them with
+the logs of the host:
+
+```sh
+kubectl -n vc-demo-system logs statefulset/apiserver -c kube-apiserver | grep '"apiVersion":"audit.k8s.io/v1"'
+```
+
+An event has no content of an object. It does have the address of the request, and with it the arguments of a `kubectl exec`. So
+let only those read these logs who may see what people type in commands.
 
 ## Rehearse the end of a cluster
 

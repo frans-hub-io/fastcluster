@@ -26,6 +26,8 @@ The budget of a cluster limits what its Pods use. These parts are outside of it.
 |---|---|---|
 | Control plane | The requests of the four workloads in `vc-<name>-system` and one volume of 5 GiB | `kubectl -n vc-demo-system describe pods`; `kubectl get pvc -A --field-selector metadata.name=state` |
 | Objects in the database of the host | Up to 1000 Secrets, 1000 ConfigMaps, 400 EndpointSlices, 200 NetworkPolicies, 200 Services, 100 claims, 50 routes, and Pods up to the budget and 500 more | An alert on the size of the database, for example `apiserver_storage_size_bytes`, well below the quota of etcd |
+| Writes to that database | Copies of Secrets and ConfigMaps write up to 32 MiB at once, and 128 KiB per second after that | The same alert |
+| Logs of the control plane | Audit events of the virtual API server, about one line for each request of a person or an application | The log pipeline, and the rotation of the kubelet |
 | Identities of the network plugin | See the next section | `kubectl get ciliumidentities -o name \| wc -l` |
 | Disk of the nodes | Images and logs of the Pods; `ephemeralStorage` of the budget covers only the rest | Alerts on `DiskPressure`; image garbage collection of the kubelet |
 
