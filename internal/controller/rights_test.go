@@ -148,7 +148,7 @@ func TestOperatorBindsEachRoleOnlyWhereItIsNeeded(t *testing.T) {
 	}
 }
 
-// TestOperatorKeepsPodSecurityAndMakesNoTokens: the other ways to more rights than those of a cluster stay closed too.
+// TestOperatorKeepsPodSecurityAndMakesNoTokens: the rules for namespaces, workloads and token Secrets of the operator.
 func TestOperatorKeepsPodSecurityAndMakesNoTokens(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("levels"))
