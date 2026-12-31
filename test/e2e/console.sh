@@ -501,7 +501,7 @@ again() { local i; for i in $(seq 1 6); do refused 409 name_taken ben POST /api/
 check "on every replica" again
 check "no cluster was created" refute kubectl get vc "$B"
 check "ann cannot free a name" refused 403 forbidden ann DELETE "/api/v1/names/$B"
-check "the administrator sees the last owner" long_wait field_is ann@example.com ".items[] | select(.name == \"$A\").owner" ada GET /api/v1/names
+check "the administrator sees the last owner" long_wait field_is payments ".items[] | select(.name == \"$A\").owner" ada GET /api/v1/names
 check "and frees the name" answers 204 ada DELETE "/api/v1/names/$A"
 check "it is recorded" field_is "$A" '.items[0].cluster' ada GET /api/v1/audit?action=cluster.name.free
 check "the same owner gets the other one" answers 201 ann POST /api/v1/clusters "$(new_cluster "$B" payments)"
