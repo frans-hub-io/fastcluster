@@ -66,6 +66,7 @@
     "testing": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["lifetimeHourMinutes"],
       "properties": {
         "lifetimeHourMinutes": {
           "type": "integer",

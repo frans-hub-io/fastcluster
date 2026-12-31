@@ -129,7 +129,7 @@ func TestBothPartsMeasureLifetimesAlike(t *testing.T) {
 			}
 		}
 	}
-	for _, minutes := range []string{"0", "61"} {
+	for _, minutes := range []string{"0", "61", "null"} {
 		if out := render("testing.deletesClustersEarly=true,testing.lifetimeHourMinutes=" + minutes); !strings.Contains(out, "lifetimeHourMinutes") || strings.Contains(out, "kind: Deployment") {
 			t.Errorf("%s minutes are accepted", minutes)
 		}
