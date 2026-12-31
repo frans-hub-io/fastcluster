@@ -22,11 +22,11 @@ check() {
   shift
   if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; sed "s/^/      /" "$WORK/out"; tail -qn 3 "$WORK"/*.pf | sed "s/^/      forward: /"; FAILED=1; fi
 }
-refute() { ! "$@"; }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 long_wait() { local i; for i in $(seq 1 240); do "$@" && return 0; sleep 1; done; "$@"; }
-count_is() { local want=$1 got; shift; got=$("$@" -o name | grep -c . || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+count_is() { local want=$1 got; shift; got=$("$@" -o name) || { echo "  the command failed"; return 1; }; got=$(grep -c . <<< "$got" || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
+lacks() { local unwanted=$1 got; shift; got=$("$@") || return 1; echo "  got '$got'"; [[ "$got" != *"$unwanted"* ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 vc() {
@@ -104,9 +104,10 @@ check "the first database is healthy" long_wait healthy va 2
 check "the second database is healthy" long_wait healthy vb 1
 check "the first database answers" value_is first sql va "create table t(v text); insert into t values('first'); select v from t"
 check "the second database answers" value_is second sql vb "create table t(v text); insert into t values('second'); select v from t"
-check "the versions differ" refute value_is "$(va -n cnpg-system get deploy cnpg-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}')" \
-  vb -n cnpg-system get deploy cnpg-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}'
-no_crds() { [[ "$("$1" get crd -o name | grep -c cnpg.io)" -gt 0 ]] && ! kubectl get crd -o name | grep cnpg.io; }
+operator_image() { "$1" -n cnpg-system get deploy cnpg-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}'; }
+versions_differ() { local first second; first=$(operator_image va) && second=$(operator_image vb) && [[ -n "$first" && -n "$second" && "$first" != "$second" ]]; }
+check "the versions differ" versions_differ
+no_crds() { [[ "$("$1" get crd -o name | grep -c cnpg.io)" -gt 0 ]] && lacks cnpg.io kubectl get crd -o name; }
 check "no CRD of the first operator is on the host" no_crds va
 check "no CRD of the second operator is on the host" no_crds vb
 
@@ -121,7 +122,7 @@ spec:
 YAML
 check "a resize is refused" value_has "resources of a running Pod cannot change" \
   va -n data patch pod gated --subresource resize -p '{"spec":{"containers":[{"name":"main","resources":{"requests":{"cpu":"11m"}}}]}}'
-refused_resize() { ! va -n data patch pod "$(primary va)" --subresource resize -p '{"spec":{"containers":[{"name":"postgres","resources":{"requests":{"cpu":"110m"}}}]}}'; }
+refused_resize() { value_has "resources of a running Pod cannot change" va -n data patch pod "$(primary va)" --subresource resize -p '{"spec":{"containers":[{"name":"postgres","resources":{"requests":{"cpu":"110m"}}}]}}'; }
 check "a resize of a running database is refused" refused_resize
 va -n data patch cluster db --type merge -p '{"spec":{"resources":{"requests":{"cpu":"150m"}}}}' > /dev/null
 rolled() { healthy va 2 && [[ "$(va -n data get pods -l cnpg.io/cluster=db -o jsonpath='{.items[*].spec.containers[0].resources.requests.cpu}')" == "150m 150m" ]]; }
@@ -289,7 +290,7 @@ check "the syncer starts" kubectl -n "vc-$A-system" scale deploy/syncer --replic
 check "the syncer is ready" kubectl -n "vc-$A-system" rollout status deploy/syncer --timeout=240s
 operator 1
 check "the operator is ready" kubectl -n fastcluster rollout status deploy --timeout=240s
-stale_addresses() { kubectl -n "vc-$A" get endpointslice "$STALE" -o jsonpath='{.endpoints[*].addresses[*]}'; }
+stale_addresses() { kubectl -n "vc-$A" get endpointslice "$STALE" --ignore-not-found -o jsonpath='{.endpoints[*].addresses[*]}'; }
 check "it removes the foreign address" eventually value_is "" stale_addresses
 
 echo "== Events and debug containers"
@@ -302,7 +303,7 @@ spec:
   volumes: [{name: s, secret: {secretName: absent-secret}}]
 YAML
 check "an Event of the kubelet has the virtual names" long_wait event_has va 'secret "absent-secret" not found'
-check "no Event has a host name" refute event_has va "vc-$A"
+check "no Event has a host name" lacks "vc-$A" va get events -A -o jsonpath='{range .items[*]}{.reason}{" "}{.message}{"\n"}{end}'
 debug() { va -n net debug server --image="$TOOLS" --target=main --profile="$2" -c "$1" -- /agnhost pause; }
 debugging() { [[ -n "$(va -n net get pod server -o jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="look")].state.running}')" ]]; }
 check "kubectl debug is accepted" debug look baseline
@@ -310,7 +311,7 @@ check "the debug container runs" long_wait debugging
 check "a privileged debug container is refused at once" value_has "disallowed by cluster policy" debug root sysadmin
 check "kubectl debug with more capabilities is stored" debug tracer general
 check "and reported" eventually event_has va 'ephemeral container "tracer"'
-check "and is not on the host" refute value_has tracer kubectl -n "vc-$A" get pods -o jsonpath='{.items[*].spec.ephemeralContainers[*].name}'
+check "and is not on the host" lacks tracer kubectl -n "vc-$A" get pods -o jsonpath='{.items[*].spec.ephemeralContainers[*].name}'
 
 echo "== volumes"
 kubectl -n "vc-$A" apply -f - > /dev/null <<YAML

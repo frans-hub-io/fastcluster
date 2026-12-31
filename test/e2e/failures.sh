@@ -35,10 +35,10 @@ state() {
   for component in syncer controller-manager; do echo "$component:"; system logs "deploy/$component" --tail=12 --request-timeout=5s; done
   echo "operator:"; kubectl -n fastcluster logs deploy/fastcluster-operator --tail=8 --request-timeout=5s
 }
-refute() { ! "$@"; }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 long_wait() { local i; for i in $(seq 1 240); do "$@" && return 0; sleep 1; done; "$@"; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+absent() { local out; if out=$("$@" 2>&1); then echo "  still there: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"(NotFound)"* ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 
 vc() {
   kubectl apply -f - > /dev/null <<YAML
@@ -56,14 +56,16 @@ listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04
 va() { listening 18461; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18461 --tls-server-name localhost "$@"; }
 host() { kubectl -n "vc-$A" "$@"; }
 system() { kubectl -n "vc-$A-system" "$@"; }
-paused() { [[ -n "$(system get cm syncer-state -o jsonpath='{.data.paused}')" ]]; }
+not_paused() { value_is "" system get cm syncer-state -o jsonpath='{.data.paused}'; }
 apps() { host get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) | "\(.metadata.uid) \(.metadata.name)"' | sort; }
 host_ready() { host get pods -o json | jq '[.items[] | select((.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) and .metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length'; }
 ready_apps() { value_is "$1" va -n app get deploy web -o jsonpath='{.status.readyReplicas}' && value_is "$1" host_ready; }
 cluster_ready() { kubectl wait vc "$A" --for=condition=Ready --timeout=5s; }
 unchanged() { [[ -z "$(comm -23 "$1" <(apps))" ]] || { echo "before:"; cat "$1"; echo "now:"; apps; return 1; }; }
 in_step() {
-  diff <(va get pods -A -o json | jq -r '.items[] | "\(.metadata.uid) \(.status.podIP) \(.status.phase)"' | sort) \
+  local virtual
+  virtual=$(va get pods -A -o json | jq -r '.items[] | "\(.metadata.uid) \(.status.podIP) \(.status.phase)"' | sort) && [[ -n "$virtual" ]] || return 1
+  diff <(echo "$virtual") \
     <(host get pods -o json | jq -r '.items[] | "\(.metadata.annotations["fastcluster.franshub.io/virtual-uid"]) \(.status.podIP) \(.status.phase)"' | sort)
 }
 operator() {
@@ -180,12 +182,12 @@ check "the syncer did not fail again and again" test "$(syncer_restarts)" -le $(
 check "the cluster is ready" long_wait cluster_ready
 check "the application and the virtual API answered all the time" eventually seen "$FROM" "$TO" $((AWAY / 3))
 check "the application has its new size" long_wait ready_apps 3
-check "the deleted Pod is gone" long_wait refute va -n app get pod "$VICTIM"
+check "the deleted Pod is gone" long_wait absent va -n app get pod "$VICTIM"
 check "both sides agree" long_wait in_step
 REPLACED=$(comm -23 "$WORK/before" <(apps) | wc -l)
 check "only the deleted Pod was replaced" test "$REPLACED" -le 1
 check "the virtual API server did not restart" value_is "$RESTARTS" system get pod apiserver-0 -o jsonpath='{.metadata.uid} {.status.containerStatuses[*].restartCount}'
-check "the syncer is not paused" refute paused
+check "the syncer is not paused" not_paused
 
 echo "== the virtual API server and its database are killed"
 apps > "$WORK/before"
@@ -201,7 +203,7 @@ check "the application has its size again" long_wait ready_apps 3
 check "both sides agree" long_wait in_step
 sed -i "/ $LOST\$/d" "$WORK/before"
 check "no other Pod was replaced" unchanged "$WORK/before"
-check "the syncer is not paused" refute paused
+check "the syncer is not paused" not_paused
 
 echo "== the virtual API server is away for longer"
 apps > "$WORK/before"
@@ -261,13 +263,15 @@ check "the cluster is ready" long_wait cluster_ready
 check "the application has its size" long_wait ready_apps 2
 check "both sides agree on every address" long_wait in_step
 service_addresses() {
-  diff <(host get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) | .status.podIP' | sort) \
+  local running
+  running=$(host get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) | .status.podIP' | sort) && [[ -n "$running" ]] || return 1
+  diff <(echo "$running") \
     <(host get endpointslices -o json | jq -r --arg s "$(host get svc -o json | jq -r '.items[].metadata | select(.annotations["fastcluster.franshub.io/virtual-name"] == "web") | .name')" \
       '.items[] | select(.metadata.labels["kubernetes.io/service-name"] == $s) | .endpoints[]?.addresses[]' | sort)
 }
 check "the Service has exactly the Pods that run" long_wait service_addresses
 check "the witness reaches everything" long_wait witnessed
-check "the syncer is not paused" refute paused
+check "the syncer is not paused" not_paused
 
 echo "== deletion with a Pod that does not stop"
 check "the Pod runs and asks for an hour" value_is Running va -n app get pod stubborn -o jsonpath='{.status.phase}'
@@ -275,7 +279,7 @@ BEGAN=$(date +%s)
 kubectl delete vc "$A" --wait=false > /dev/null
 check "the cluster is gone within three minutes" kubectl wait vc "$A" --for=delete --timeout=180s
 echo "      it took $(($(date +%s) - BEGAN)) s"
-gone() { [[ -z "$(kubectl get ns "vc-$A" "vc-$A-system" --ignore-not-found -o name)" ]]; }
+gone() { value_is "" kubectl get ns "vc-$A" "vc-$A-system" --ignore-not-found -o name; }
 check "and so are its namespaces" eventually gone
 
 exit "$FAILED"

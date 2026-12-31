@@ -21,7 +21,7 @@ check() {
 }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 long_wait() { local i; for i in $(seq 1 240); do "$@" && return 0; sleep 1; done; "$@"; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 operator() { helm upgrade fastcluster "$ROOT/charts/fastcluster" -n fastcluster --reuse-values --wait --timeout 3m "$@" > /dev/null; }
@@ -72,7 +72,7 @@ check "it is ready" long_wait ready "$A"
 check "the second cluster is updated when the place is free" long_wait image "$B" "$CORRECTED"
 check "it is current" long_wait reason "$B" Current
 check "it is ready" long_wait ready "$B"
-replaced() { [[ "$(pod_uid "$B")" != "$UID_B" ]]; }
+replaced() { local now; now=$(pod_uid "$B") && [[ -n "$now" && "$now" != "$UID_B" ]]; }
 check "its API server is a new Pod" replaced
 
 operator --set maxConcurrentUpdates=5 --set controlPlane.images.apiServer="$GOOD"

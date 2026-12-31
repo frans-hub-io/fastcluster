@@ -107,7 +107,8 @@ YAML
 sed '/^      egress:/d' "$WORK/values.yaml" > "$WORK/incomplete.yaml"
 unnamed() { { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" 2>&1 > /dev/null || true; } | grep egress; }
 check "a profile without egress is refused by name" unnamed "$WORK/incomplete.yaml"
-check "but not the one with it" refute unnamed "$WORK/values.yaml"
+renders() { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" > /dev/null; }
+check "but not the one with it" renders "$WORK/values.yaml"
 check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
   -n fastcluster -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl -n fastcluster get pods
@@ -131,7 +132,8 @@ check "deleting a cluster is refused" refused 401 unauthorized nobody DELETE "/a
 check "MCP is refused" refused 401 unauthorized nobody POST /mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
 echo "== sign-in"
-check "a wrong password does not sign in" refute value_is "$CONSOLE/" sign_in ann wrong
+wrong_password() { local page; page=$(sign_in ann wrong) || return 1; echo "  ends at $page"; [[ "$page" == "https://$IDP/"* ]]; }
+check "a wrong password does not sign in" wrong_password
 check "and gives no session" refused 401 unauthorized ann GET /api/v1/me
 for who in ann ben lea ada; do
   check "$who signs in" value_is "$CONSOLE/" sign_in "$who" "$PASSWORD"
@@ -178,12 +180,12 @@ modes() { value_is 600 stat -c %a "$WORK/home/ann/.cache/fastcluster/credentials
 check "and only ann can read it" modes
 check "ben signs the program in" login ben
 cp "$WORK/ann.kubeconfig" "$WORK/ben.kubeconfig"
-check "but does not connect with the same file" refute whoami ben
-check "the console has no binding in the system namespace" refute kubectl -n "vc-$A-system" get rolebinding console
-as_console() { kubectl auth can-i "$@" --as system:serviceaccount:fastcluster:fastcluster-console; }
-check "it may read clusters" as_console get virtualclusters.fastcluster.franshub.io
-check "but not the certificate of the cluster" refute as_console get secrets/kubeconfig -n "vc-$A-system"
-check "nor the signing key" refute as_console get secrets/fastcluster-credential-key -n fastcluster
+check "but does not connect with the same file" fails_with "exit code 5" whoami ben
+check "the console has no binding in the system namespace" absent kubectl -n "vc-$A-system" get rolebinding console
+AS_CONSOLE=(--as system:serviceaccount:fastcluster:fastcluster-console)
+check "it may read clusters" kubectl auth can-i get virtualclusters.fastcluster.franshub.io "${AS_CONSOLE[@]}"
+check "but not the certificate of the cluster" denied get secrets/kubeconfig -n "vc-$A-system" "${AS_CONSOLE[@]}"
+check "nor the signing key" denied get secrets/fastcluster-credential-key -n fastcluster "${AS_CONSOLE[@]}"
 lease() { kubectl -n fastcluster get lease fastcluster-console -o json | jq -r "$1"; }
 fresh() { lease '(.spec.renewTime | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (now - $t) < 90' | grep -x true > /dev/null; }
 check "the console renews its Lease" eventually fresh
@@ -263,7 +265,7 @@ echo "== limit"
 check "the third cluster is refused" refused 409 limit_exceeded ann POST /api/v1/clusters "$(new_cluster e2e-third payments)"
 check "the refusal names the limit" value_is "clusters owner:ann@example.com" jq -r '"\(.details.limit) \(.details.of)"' "$WORK/body"
 check "over MCP too" tool_is limit_exceeded .error.data.code create_cluster "$(new_cluster e2e-third payments)"
-check "no cluster was created" refute kubectl get vc e2e-third
+check "no cluster was created" absent kubectl get vc e2e-third
 check "MCP deletes only with the name repeated" tool_is confirmation_mismatch .error.data.code delete_cluster "{\"name\":\"$B\",\"confirm\":\"$A\"}"
 check "MCP deletes the second cluster" tool_is true .result.structuredContent.deleting delete_cluster "{\"name\":\"$B\",\"confirm\":\"$B\"}"
 
@@ -316,7 +318,7 @@ for name in "$A" "$B" "$C"; do
   check "so are its namespaces" long_wait no_namespaces "$name"
 done
 for volume in $VOLUMES; do
-  check "volume $volume is gone" long_wait refute kubectl get pv "$volume"
+  check "volume $volume is gone" long_wait absent kubectl get pv "$volume"
 done
 check "nothing counts against ann" eventually field_is 0 .quota.granted.clusters ann GET /api/v1/usage
 
@@ -326,7 +328,7 @@ check "the refusal says when it is free" jq -e '.details.freeAt | fromdateiso860
 check "and not whose it was" refute grep -q ann "$WORK/body"
 again() { local i; for i in $(seq 1 6); do refused 409 name_taken ben POST /api/v1/clusters "$(new_cluster "$B" shipping)" || return 1; done; }
 check "on every replica" again
-check "no cluster was created" refute kubectl get vc "$B"
+check "no cluster was created" absent kubectl get vc "$B"
 check "ann cannot free a name" refused 403 forbidden ann DELETE "/api/v1/names/$B"
 check "the administrator sees the last owner" long_wait field_is payments ".items[] | select(.name == \"$A\").owner" ada GET /api/v1/names
 check "and frees the name" answers 204 ada DELETE "/api/v1/names/$A"

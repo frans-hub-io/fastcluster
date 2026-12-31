@@ -20,7 +20,7 @@ check() {
   if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 20 "$WORK/out" "$WORK/watch" | sed "s/^/      /"; FAILED=1; fi
 }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 
 listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04X "$1") 00000000:0000 0A" /proc/net/tcp && return 0; sleep 0.1; done; }
 va() { listening 18462; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18462 --tls-server-name localhost "$@"; }

@@ -31,10 +31,13 @@ check() {
   shift
   if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; sed "s/^/      /" "$WORK/out"; tail -qn 3 "$WORK"/*.pf | sed "s/^/      forward: /"; FAILED=1; fi
 }
-refute() { ! "$@"; }
+refute() { local code=0; "$@" || code=$?; [[ "$code" == 1 ]]; }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 long_wait() { local i; for i in $(seq 1 300); do "$@" && return 0; sleep 1; done; "$@"; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+absent() { local out; if out=$("$@" 2>&1); then echo "  still there: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"(NotFound)"* ]]; }
+denied() { local answer; answer=$(kubectl auth can-i "$@" 2> /dev/null) || true; echo "  answer: $answer"; [[ "$answer" == no* ]]; }
+fails_with() { local want=$1 out; shift; if out=$("$@" 2>&1); then echo "  it worked: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"$want"* ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 kubectl() { command kubectl --context "$CONTEXT" "$@"; }
 no_namespaces() { local left; left=$(kubectl get ns "vc-$1" "vc-$1-system" --ignore-not-found -o name) || return 1; echo "  left: $left"; [[ -z "$left" ]]; }
 forward() {

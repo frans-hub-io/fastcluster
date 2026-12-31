@@ -284,7 +284,7 @@ check "$REVIEW is gone" long_wait no_namespaces "$REVIEW"
 check "the webhook warns of $BUILD" long_wait value_is true message "$BUILD" cluster.expiring MaxAge '"1h"'
 check "$BUILD is gone" long_wait no_namespaces "$BUILD"
 check "the page says so" browser cleo gone "$SHOP"
-no_volumes() { local volume; for volume in $VOLUMES; do ! kubectl get pv "$volume" || return 1; done; }
+no_volumes() { local volume; for volume in $VOLUMES; do absent kubectl get pv "$volume" || return 1; done; }
 check "their volumes are gone" long_wait no_volumes
 check "the webhook tells the end of $BUILD" long_wait value_is true message "$BUILD" cluster.expired MaxAge null
 check "and of $SHOP" long_wait value_is true message "$SHOP" cluster.expired Idle null
@@ -295,7 +295,7 @@ check "the cluster that somebody has is still there" use cleo "$NOTES"
 section "the last credential of ann"
 while ((SECONDS < LAST + 610)); do sleep 5; done
 check "it has ended after ten minutes" value_is 401 with_last
-check "kubectl of ann does not connect" refute kube ann "$NOTES" get nodes
+check "kubectl of ann does not connect" fails_with "exit code 3" kube ann "$NOTES" get nodes
 check "cleo still connects" use cleo "$NOTES"
 for pod in $(kubectl -n fastcluster get pods -l app.kubernetes.io/name=fastcluster-console -o name); do
   kubectl -n fastcluster logs "$pod" --tail=-1 > "$WORK/log-${pod#pod/}"

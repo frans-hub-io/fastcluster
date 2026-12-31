@@ -21,11 +21,11 @@ check() {
   shift
   if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; sed "s/^/      /" "$WORK/out"; tail -qn 3 "$WORK"/*.pf | sed "s/^/      forward: /"; FAILED=1; fi
 }
-refute() { ! "$@"; }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
 long_wait() { local i; for i in $(seq 1 240); do "$@" && return 0; sleep 1; done; "$@"; }
-count_is() { local want=$1 got; shift; got=$("$@" -o name | grep -c . || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+count_is() { local want=$1 got; shift; got=$("$@" -o name) || { echo "  the command failed"; return 1; }; got=$(grep -c . <<< "$got" || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
+absent() { local out; if out=$("$@" 2>&1); then echo "  still there: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"(NotFound)"* ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 vc() {
@@ -152,8 +152,9 @@ va -n shop run talk --image="$TOOLS" --restart=Never --command -- sh -c 'echo fi
 va -n shop wait pod/talk --for=condition=Ready --timeout=120s > /dev/null
 check "logs follow" follow_logs
 check "exec passes the input and the exit code" eventually exit_code
+only_virtual() { local got; got=$("$@" 2>&1 || true); echo "  got '$got'"; [[ "$got" == *web-0* && "$got" != *"vc-$A"* ]]; }
 check "an error names the virtual Pod" eventually value_has web-0 va -n shop logs web-0 --previous
-check "the error does not name the host namespace" refute value_has "vc-$A" va -n shop logs web-0 --previous
+check "the error does not name the host namespace" only_virtual va -n shop logs web-0 --previous
 va -n shop port-forward pod/web-1 18449:80 > "$WORK/forward" 2>&1 < /dev/null &
 PF_PIDS+=($!)
 check "port-forward" eventually value_is data-1 curl -s -m 5 http://127.0.0.1:18449/
@@ -173,8 +174,9 @@ create_both() { create_many va & local first=$!; create_many vb || return 1; wai
 addresses() { "$1" -n shop get svc -l '!skip' -o jsonpath='{range .items[*]}{.spec.clusterIP}{"\n"}{end}' | grep -v None | sort; }
 host_addresses() { kubectl -n "vc-$1" get svc -o jsonpath='{range .items[*]}{.spec.clusterIP}{"\n"}{end}' | sort; }
 check "100 Services are created in two clusters at once" create_both
-check "the addresses are equal in the first cluster" diff <(addresses va) <(host_addresses "$A")
-check "the addresses are equal in the second cluster" diff <(addresses vb) <(host_addresses "$B")
+same_addresses() { local virtual; virtual=$(addresses "$1") && [[ -n "$virtual" ]] && diff <(echo "$virtual") <(host_addresses "$2"); }
+check "the addresses are equal in the first cluster" same_addresses va "$A"
+check "the addresses are equal in the second cluster" same_addresses vb "$B"
 delete_many() { "$1" -n shop delete svc $(seq -f 'many-%g' 1 50) --timeout=120s; }
 delete_both() { delete_many va & local first=$!; delete_many vb || return 1; wait "$first"; }
 check "100 Services are deleted at once" delete_both
@@ -236,9 +238,9 @@ check "a class that is not allowed is explained" eventually value_has "not avail
 va -n shop delete pvc forbidden --timeout=60s > /dev/null
 HOST_CLAIM=$(kubectl -n "vc-$A" get pvc -o jsonpath='{.items[?(@.metadata.annotations.fastcluster\.franshub\.io/virtual-name=="data-web-1")].metadata.name}')
 va -n shop scale sts/web --replicas=1 > /dev/null
-eventually refute va -n shop get pod web-1 > /dev/null 2>&1
+eventually absent va -n shop get pod web-1 > /dev/null 2>&1
 va -n shop delete pvc data-web-1 --timeout=60s > /dev/null
-check "deleting a claim deletes the volume" refute kubectl -n "vc-$A" get pvc "$HOST_CLAIM"
+check "deleting a claim deletes the volume" absent kubectl -n "vc-$A" get pvc "$HOST_CLAIM"
 
 echo "== restored database"
 copy_state() {

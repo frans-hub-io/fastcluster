@@ -45,8 +45,8 @@ connect() {
 va() { kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18445 --tls-server-name localhost "$@"; }
 vb() { kubectl --kubeconfig "$WORK/$B.kubeconfig" --server https://127.0.0.1:18446 --tls-server-name localhost "$@"; }
 
-count_is() { local want=$1 got; shift; got=$("$@" -o name | grep -c . || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
-value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
+count_is() { local want=$1 got; shift; got=$("$@" -o name) || { echo "  the command failed"; return 1; }; got=$(grep -c . <<< "$got" || true); echo "  found $got, want $want"; [[ "$got" == "$want" ]]; }
+value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 value_has() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 { vc "$A"; echo ---; vc "$B"; } | kubectl apply -f - > /dev/null

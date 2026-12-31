@@ -19,7 +19,6 @@ check() {
   shift
   if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; sed "s/^/      /" "$WORK/out"; FAILED=1; fi
 }
-refute() { ! "$@" > /dev/null 2>&1; }
 refused_with() {
   local pattern=$1 output
   shift
@@ -72,6 +71,7 @@ spec:
 YAML
 }
 reach() { kubectl -n "$1" exec probe -- /agnhost connect --timeout=3s "$2" > /dev/null 2>&1; }
+blocked() { refused_with TIMEOUT kubectl -n "$1" exec probe -- /agnhost connect --timeout=3s "$2"; }
 versions() {
   for ns in "vc-$A" "vc-$A-system"; do
     kubectl -n "$ns" get sts,deploy,svc,secret,sa,pvc,quota,limits,netpol -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.resourceVersion}{"\n"}{end}'
@@ -128,12 +128,12 @@ check "control: Pod B answers in its cluster" reach "vc-$B" "$IP_B:8080"
 check "control: API B answers in its cluster" reach "vc-$B" "$API_B:443"
 check "control: an ordinary Pod reaches the host API Service" reach e2e-control "$HOST_API:443"
 check "control: an ordinary Pod reaches the host API node address" reach e2e-control "$HOST_NODE:6443"
-check "an ordinary host Pod cannot reach a virtual API" refute reach e2e-control "$API_A:443"
+check "an ordinary host Pod cannot reach a virtual API" blocked e2e-control "$API_A:443"
 check "a Pod reaches its own virtual API" reach "vc-$A" "$API_A:443"
-check "a Pod cannot reach a Pod of another cluster" refute reach "vc-$A" "$IP_B:8080"
-check "a Pod cannot reach the API of another cluster" refute reach "vc-$A" "$API_B:443"
-check "a Pod cannot reach the host API Service" refute reach "vc-$A" "$HOST_API:443"
-check "a Pod cannot reach the host API node address" refute reach "vc-$A" "$HOST_NODE:6443"
+check "a Pod cannot reach a Pod of another cluster" blocked "vc-$A" "$IP_B:8080"
+check "a Pod cannot reach the API of another cluster" blocked "vc-$A" "$API_B:443"
+check "a Pod cannot reach the host API Service" blocked "vc-$A" "$HOST_API:443"
+check "a Pod cannot reach the host API node address" blocked "vc-$A" "$HOST_NODE:6443"
 check "a Pod has no host token" refused_with "No such file" kubectl -n "vc-$A" exec probe -- ls /var/run/secrets/kubernetes.io
 
 echo "== budget and Pod Security"
@@ -151,9 +151,10 @@ check "a hostNetwork Pod is refused" refused_with "violates PodSecurity.*hostNet
 check "a Pod over the CPU budget is refused" refused_with "exceeded quota: budget" create bad '' ', "resources": {"limits": {"cpu": "3"}, "requests": {"cpu": "10m"}}'
 check "a Pod with a zero limit is refused" refused_with "minimum cpu usage" create bad '' ', "resources": {"limits": {"cpu": "0"}}'
 check "a Pod that tolerates everything is refused" refused_with "tolerations" create bad '"tolerations": [{"operator": "Exists"}],' ''
-operator_can() { kubectl auth can-i "$@" --as="system:serviceaccount:${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator"; }
-check "the operator cannot read Secrets of the host" refute operator_can get secrets -n kube-system
-check "the operator reads Secrets of its own cluster" operator_can get secrets -n "vc-$A-system"
+denied() { local answer; answer=$(kubectl auth can-i "$@" 2> /dev/null) || true; echo "  answer: $answer"; [[ "$answer" == no* ]]; }
+AS_OPERATOR=(--as "system:serviceaccount:${OPERATOR_NAMESPACE:-fastcluster}:fastcluster-operator")
+check "the operator cannot read Secrets of the host" denied get secrets -n kube-system "${AS_OPERATOR[@]}"
+check "the operator reads Secrets of its own cluster" kubectl auth can-i get secrets -n "vc-$A-system" "${AS_OPERATOR[@]}"
 check "a NodePort Service is refused" refused_with "only Services of the type ClusterIP" kubectl -n "vc-$A" create service nodeport bad --tcp=80 --dry-run=server
 vc "$A-system" Delete > "$WORK/bad.yaml"
 check "a name ending in -system is refused" refused_with "must not end with -system" kubectl apply --dry-run=server -f "$WORK/bad.yaml"
