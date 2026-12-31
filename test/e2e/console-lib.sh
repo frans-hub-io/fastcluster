@@ -36,6 +36,7 @@ eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done
 long_wait() { local i; for i in $(seq 1 300); do "$@" && return 0; sleep 1; done; "$@"; }
 value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
 kubectl() { command kubectl --context "$CONTEXT" "$@"; }
+no_namespaces() { local left; left=$(kubectl get ns "vc-$1" "vc-$1-system" --ignore-not-found -o name) || return 1; echo "  left: $left"; [[ -z "$left" ]]; }
 forward() {
   local name=$1 namespace=$2 service=$3 port=$4
   ( while true; do kubectl -n "$namespace" port-forward "svc/$service" "$port:443" || true; sleep 0.2; done ) > "$WORK/$name.pf" 2>&1 < /dev/null &

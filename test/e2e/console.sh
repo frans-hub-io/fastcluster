@@ -313,8 +313,7 @@ VOLUMES=$(volumes)
 check "ann deletes the cluster" answers 202 ann DELETE "/api/v1/clusters/$A"
 for name in "$A" "$B" "$C"; do
   check "$name is gone" long_wait refused 404 not_found ann GET "/api/v1/clusters/$name"
-  no_namespaces() { ! kubectl get ns "vc-$name" && ! kubectl get ns "vc-$name-system"; }
-  check "so are its namespaces" long_wait no_namespaces
+  check "so are its namespaces" long_wait no_namespaces "$name"
 done
 for volume in $VOLUMES; do
   check "volume $volume is gone" long_wait refute kubectl get pv "$volume"
