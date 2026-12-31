@@ -474,6 +474,7 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
   into EndpointSlices. The translator writes a selector for every Service (section 7).
 - The syncer adds no finalizer and no owner to any object, because a finalizer would hold the deletion of the cluster. There
   are two exceptions: the Pod that owns the Secret with its tokens, and the finalizer that the API server gives to every claim.
+  The policy `fastcluster-syncer-records` says the same, without exceptions, for the record and the Lease in the system namespace.
 - NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, all with our prefix. The syncer
   adds no more than four field managers, each with a short list of managed fields.
 - What a controller of the host has added stays, and the syncer can still change the object.
