@@ -120,11 +120,15 @@ jobs:
           size=$(wc -c < "$PROGRAM")
           echo "$PROGRAM has $size bytes"
           [ "$size" -lt 6000000 ]
-          "$PROGRAM" version | tee /dev/stderr | grep -F "(commit $FASTCLUSTER_COMMIT)"
+          "$PROGRAM" version | grep -F "(commit $FASTCLUSTER_COMMIT)"
           python3 ../.github/scripts/no-build-paths.py "$PROGRAM"
           case "$TARGET" in
             *-linux-*) file "$PROGRAM" | grep -E 'statically linked|static-pie linked' ;;
-            *-darwin) otool -L "$PROGRAM" | tail -n +2 | awk '{print $1}' | tee /dev/stderr | { ! grep -Ev '^(/usr/lib/|/System/Library/)'; } ;;
+            *-darwin)
+              otool -L "$PROGRAM" | tail -n +2 | awk '{print $1}' > "$RUNNER_TEMP/libraries"
+              cat "$RUNNER_TEMP/libraries"
+              if grep -Ev '^(/usr/lib/|/System/Library/)' "$RUNNER_TEMP/libraries"; then exit 1; fi
+              ;;
           esac
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
