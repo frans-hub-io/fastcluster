@@ -9,6 +9,12 @@ DEX=${DEX_IMAGE:-docker.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21d
 POSTGRES=${POSTGRES_IMAGE:-docker.io/library/postgres:18.1-alpine@sha256:aa6eb304ddb6dd26df23d05db4e5cb05af8951cda3e0dc57731b771e0ef4ab29}
 NGINX=${PROXY_IMAGE:-docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6}
 TOOLS=${TOOLS_IMAGE:-registry.k8s.io/e2e-test-images/agnhost:2.53}
+APPS=apps.example.com
+APIS=api.example.com
+GATEWAY_API_VERSION=v1.7.0
+GATEWAY_API_SHA256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+TRAEFIK_CHART=43.3.0
+TRAEFIK_TAG=v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
 CLASS=${STORAGE_CLASS:-standard}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 PROGRAM=${PROGRAM:-$ROOT/console/target/cli/fastcluster}
@@ -111,6 +117,63 @@ certificate() {
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$1" -keyout "$WORK/$name.key" -out "$WORK/$name.csr" 2> /dev/null
   openssl x509 -req -in "$WORK/$name.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 -out "$WORK/$name.crt" \
     -extfile <(printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "${names#,}") 2> /dev/null
+}
+
+login() {
+  local who=$1 code pid
+  as "$who" fastcluster login --console "$CONSOLE" > "$WORK/$who.out" 2> "$WORK/$who.login" < /dev/null &
+  pid=$!
+  eventually grep -Eq '^    [A-Z]{4}-[A-Z]{4}$' "$WORK/$who.login" || return 1
+  code=$(sed -n 's/^    //p' "$WORK/$who.login")
+  answers 200 "$who" POST /api/v1/logins/find "{\"code\":\"$code\"}" || return 1
+  value_is true jq -r .sameAddress "$WORK/body" || return 1
+  answers 204 "$who" POST /api/v1/logins/decide "{\"code\":\"$code\",\"confirm\":true}" || return 1
+  wait "$pid" || { cat "$WORK/$who.login"; return 1; }
+  grep "as $who@example.com until" "$WORK/$who.login" && [[ ! -s "$WORK/$who.out" ]]
+}
+
+gateway_host() {
+  curl -fsSL --retry 3 "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml" -o "$WORK/gateway-api.yaml"
+  echo "$GATEWAY_API_SHA256  $WORK/gateway-api.yaml" | sha256sum -c > /dev/null
+  kubectl apply --server-side -f "$WORK/gateway-api.yaml" > /dev/null
+  certificate console console.example.com
+  certificate apps "*.$APPS"
+  put kubectl create namespace gateway
+  put kubectl -n gateway create secret tls console --cert="$WORK/console.crt" --key="$WORK/console.key"
+  put kubectl -n gateway create secret tls apps --cert="$WORK/apps.crt" --key="$WORK/apps.key"
+  cat > "$WORK/traefik.yaml" <<YAML
+image: {tag: "$TRAEFIK_TAG"}
+providers:
+  kubernetesCRD: {enabled: false}
+  kubernetesIngress: {enabled: false}
+  kubernetesGateway: {enabled: true}
+ingressClass: {enabled: false}
+service: {spec: {type: ClusterIP}}
+gateway:
+  name: shared
+  listeners:
+    web: null
+    console:
+      port: 8443
+      protocol: HTTPS
+      hostname: console.example.com
+      certificateRefs: [{name: console}]
+      namespacePolicy: {from: Selector, selector: {matchLabels: {kubernetes.io/metadata.name: fastcluster}}}
+    apps:
+      port: 8443
+      protocol: HTTPS
+      hostname: "*.$APPS"
+      certificateRefs: [{name: apps}]
+      namespacePolicy: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/workload: "true"}}}
+    api:
+      port: 8443
+      protocol: TLS
+      hostname: "*.$APIS"
+      mode: Passthrough
+      namespacePolicy: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/system: "true"}}}
+YAML
+  helm --kube-context "$CONTEXT" upgrade --install gateway traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART" -n gateway \
+    --skip-crds -f "$WORK/traefik.yaml" --wait --timeout 4m > /dev/null
 }
 
 person() {

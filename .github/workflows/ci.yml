@@ -3,12 +3,31 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  release-scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: One version in every file
+        run: python3 .github/scripts/release.py check
+      - run: python3 -m unittest discover -s .github/scripts
+      - run: shellcheck -x -S warning .github/scripts/*.sh
+      - name: Workflows
+        run: |
+          .github/scripts/fetch.sh sha256 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          mkdir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint"
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -118,49 +137,6 @@ jobs:
         working-directory: console
       - name: Server tests
         run: KUBEBUILDER_ASSETS="$(make -s envtest-assets)" PG_BIN=/usr/lib/postgresql/16/bin console/hack/test.sh --locked
-  program:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
-          - {os: macos-15, target: aarch64-apple-darwin}
-          - {os: macos-15, target: x86_64-apple-darwin}
-          - {os: windows-2025, target: x86_64-pc-windows-msvc}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-        working-directory: console
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Install Rust
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
-          rustup target add "$TARGET"
-      - name: Install the C compiler for static builds
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Test
-        run: cargo test --locked -p fastcluster
-      - name: Build
-        run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --profile cli --target "$TARGET" -p fastcluster
-      - name: Check
-        run: |
-          program=target/$TARGET/cli/fastcluster${{ runner.os == 'Windows' && '.exe' || '' }}
-          size=$(wc -c < "$program")
-          echo "$program has $size bytes"
-          [ "$size" -lt 6000000 ]
-          "$program" --version
-          case "$TARGET" in
-            *-linux-*) file "$program" | grep -E 'statically linked|static-pie linked' ;;
-            *-darwin) otool -L "$program" | tail -n +2 | awk '{print $1}' | tee /dev/stderr | { ! grep -Ev '^(/usr/lib/|/System/Library/)'; } ;;
-          esac
   console-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

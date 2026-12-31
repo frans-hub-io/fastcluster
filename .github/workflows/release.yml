@@ -1,0 +1,399 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  OPERATOR: docker.io/franshub/fastcluster ghcr.io/frans-hub-io/fastcluster
+  CONSOLE: docker.io/franshub/fastcluster-console ghcr.io/frans-hub-io/fastcluster-console
+  CHARTS: ghcr.io/frans-hub-io/charts
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+  COSIGN_RELEASE: v3.1.6
+  SYFT_VERSION: v1.57.2
+  HELM_VERSION: v3.22.1
+jobs:
+  verify:
+    name: verify the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      base: ${{ steps.meta.outputs.base }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      moving: ${{ steps.meta.outputs.moving }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::the tag $TAG is not on main"; exit 1; }
+          python3 .github/scripts/release.py meta "$TAG" | tee -a "$GITHUB_OUTPUT"
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+  day:
+    needs: verify
+    uses: ./.github/workflows/day.yml
+    with:
+      hosts: '["1.37", "1.36"]'
+    permissions:
+      contents: read
+  package:
+    needs: verify
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.verify.outputs.version }}
+    permissions:
+      contents: read
+  images:
+    name: images, signatures, SBOMs, provenance
+    needs: [verify, ci, day, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      operator: ${{ steps.operator.outputs.digest }}
+      console: ${{ steps.console.outputs.digest }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: image-operator
+          path: ${{ runner.temp }}/operator
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: image-console-*
+          path: ${{ runner.temp }}/console
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish the operator and syncer
+        id: operator
+        run: |
+          read -ra repositories <<< "$OPERATOR"
+          .github/scripts/publish-image.sh "$RUNNER_TEMP/operator" "$VERSION" "${repositories[@]}"
+      - name: Publish the console
+        id: console
+        run: |
+          read -ra repositories <<< "$CONSOLE"
+          .github/scripts/publish-image.sh "$RUNNER_TEMP/console" "$VERSION" "${repositories[@]}"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: ${{ env.COSIGN_RELEASE }}
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+      - name: Put syft on PATH
+        env:
+          SYFT_CMD: ${{ steps.syft.outputs.cmd }}
+        run: dirname "$SYFT_CMD" >> "$GITHUB_PATH"
+      - name: Sign, verify and attest the SBOMs
+        env:
+          OPERATOR_DIGEST: ${{ steps.operator.outputs.digest }}
+          CONSOLE_DIGEST: ${{ steps.console.outputs.digest }}
+        run: |
+          read -ra repositories <<< "$OPERATOR"
+          .github/scripts/sign-image.sh "$RUNNER_TEMP/sbom" sbom-fastcluster "$OPERATOR_DIGEST" "${repositories[@]}"
+          read -ra repositories <<< "$CONSOLE"
+          .github/scripts/sign-image.sh "$RUNNER_TEMP/sbom" sbom-fastcluster-console "$CONSOLE_DIGEST" "${repositories[@]}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: index.docker.io/franshub/fastcluster
+          subject-digest: ${{ steps.operator.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/fastcluster
+          subject-digest: ${{ steps.operator.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: index.docker.io/franshub/fastcluster-console
+          subject-digest: ${{ steps.console.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/fastcluster-console
+          subject-digest: ${{ steps.console.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-sbom
+          path: ${{ runner.temp }}/sbom
+          retention-days: 3
+          if-no-files-found: error
+  chart:
+    name: Helm chart with the digests of the images
+    needs: [verify, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: ${{ env.COSIGN_RELEASE }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package
+        env:
+          OPERATOR_DIGEST: ${{ needs.images.outputs.operator }}
+          CONSOLE_DIGEST: ${{ needs.images.outputs.console }}
+        run: .github/scripts/package-chart.sh "$VERSION" "$OPERATOR_DIGEST" "$CONSOLE_DIGEST" assets
+      - name: Log helm in
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GHCR_TOKEN"
+      - id: push
+        name: Push
+        run: .github/scripts/publish-chart.sh "assets/fastcluster-$VERSION.tgz" "$VERSION" "$CHARTS"
+      - name: Sign and verify
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          .github/scripts/retry.sh cosign sign --yes "$CHARTS/fastcluster@$DIGEST"
+          .github/scripts/retry.sh cosign verify --certificate-oidc-issuer "$OIDC_ISSUER" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            "$CHARTS/fastcluster@$DIGEST" > /dev/null
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.CHARTS }}/fastcluster
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-chart
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+  smoke:
+    name: the guide on kind with what is published
+    needs: [verify, images, chart]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kind
+        run: |
+          .github/scripts/fetch.sh sha256 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$RUNNER_TEMP/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - name: Everything can be read without credentials
+        env:
+          OPERATOR_DIGEST: ${{ needs.images.outputs.operator }}
+          CONSOLE_DIGEST: ${{ needs.images.outputs.console }}
+        run: |
+          failed=
+          for repository in $OPERATOR; do
+            docker buildx imagetools inspect "$repository:$VERSION@$OPERATOR_DIGEST" > /dev/null || failed+=" $repository"
+          done
+          for repository in $CONSOLE; do
+            docker buildx imagetools inspect "$repository:$VERSION@$CONSOLE_DIGEST" > /dev/null || failed+=" $repository"
+          done
+          helm show chart "oci://$CHARTS/fastcluster" --version "$VERSION" || failed+=" $CHARTS/fastcluster"
+          [ -z "$failed" ] || { echo "::error::not public:$failed. Make them public, then run the failed jobs again."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-program-linux-amd64
+          path: ${{ runner.temp }}/program
+      - name: Follow the guide
+        run: |
+          tar -xzf "$RUNNER_TEMP/program/fastcluster_${VERSION}_linux_amd64.tar.gz" -C "$RUNNER_TEMP/program"
+          CHART="oci://$CHARTS/fastcluster --version $VERSION" PROGRAM="$RUNNER_TEMP/program/fastcluster" test/e2e/install.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get vc,pods,events -A || true
+          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
+          kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console --prefix --tail=200 || true
+  moving-tags:
+    name: latest and minor tags
+    if: needs.verify.outputs.moving != ''
+    needs: [verify, images, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Move the tags
+        env:
+          MOVING: ${{ needs.verify.outputs.moving }}
+          OPERATOR_DIGEST: ${{ needs.images.outputs.operator }}
+          CONSOLE_DIGEST: ${{ needs.images.outputs.console }}
+        run: |
+          move() {
+            local digest=$1 repository tag
+            shift
+            for repository in "$@"; do
+              for tag in $MOVING; do
+                .github/scripts/retry.sh docker buildx imagetools create -t "$repository:$tag" "$repository@$digest"
+              done
+            done
+          }
+          read -ra repositories <<< "$OPERATOR"
+          move "$OPERATOR_DIGEST" "${repositories[@]}"
+          read -ra repositories <<< "$CONSOLE"
+          move "$CONSOLE_DIGEST" "${repositories[@]}"
+  release:
+    name: GitHub release
+    needs: [verify, images, chart, smoke, moving-tags]
+    if: ${{ !cancelled() && needs.smoke.result == 'success' && (needs.moving-tags.result == 'success' || needs.moving-tags.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: ${{ env.COSIGN_RELEASE }}
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+      - name: Put syft on PATH
+        env:
+          SYFT_CMD: ${{ steps.syft.outputs.cmd }}
+        run: dirname "$SYFT_CMD" >> "$GITHUB_PATH"
+      - name: SBOM of the source
+        run: |
+          mkdir assets
+          syft scan dir:. --exclude './assets/**' --exclude './.git/**' --source-name fastcluster --source-version "$VERSION" \
+            -o spdx-json=assets/sbom-source.spdx.json -o cyclonedx-json=assets/sbom-source.cdx.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - name: Checksums and their signature
+        run: |
+          set -euo pipefail
+          cd assets
+          find . -maxdepth 1 -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat SHA256SUMS
+          [ "$(grep -c "  fastcluster_${VERSION}_" SHA256SUMS)" -eq 5 ] || { echo "::error::a program is missing"; exit 1; }
+          ../.github/scripts/retry.sh cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS > /dev/null
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-oidc-issuer "$OIDC_ISSUER" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-checksums: assets/SHA256SUMS
+          create-storage-record: false
+      - name: Notes
+        env:
+          BASE: ${{ needs.verify.outputs.base }}
+          OPERATOR_DIGEST: ${{ needs.images.outputs.operator }}
+          CONSOLE_DIGEST: ${{ needs.images.outputs.console }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            [ "$VERSION" = "$BASE" ] || printf 'Release candidate %s of FastCluster %s.\n\n' "$VERSION" "$BASE"
+            python3 .github/scripts/release.py notes "$BASE"
+            cat <<NOTES
+
+          ## Artifacts
+
+          | Artifact | Where | Digest |
+          |---|---|---|
+          | Helm chart | \`oci://$CHARTS/fastcluster\`, version \`$VERSION\` | \`$CHART_DIGEST\` |
+          | Operator and syncer, linux/amd64 and linux/arm64 | \`${OPERATOR/ /:$VERSION\`, \`}:$VERSION\` | \`$OPERATOR_DIGEST\` |
+          | Console, linux/amd64 and linux/arm64 | \`${CONSOLE/ /:$VERSION\`, \`}:$VERSION\` | \`$CONSOLE_DIGEST\` |
+          | The program \`fastcluster\` for Linux, macOS and Windows | The archives below | \`SHA256SUMS\` |
+
+          The chart names every image by its digest. The images, the chart and \`SHA256SUMS\` are signed with Sigstore, and carry SBOMs and the provenance of the build. How to install the program and how to check the signatures: https://fastcluster.franshub.io/releases/
+          NOTES
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft --verify-tag --title "FastCluster $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          [ "$PRERELEASE" = false ] || flags+=(--prerelease)
+          gh release create "$TAG" "${flags[@]}" assets/*
+          gh release edit "$TAG" --draft=false

@@ -11,18 +11,6 @@ source "$(dirname "$0")/console-lib.sh"
 
 inside() { local who=$1; shift; listening 18454; as "$who" kubectl --server https://127.0.0.1:18454 --tls-server-name localhost "$@"; }
 va() { inside ann "$@"; }
-login() {
-  local who=$1 code pid
-  as "$who" fastcluster login --console "$CONSOLE" > "$WORK/$who.out" 2> "$WORK/$who.login" < /dev/null &
-  pid=$!
-  eventually grep -Eq '^    [A-Z]{4}-[A-Z]{4}$' "$WORK/$who.login" || return 1
-  code=$(sed -n 's/^    //p' "$WORK/$who.login")
-  answers 200 "$who" POST /api/v1/logins/find "{\"code\":\"$code\"}" || return 1
-  value_is true jq -r .sameAddress "$WORK/body" || return 1
-  answers 204 "$who" POST /api/v1/logins/decide "{\"code\":\"$code\",\"confirm\":true}" || return 1
-  wait "$pid" || { cat "$WORK/$who.login"; return 1; }
-  grep "as $who@example.com until" "$WORK/$who.login" && [[ ! -s "$WORK/$who.out" ]]
-}
 
 echo "== identity provider, database and proxy"
 identity_provider

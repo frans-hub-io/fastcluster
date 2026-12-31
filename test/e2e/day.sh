@@ -8,14 +8,8 @@ NOTES=notes
 NS=day
 PEOPLE=(ann:payments cleo:payments lea:payments,payments-leads ada:platform)
 PORTS=(18452 18453)
-APPS=apps.example.com
-APIS=api.example.com
 source "$(dirname "$0")/console-lib.sh"
 
-GATEWAY_API_VERSION=v1.7.0
-GATEWAY_API_SHA256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
-TRAEFIK_CHART=43.3.0
-TRAEFIK_TAG=v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
 START=$SECONDS
 section() { echo "== $1 ($((SECONDS - START)) s)"; }
 
@@ -55,47 +49,7 @@ curl -fsSL --retry 3 "$resolved" -o "$WORK/playwright.tgz"
 echo "$(base64 -d <<< "${integrity#sha512-}" | od -An -vtx1 | tr -d ' \n')  $WORK/playwright.tgz" | sha512sum -c > /dev/null
 mkdir "$WORK/playwright"
 tar -xzf "$WORK/playwright.tgz" -C "$WORK/playwright"
-curl -fsSL --retry 3 "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml" -o "$WORK/gateway-api.yaml"
-echo "$GATEWAY_API_SHA256  $WORK/gateway-api.yaml" | sha256sum -c > /dev/null
-kubectl apply --server-side -f "$WORK/gateway-api.yaml" > /dev/null
-certificate console console.example.com
-certificate apps "*.$APPS"
-put kubectl create namespace gateway
-put kubectl -n gateway create secret tls console --cert="$WORK/console.crt" --key="$WORK/console.key"
-put kubectl -n gateway create secret tls apps --cert="$WORK/apps.crt" --key="$WORK/apps.key"
-cat > "$WORK/traefik.yaml" <<YAML
-image: {tag: "$TRAEFIK_TAG"}
-providers:
-  kubernetesCRD: {enabled: false}
-  kubernetesIngress: {enabled: false}
-  kubernetesGateway: {enabled: true}
-ingressClass: {enabled: false}
-service: {spec: {type: ClusterIP}}
-gateway:
-  name: shared
-  listeners:
-    web: null
-    console:
-      port: 8443
-      protocol: HTTPS
-      hostname: console.example.com
-      certificateRefs: [{name: console}]
-      namespacePolicy: {from: Selector, selector: {matchLabels: {kubernetes.io/metadata.name: fastcluster}}}
-    apps:
-      port: 8443
-      protocol: HTTPS
-      hostname: "*.$APPS"
-      certificateRefs: [{name: apps}]
-      namespacePolicy: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/workload: "true"}}}
-    api:
-      port: 8443
-      protocol: TLS
-      hostname: "*.$APIS"
-      mode: Passthrough
-      namespacePolicy: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/system: "true"}}}
-YAML
-helm --kube-context "$CONTEXT" upgrade --install gateway traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART" -n gateway \
-  --skip-crds -f "$WORK/traefik.yaml" --wait --timeout 4m > /dev/null
+gateway_host
 identity_provider
 
 HOOKS=hooks.$NS.svc.cluster.local

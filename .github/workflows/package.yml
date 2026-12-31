@@ -1,0 +1,282 @@
+name: package
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the release
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          tree=$(python3 .github/scripts/release.py check)
+          echo "version=${VERSION:-$tree-ci.$GITHUB_RUN_NUMBER}" | tee -a "$GITHUB_OUTPUT"
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.27.5
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - name: Fetch the shared interface package
+        run: |
+          rev=$(sed -n 's/^franshub-[a-z-]* = { git = "[^"]*", rev = "\([0-9a-f]\{40\}\)".*/\1/p' console/Cargo.toml | sort -u)
+          git init -q ../franshub-platform
+          git -C ../franshub-platform fetch -q --depth 1 https://github.com/frans-hub-io/franshub-platform "$rev"
+          git -C ../franshub-platform checkout -q FETCH_HEAD
+      - run: npm ci --omit=dev --ignore-scripts
+        working-directory: console/ui
+      - name: Collect the licences
+        run: |
+          mkdir out
+          python3 .github/scripts/third-party-notices.py ../franshub-platform > out/THIRD-PARTY-NOTICES.txt
+          wc out/THIRD-PARTY-NOTICES.txt
+          grep -c 'no file with the text of its licence' out/THIRD-PARTY-NOTICES.txt || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-notices
+          path: out
+          retention-days: 3
+          if-no-files-found: error
+  program:
+    needs: [version, notices]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl, system: linux, arch: amd64}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, system: linux, arch: arm64}
+          - {os: macos-15, target: aarch64-apple-darwin, system: darwin, arch: arm64}
+          - {os: macos-15, target: x86_64-apple-darwin, system: darwin, arch: amd64}
+          - {os: windows-2025, target: x86_64-pc-windows-msvc, system: windows, arch: amd64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: console
+    env:
+      TARGET: ${{ matrix.target }}
+      FASTCLUSTER_COMMIT: ${{ github.sha }}
+      PROGRAM: target/${{ matrix.target }}/cli/fastcluster${{ matrix.system == 'windows' && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustup target add "$TARGET"
+      - name: Install the C compiler for static builds
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Test
+        run: cargo test --locked -p fastcluster
+      - name: Build
+        run: |
+          crates=${CARGO_HOME:-$HOME/.cargo}
+          source=$PWD
+          if [ "$RUNNER_OS" = Windows ]; then
+            crates=$(cygpath -w "$crates")
+            source=$(cygpath -w "$source")
+          fi
+          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$crates=/cargo --remap-path-prefix=$source=/build"
+          cargo build --locked --profile cli --target "$TARGET" -p fastcluster
+      - name: Check
+        run: |
+          size=$(wc -c < "$PROGRAM")
+          echo "$PROGRAM has $size bytes"
+          [ "$size" -lt 6000000 ]
+          "$PROGRAM" version | tee /dev/stderr | grep -F "(commit $FASTCLUSTER_COMMIT)"
+          python3 ../.github/scripts/no-build-paths.py "$PROGRAM"
+          case "$TARGET" in
+            *-linux-*) file "$PROGRAM" | grep -E 'statically linked|static-pie linked' ;;
+            *-darwin) otool -L "$PROGRAM" | tail -n +2 | awk '{print $1}' | tee /dev/stderr | { ! grep -Ev '^(/usr/lib/|/System/Library/)'; } ;;
+          esac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-notices
+          path: console/notices
+      - name: Archive
+        env:
+          SYSTEM: ${{ matrix.system }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python3 ../.github/scripts/package-program.py "$PROGRAM" "$SYSTEM" "$ARCH" "$VERSION" out ../LICENSE ../NOTICE notices/THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-program-${{ matrix.system }}-${{ matrix.arch }}
+          path: console/out
+          retention-days: 3
+          if-no-files-found: error
+  operator-image:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.27.5
+          cache: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir out
+          for arch in amd64 arm64; do
+            make build GOARCH="$arch"
+            docker buildx build --platform "linux/$arch" --provenance=false --sbom=false \
+              --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --output "type=oci,dest=out/fastcluster-$arch.tar" .
+          done
+          python3 .github/scripts/no-build-paths.py bin/operator-linux-* bin/syncer-linux-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-operator
+          path: out
+          retention-days: 3
+          if-no-files-found: error
+  console-image:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir out
+          docker buildx build --platform "linux/$ARCH" --provenance=false --sbom=false \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --output "type=oci,dest=out/fastcluster-console-$ARCH.tar" console
+      - name: Check
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          skopeo copy --quiet "oci-archive:out/fastcluster-console-$ARCH.tar" docker-daemon:check:latest
+          docker run --rm check:latest --version
+          docker cp "$(docker create check:latest)":/fastcluster-console "$RUNNER_TEMP/fastcluster-console"
+          python3 .github/scripts/no-build-paths.py "$RUNNER_TEMP/fastcluster-console"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-console-${{ matrix.arch }}
+          path: out
+          retention-days: 3
+          if-no-files-found: error
+  rehearsal:
+    name: rehearsal (a registry in the job, and the guide on kind)
+    if: inputs.version == ''
+    needs: [version, program, operator-image, console-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      LOCAL_REGISTRY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: image-*
+          path: images
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: v3.22.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Install kind
+        run: |
+          .github/scripts/fetch.sh sha256 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$RUNNER_TEMP/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - name: Publish to a registry in this job
+        run: |
+          docker run -d --name registry -p 127.0.0.1:5000:5000 docker.io/library/registry:3.1.1@sha256:325b4b29b041e82803abeb703e201655e4e23ab83264ec1a7c9ddb0a5b14a6e0
+          mkdir operator console-images
+          mv images/fastcluster-console-*.tar console-images/
+          mv images/fastcluster-*.tar operator/
+          publish() { GITHUB_OUTPUT="$1" .github/scripts/publish-image.sh "$2" "$VERSION" "localhost:5000/franshub/$3" "localhost:5000/mirror/$3"; }
+          publish operator.txt operator fastcluster
+          publish console.txt console-images fastcluster-console
+          publish again.txt operator fastcluster
+          diff operator.txt again.txt
+          if RETRY_ATTEMPTS=1 publish refused.txt console-images fastcluster; then
+            echo "::error::a tag that exists was written again"
+            exit 1
+          fi
+          operator=$(sed -n 's/^digest=//p' operator.txt)
+          console=$(sed -n 's/^digest=//p' console.txt)
+          .github/scripts/package-chart.sh "$VERSION" "$operator" "$console" assets
+          chart() { GITHUB_OUTPUT="$1" .github/scripts/publish-chart.sh "$2/fastcluster-$VERSION.tgz" "$VERSION" localhost:5000/charts; }
+          chart chart.txt assets
+          .github/scripts/package-chart.sh "$VERSION" "$operator" "$console" same
+          chart chart-again.txt same
+          diff chart.txt chart-again.txt
+          .github/scripts/package-chart.sh "$VERSION" "$console" "$operator" other
+          if chart refused.txt other; then
+            echo "::error::a chart that exists was written again"
+            exit 1
+          fi
+          (cd assets && sha256sum ./*)
+      - name: Follow the guide
+        run: |
+          mkdir "$RUNNER_TEMP/program"
+          tar -xzf "assets/fastcluster_${VERSION}_linux_amd64.tar.gz" -C "$RUNNER_TEMP/program"
+          CHART="$PWD/assets/fastcluster-$VERSION.tgz" MIRROR=registry:5000 PROGRAM="$RUNNER_TEMP/program/fastcluster" test/e2e/install.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get vc,pods,events -A || true
+          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
+          kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console --prefix --tail=200 || true
