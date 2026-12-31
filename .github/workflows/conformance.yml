@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: conformance-${{ github.ref }}
+  group: conformance-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 jobs:
   conformance:
