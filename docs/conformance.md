@@ -41,6 +41,8 @@ CRs", could not create its Service, because the cluster had reached its limit of
 virtual cluster. It passed in the run before. The test that makes 200 Services at once ran in `parallel` then; it now runs in
 `serial`. Two tests of the list passed this time.
 
+The host of these runs has Kubernetes 1.37. A later run on the same day, `parallel` and `serial`, had no failure outside the list.
+
 ## What is not supported
 
 | What the tests expect otherwise | Tests |

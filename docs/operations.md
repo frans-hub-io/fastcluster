@@ -28,7 +28,7 @@ Values files of development builds need these changes:
 - Every profile has `egress.internet`, `true` or `false`.
 - `routing.gateway: Shared` in a profile needs `appGateway`, and `egress.allow` needs `hostCIDRs`.
 - The host of `console.publicUrl` is outside `apiGateway.domain` and `appGateway.domain`.
-- `maxAge` takes the place of `maxTtl`, and `idleTimeout` is new.
+- `maxAge` takes the place of `maxTtl`. `defaultTtl` is gone, and `idleTimeout` is new.
 
 ## Back up
 

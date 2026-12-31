@@ -182,7 +182,7 @@ helm upgrade --install fastcluster charts/fastcluster -n fastcluster -f values.y
 | `kubectl get validatingadmissionpolicies \| grep fastcluster` | The policies of the chart |
 | `kubectl -n fastcluster get httproute fastcluster-console -o yaml` | The Gateway has accepted the route |
 | `https://console.example.com` in a browser | The page **Sign in** |
-| Sign in as an administrator, page **About** | Your groups and the role that they give |
+| Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` the groups of the provider do not match `console.access` |
 
 When the Pods of the console do not start, read `kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console`: the
 console names the setting that it refuses.

@@ -3,8 +3,9 @@
 FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
 budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
 
-**Status: in development, no release yet.** Everything described here works and is tested end to end, on host Kubernetes 1.36
-and 1.37. You build the images yourself, and the API can still change until the first release.
+**Status: in development, no release yet.** You build the images yourself, and the API can still change until the first
+release. The upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
+[docs/conformance.md](docs/conformance.md) has the result and every known failure.
 
 ## What you get
 

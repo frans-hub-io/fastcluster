@@ -9,7 +9,7 @@ In the examples `kubectl` works on the host cluster, and `demo` is a virtual clu
 
 | Requirement | Check |
 |---|---|
-| Kubernetes 1.36 or 1.37 on the API servers and on all nodes. The tests run on 1.37, and a whole day of use on both | `kubectl version`; `kubectl get nodes` |
+| Kubernetes 1.36 or 1.37 on the API servers and on all nodes. The tests run on 1.37 | `kubectl version`; `kubectl get nodes` |
 | Linux nodes of one architecture, or images for each one | `kubectl get nodes -L kubernetes.io/arch,kubernetes.io/os` |
 | The admission plugins `ValidatingAdmissionPolicy`, `ResourceQuota`, `LimitRanger` and `PodSecurity` are on, as by default | None of them is in `--disable-admission-plugins` of the API servers |
 | The policies of the chart and their bindings are there and their failure policy is `Fail` | `kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings \| grep fastcluster` |
