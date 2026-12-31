@@ -318,14 +318,23 @@ profiles:
     maxAge: 7d
     idleTimeout: 1d
     storageClasses: [{{name: fast, default: true}}, {{name: bulk}}]
+    egress:
+      internet: false
+      allow:
+        - cidr: 198.51.100.0/24
+          ports: [{{protocol: TCP, port: 5432}}, {{protocol: UDP, port: 8000, endPort: 8099}}]
+        - cidr: 2001:db8::/32
+    routing: {{gateway: Shared}}
   - name: huge
     budget: {{cpu: "100", memory: 1Gi, storage: 1Gi, pods: 10}}
     maxAge: 7d
     storageClasses: [{{name: fast}}]
+    egress: {{internet: true}}
   - name: bare
     budget: {{cpu: "1", memory: 1Gi, storage: "0", pods: 10}}
     maxAge: 7d
     volumes: Delete
+    egress: {{internet: true}}
 limits:
   clustersPerOwner: 3
   totalPerOwner: {{cpu: "4", memory: 8Gi, storage: 10Gi}}

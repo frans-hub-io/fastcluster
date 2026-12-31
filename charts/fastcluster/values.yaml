@@ -73,6 +73,10 @@ console:
         pods: 30
       maxAge: 7d
       storageClasses: []
+      egress:
+        internet: true
+      routing:
+        gateway: None
   limits:
     clustersPerOwner: 3
     totalPerOwner:

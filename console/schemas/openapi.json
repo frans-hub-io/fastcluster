@@ -2109,6 +2109,26 @@
           }
         }
       },
+      "Applications": {
+        "type": "object",
+        "description": "The host names of routes that the Gateway has accepted, at most 20, and how many there are.",
+        "required": [
+          "hostnames",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "hostnames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AuditList": {
         "type": "object",
         "required": [
@@ -2222,7 +2242,7 @@
       },
       "Cluster": {
         "type": "object",
-        "description": "expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a\ncredential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the\ntwo.",
+        "description": "expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a\ncredential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the\ntwo. applications is null when the cluster gives applications no address.",
         "required": [
           "name",
           "owner",
@@ -2232,12 +2252,23 @@
           "deleting",
           "expiring",
           "volumes",
+          "refused",
           "conditions",
           "actions"
         ],
         "properties": {
           "actions": {
             "$ref": "#/components/schemas/Actions"
+          },
+          "applications": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Applications"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "budget": {
             "$ref": "#/components/schemas/Budget"
@@ -2338,6 +2369,12 @@
               "string",
               "null"
             ]
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedField"
+            }
           },
           "team": {
             "type": [
@@ -2652,6 +2689,73 @@
           "confirm": {
             "type": "boolean",
             "description": "False refuses it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Egress": {
+        "type": "object",
+        "description": "What the Pods of a cluster may reach outside it: with internet every public address, and the ranges of allow in any case.",
+        "required": [
+          "internet",
+          "allow"
+        ],
+        "properties": {
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EgressRange"
+            }
+          },
+          "internet": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EgressPort": {
+        "type": "object",
+        "description": "One port, or all from port to endPort.",
+        "required": [
+          "protocol",
+          "port"
+        ],
+        "properties": {
+          "endPort": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EgressRange": {
+        "type": "object",
+        "description": "Without ports every port is open.",
+        "required": [
+          "cidr",
+          "ports"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EgressPort"
+            }
           }
         },
         "additionalProperties": false
@@ -3196,7 +3300,9 @@
           "versions",
           "podSecurity",
           "storageClasses",
-          "volumes"
+          "volumes",
+          "egress",
+          "routing"
         ],
         "properties": {
           "budget": {
@@ -3204,6 +3310,9 @@
           },
           "description": {
             "type": "string"
+          },
+          "egress": {
+            "$ref": "#/components/schemas/Egress"
           },
           "idleTimeout": {
             "type": [
@@ -3221,6 +3330,9 @@
           },
           "podSecurity": {
             "type": "string"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/Routing"
           },
           "storageClasses": {
             "type": "array",
@@ -3269,6 +3381,13 @@
             "$ref": "#/components/schemas/Totals"
           }
         }
+      },
+      "Protocol": {
+        "type": "string",
+        "enum": [
+          "TCP",
+          "UDP"
+        ]
       },
       "Quota": {
         "type": "object",
@@ -3324,6 +3443,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "RefusedField": {
+        "type": "object",
+        "description": "A field that the host refuses now, on how many objects of the kind, and what to do about it.",
+        "required": [
+          "kind",
+          "field",
+          "count",
+          "advice"
+        ],
+        "properties": {
+          "advice": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "field": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        }
       },
       "Resources": {
         "type": "object",
@@ -3475,6 +3619,23 @@
             "type": "string"
           }
         }
+      },
+      "Routing": {
+        "type": "object",
+        "properties": {
+          "gateway": {
+            "$ref": "#/components/schemas/RoutingGateway"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingGateway": {
+        "type": "string",
+        "description": "Shared gives applications an address on the Gateway that all clusters share.",
+        "enum": [
+          "None",
+          "Shared"
+        ]
       },
       "StartLogin": {
         "type": "object",

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::crd::KUBERNETES_VERSIONS;
-use crate::model::{Budget, Sensitive, StorageClass, VolumePolicy};
+use crate::model::{Budget, Egress, Routing, Sensitive, StorageClass, VolumePolicy};
 use crate::quantity::parse_milli;
 
 pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
@@ -219,6 +219,10 @@ pub struct Profile {
     pub storage_classes: Vec<StorageClass>,
     #[serde(default)]
     pub volumes: VolumePolicy,
+    /// Has no default: the administrator decides about the internet for every profile.
+    pub egress: Egress,
+    #[serde(default)]
+    pub routing: Routing,
 }
 
 fn versions() -> Vec<String> {
@@ -301,6 +305,53 @@ pub fn dns_label(s: &str) -> bool {
 
 fn dns_subdomain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').all(dns_label)
+}
+
+/// Ranges that no profile opens, as in the validation of the resource.
+pub const NEVER_OPENED: [&str; 9] = [
+    "0.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "::/128",
+    "::1/128",
+    "fe80::/10",
+    "ff00::/8",
+];
+
+/// The rules of the resource, so that a mistake shows at start and not when somebody creates a cluster.
+fn check_egress(egress: &Egress, at: &str) -> anyhow::Result<()> {
+    if egress.allow.len() > 32 {
+        bail!("{at}: egress.allow has at most 32 entries");
+    }
+    for range in &egress.allow {
+        let at = format!("{at}: egress.allow `{}`", range.cidr);
+        let net = range.cidr.parse::<IpNet>().ok().filter(|net| {
+            let mapped = matches!(net, IpNet::V6(v6) if v6.network().to_ipv4_mapped().is_some());
+            !mapped && net.trunc().to_string() == range.cidr
+        });
+        let Some(net) = net else {
+            bail!("{at}: is not a network address in canonical form, such as 198.51.100.0/24");
+        };
+        for closed in NEVER_OPENED {
+            let closed: IpNet = closed.parse()?;
+            if closed.contains(&net) || net.contains(&closed) {
+                bail!(
+                    "{at}: unspecified, loopback, link-local, multicast and reserved addresses are never opened"
+                );
+            }
+        }
+        if range.ports.len() > 8 {
+            bail!("{at}: at most 8 ports");
+        }
+        for p in &range.ports {
+            if p.port == 0 || p.end_port.is_some_and(|end| end < p.port) {
+                bail!("{at}: port is 1 to 65535, and endPort is not below it");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn positive(raw: &str, what: &str) -> anyhow::Result<()> {
@@ -417,6 +468,7 @@ impl Config {
             if !matches!(p.pod_security.as_str(), "baseline" | "restricted") {
                 bail!("{at}: podSecurity is baseline or restricted");
             }
+            check_egress(&p.egress, &at)?;
         }
         let t = &self.limits.total_per_owner;
         positive(&t.cpu, "limits.totalPerOwner.cpu")?;
@@ -488,7 +540,7 @@ mod tests {
 
     fn profile(storage: &str, rest: &str) -> anyhow::Result<()> {
         let yaml = format!(
-            "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '{storage}', pods: 1}}, {rest}}}]}}"
+            "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '{storage}', pods: 1}}, egress: {{internet: true}}, {rest}}}]}}"
         );
         serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
     }
@@ -531,7 +583,7 @@ mod tests {
     fn a_webhook_is_encrypted_and_its_address_has_no_credentials() {
         let check = |webhook: &str| {
             let yaml = format!(
-                "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}}}], notifications: {{webhook: {webhook}}}}}"
+                "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}, egress: {{internet: true}}}}], notifications: {{webhook: {webhook}}}}}"
             );
             serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
         };
@@ -569,13 +621,93 @@ mod tests {
     #[test]
     fn a_profile_deletes_its_volumes_and_cannot_keep_them() {
         let p: Profile = serde_yaml_ng::from_str(
-            "{name: p, maxAge: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}}",
+            "{name: p, maxAge: 1d, budget: {cpu: '1', memory: 1Gi, storage: '0', pods: 1}, egress: {internet: false}}",
         )
         .unwrap();
         assert_eq!(p.volumes, VolumePolicy::Delete);
         profile("0", "volumes: Delete").unwrap();
         let e = profile("0", "volumes: Retain").unwrap_err().to_string();
         assert!(e.contains("`volumes: Retain` is not possible"), "{e}");
+    }
+
+    #[test]
+    fn a_profile_says_what_its_pods_may_reach() {
+        let check = |rest: &str| {
+            let yaml = format!(
+                "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}{rest}}}]}}"
+            );
+            serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
+        };
+        for (missing, field) in [
+            ("", "egress"),
+            (", routing: {gateway: Shared}", "egress"),
+            (", egress: {}", "internet"),
+            (", egress: {allow: [{cidr: 198.51.100.0/24}]}", "internet"),
+        ] {
+            let e = format!("{:#}", check(missing).unwrap_err());
+            assert!(e.contains(&format!("missing field `{field}`")), "{e}");
+        }
+        for bad in ["null", "~", "'true'", "1"] {
+            assert!(
+                check(&format!(", egress: {{internet: {bad}}}")).is_err(),
+                "{bad}"
+            );
+        }
+        for good in [
+            "",
+            ", routing: {}",
+            ", routing: {gateway: None}",
+            ", routing: {gateway: Shared}",
+        ] {
+            check(&format!(", egress: {{internet: false}}{good}")).unwrap();
+        }
+        for bad in ["{gateway: shared}", "{gateway: ''}", "{domain: x}"] {
+            let rest = format!(", egress: {{internet: false}}, routing: {bad}");
+            assert!(check(&rest).is_err(), "{bad}");
+        }
+        let allow = |list: &str| check(&format!(", egress: {{internet: false, allow: [{list}]}}"));
+        for good in [
+            "{cidr: 198.51.100.0/24}",
+            "{cidr: 203.0.113.7/32, ports: [{protocol: TCP, port: 5432}, {protocol: UDP, port: 8000, endPort: 8099}]}",
+            "{cidr: '2001:db8::/32'}",
+        ] {
+            allow(good).unwrap();
+        }
+        for bad in [
+            "{cidr: 198.51.100.1/24}",
+            "{cidr: 198.51.100.0}",
+            "{cidr: 198.51.100.0/024}",
+            "{cidr: '2001:DB8::/32'}",
+            "{cidr: '2001:db8:0::/48'}",
+            "{cidr: '::ffff:198.51.100.0/120'}",
+            "{cidr: '::ffff:c633:6400/120'}",
+            "{cidr: example.com}",
+            "{cidr: 0.0.0.0/0}",
+            "{cidr: '::/0'}",
+            "{cidr: 127.0.0.1/32}",
+            "{cidr: 169.254.169.254/32}",
+            "{cidr: 'fe80::/64'}",
+            "{cidr: 224.0.0.0/3}",
+            "{cidr: 198.51.100.0/24, ports: [{port: 443}]}",
+            "{cidr: 198.51.100.0/24, ports: [{protocol: tcp, port: 443}]}",
+            "{cidr: 198.51.100.0/24, ports: [{protocol: SCTP, port: 443}]}",
+            "{cidr: 198.51.100.0/24, ports: [{protocol: TCP, port: 0}]}",
+            "{cidr: 198.51.100.0/24, ports: [{protocol: TCP, port: 65536}]}",
+            "{cidr: 198.51.100.0/24, ports: [{protocol: TCP, port: 2, endPort: 1}]}",
+            "{cidr: 198.51.100.0/24, note: x}",
+            "{ports: []}",
+        ] {
+            assert!(allow(bad).is_err(), "{bad}");
+        }
+        let many = |n: usize, one: &str| vec![one; n].join(", ");
+        allow(&many(32, "{cidr: 198.51.100.0/24}")).unwrap();
+        assert!(allow(&many(33, "{cidr: 198.51.100.0/24}")).is_err());
+        let ports = |n| {
+            let ports = many(n, "{protocol: TCP, port: 1}");
+            allow(&format!("{{cidr: 198.51.100.0/24, ports: [{ports}]}}"))
+        };
+        ports(8).unwrap();
+        assert!(ports(9).is_err());
     }
 
     #[test]

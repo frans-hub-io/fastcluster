@@ -55,6 +55,67 @@ pub struct StorageClass {
     pub default: bool,
 }
 
+/// What the Pods of a cluster may reach outside it: with internet every public address, and the ranges of allow in any case.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Egress {
+    pub internet: bool,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub allow: Vec<EgressRange>,
+}
+
+/// Without ports every port is open.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EgressRange {
+    pub cidr: String,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub ports: Vec<EgressPort>,
+}
+
+/// One port, or all from port to endPort.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EgressPort {
+    pub protocol: Protocol,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_port: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+/// Shared gives applications an address on the Gateway that all clusters share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum RoutingGateway {
+    #[default]
+    None,
+    Shared,
+}
+
+impl RoutingGateway {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Shared => "Shared",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Routing {
+    #[serde(default)]
+    pub gateway: RoutingGateway,
+}
+
 fn default_ephemeral() -> String {
     "20Gi".into()
 }
@@ -77,6 +138,22 @@ pub struct Condition {
     pub reason: String,
     pub message: String,
     pub last_transition_time: Option<String>,
+}
+
+/// The host names of routes that the Gateway has accepted, at most 20, and how many there are.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Applications {
+    pub hostnames: Vec<String>,
+    pub count: i32,
+}
+
+/// A field that the host refuses now, on how many objects of the kind, and what to do about it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefusedField {
+    pub kind: String,
+    pub field: String,
+    pub count: i32,
+    pub advice: String,
 }
 
 /// owner lists the kinds of owner that the caller may give the cluster to.
@@ -122,7 +199,7 @@ impl OwnerRef {
 
 /// expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a
 /// credential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the
-/// two.
+/// two. applications is null when the cluster gives applications no address.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cluster {
@@ -147,6 +224,8 @@ pub struct Cluster {
     pub idle_timeout: Option<String>,
     pub last_activity: Option<DateTime<Utc>>,
     pub volumes: VolumePolicy,
+    pub applications: Option<Applications>,
+    pub refused: Vec<RefusedField>,
     pub conditions: Vec<Condition>,
     pub actions: Actions,
 }
@@ -253,6 +332,8 @@ pub struct Profile {
     pub pod_security: String,
     pub storage_classes: Vec<StorageClass>,
     pub volumes: VolumePolicy,
+    pub egress: Egress,
+    pub routing: Routing,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]

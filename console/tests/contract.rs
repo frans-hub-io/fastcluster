@@ -67,3 +67,21 @@ fn the_engine_and_the_console_accept_the_same_user_names() {
     }
     assert!(accepted > 200, "{accepted}");
 }
+
+/// The console refuses at start what the resource would refuse later.
+#[test]
+fn the_engine_and_the_console_never_open_the_same_ranges() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../charts/fastcluster/templates/fastcluster.franshub.io_virtualclusters.yaml"
+    );
+    let crd = std::fs::read_to_string(path).unwrap();
+    let rule = crd.split("!isCIDR(self) || [").nth(1).unwrap();
+    let ranges = regex::Regex::new("'+([0-9a-f.:]+/[0-9]+)'+").unwrap();
+    let rule = rule.split(']').next().unwrap();
+    let engine: Vec<&str> = ranges
+        .captures_iter(rule)
+        .map(|c| c.get(1).unwrap().as_str())
+        .collect();
+    assert_eq!(engine, fastcluster_console::config::NEVER_OPENED);
+}

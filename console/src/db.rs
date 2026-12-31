@@ -168,6 +168,7 @@ impl Db {
             .chain(crate::identity::SCHEMA)
             .chain(crate::logins::SCHEMA)
             .chain(crate::notices::SCHEMA)
+            .chain(crate::names::SCHEMA)
         {
             sqlx::query(*statement).execute(&mut *tx).await?;
         }
@@ -189,6 +190,16 @@ impl Db {
 
     pub async fn creation_lock(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
         self.locked(CREATE_LOCK).await
+    }
+
+    /// The same lock, or `None` when somebody has it.
+    pub async fn try_creation_lock(&self) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
+        let mut tx = self.pool.begin().await?;
+        let alone: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
+            .bind(CREATE_LOCK)
+            .fetch_one(&mut *tx)
+            .await?;
+        Ok(alone.then_some(tx))
     }
 
     async fn locked(&self, key: i64) -> sqlx::Result<Transaction<'static, Postgres>> {

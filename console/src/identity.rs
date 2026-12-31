@@ -353,6 +353,7 @@ impl Db {
             .await?
             .rows_affected()
             > 0;
+        crate::names::forget_person(&mut tx, name).await?;
         tx.commit().await?;
         Ok(released)
     }

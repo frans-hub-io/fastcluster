@@ -22,7 +22,7 @@ use crate::cluster::KubeError;
 use crate::config::{Profile, dns_label};
 use crate::crd::{
     ANNOTATION_LAST_ACTIVITY, ANNOTATION_PROFILE, Budget, DeletionPolicy, Isolation, Lifetime,
-    Owner, OwnerKind, StorageClass, VirtualCluster, VirtualClusterSpec,
+    Owner, OwnerKind, Routing, StorageClass, VirtualCluster, VirtualClusterSpec,
 };
 use crate::credential;
 use crate::db::RobotName;
@@ -30,11 +30,12 @@ use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::lifetime::ending;
 use crate::limits::{self, Amount, belongs, total};
 use crate::model::{self, LimitKind, VolumePolicy, bounded};
-use crate::usage;
+use crate::{names, refusals, usage};
 
 const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
 const MAX_EVENTS: usize = 100;
+const MAX_HOSTNAMES: usize = 20;
 const ATTEMPTS: u32 = 4;
 const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster";
 /// The annotation is written at most this often.
@@ -123,6 +124,24 @@ pub fn last_activity(vc: &VirtualCluster) -> Option<DateTime<Utc>> {
     parse_time(annotations.get(ANNOTATION_LAST_ACTIVITY)?)
 }
 
+/// What the status says about application addresses. It comes from inside the cluster, so a name that this cluster cannot
+/// have is left out.
+fn applications(vc: &VirtualCluster) -> Option<model::Applications> {
+    let gateway = vc.spec.routing.as_ref()?.gateway.as_deref();
+    if gateway != Some(model::RoutingGateway::Shared.as_str()) {
+        return None;
+    }
+    let told = vc.status.as_ref().and_then(|s| s.routing.clone());
+    let told = told.unwrap_or_default();
+    let mut hostnames = told.hostnames;
+    hostnames.retain(|h| names::is_hostname_of(h, name_of(vc)));
+    hostnames.truncate(MAX_HOSTNAMES);
+    Some(model::Applications {
+        count: told.count.max(hostnames.len() as i32),
+        hostnames,
+    })
+}
+
 pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluster {
     let status = vc.status.clone().unwrap_or_default();
     let own = caller.is_owner(&vc.spec);
@@ -174,6 +193,8 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         idle_timeout: lifetime.and_then(|l| l.idle_timeout.clone()),
         last_activity: last_activity(vc),
         volumes: volumes(vc),
+        applications: applications(vc),
+        refused: refusals::view(status.refused.unwrap_or_default()),
         conditions: status
             .conditions
             .unwrap_or_default()
@@ -318,6 +339,8 @@ pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, Api
                 pod_security: p.pod_security.clone(),
                 storage_classes: p.storage_classes.clone(),
                 volumes: p.volumes,
+                egress: p.egress.clone(),
+                routing: p.routing.clone(),
             })
             .collect(),
         require_team: s.cfg.limits.require_team,
@@ -437,6 +460,10 @@ async fn create_inner(
             isolation: Some(Isolation {
                 pod_security: Some(profile.pod_security.clone()),
             }),
+            egress: Some(serde_json::to_value(&profile.egress).map_err(|_| ApiError::internal())?),
+            routing: Some(Routing {
+                gateway: Some(profile.routing.gateway.as_str().into()),
+            }),
             lifetime: Some(Lifetime {
                 idle_timeout: profile.idle_timeout.clone(),
                 max_age: Some(profile.max_age.clone()),
@@ -472,7 +499,7 @@ async fn create_inner(
     }
     let created = {
         let _local = s.create_lock.lock().await;
-        let lock = ownership_lock(s).await?;
+        let mut lock = ownership_lock(s).await?;
         // The name may have been released while this request waited, and then somebody else can have it.
         if let Some(id) = caller.person_id {
             let person = s.db.person_by_id(id).await.map_err(|e| {
@@ -482,12 +509,16 @@ async fn create_inner(
             person.ok_or_else(ApiError::unauthorized)?;
         }
         let all = s.clusters.live_list().await?;
-        if let Some(e) = all
-            .iter()
-            .find(|c| name_of(c) == name)
-            .and_then(|c| already_yours(caller, c, &owner))
-        {
-            return Err(e);
+        // Also while the cluster is being deleted: it can be gone a moment later, and then the name is still not free.
+        if let Some(taken) = all.iter().find(|c| name_of(c) == name) {
+            let yours = already_yours(caller, taken, &owner);
+            return Err(yours.unwrap_or_else(|| KubeError::Exists.into()));
+        }
+        let holder = names::holder(&owner, vc.spec.team.as_deref());
+        let free = names::free_at(&mut lock, name, &holder);
+        if let Some(at) = free.await.map_err(names_unavailable)? {
+            let _ = lock.commit().await;
+            return Err(name_kept(at));
         }
         within_limits(s, &all, None, &vc)?;
         if foreign {
@@ -500,6 +531,9 @@ async fn create_inner(
             Ok(created) => Ok(created),
             Err(e) => after_failed_create(s, caller, &vc, e).await,
         };
+        if let Ok(vc) = &created {
+            name_taken_by(&mut lock, vc).await;
+        }
         let _ = lock.commit().await;
         created?
     };
@@ -521,6 +555,29 @@ pub async fn ownership_lock(
         tracing::warn!(error = %e, "taking the creation lock failed");
         error(ErrorCode::Busy, "cluster creation is busy; try again")
     })
+}
+
+fn names_unavailable(e: sqlx::Error) -> ApiError {
+    tracing::error!(error = %e, "reading the names of clusters failed");
+    unavailable("the list of cluster names")
+}
+
+/// Says when the name is free, and not whose it was.
+fn name_kept(at: DateTime<Utc>) -> ApiError {
+    let at = at + Duration::minutes(1);
+    let text = at.format("%Y-%m-%d %H:%M UTC");
+    let message = format!(
+        "this cluster name is not available before {text}, because it was in use a short time ago; choose another one"
+    );
+    let details = json!({"freeAt": at.format("%Y-%m-%dT%H:%M:00Z").to_string()});
+    error(ErrorCode::NameTaken, message).with_details(details)
+}
+
+/// The change has happened, so an error is only logged. The next look at the names repeats what is missing.
+async fn name_taken_by(db: &mut sqlx::PgConnection, vc: &VirtualCluster) {
+    if let Err(e) = names::record(db, [vc]).await {
+        tracing::warn!(error = %e, cluster = %name_of(vc), "recording the holder of a name failed");
+    }
 }
 
 /// Checks the limits that `after` counts against and `before` did not. Needs the ownership lock.
@@ -795,8 +852,8 @@ async fn change_owner_inner(
         return Ok(view(s, caller, &vc));
     }
     let _local = s.create_lock.lock().await;
-    let lock = ownership_lock(s).await?;
-    let result = give(s, caller, name, &request).await;
+    let mut lock = ownership_lock(s).await?;
+    let result = give(s, &mut lock, caller, name, &request).await;
     let _ = lock.commit().await;
     result
 }
@@ -804,6 +861,7 @@ async fn change_owner_inner(
 /// Needs the ownership lock. Decides again with what is true now.
 async fn give(
     s: &AppState,
+    lock: &mut sqlx::PgConnection,
     caller: &Caller,
     name: &str,
     request: &model::OwnerRef,
@@ -832,7 +890,10 @@ async fn give(
         trail.first(s, caller, vc, detail).await?;
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         match s.clusters.update(vc, &at, Some(&after.spec)).await {
-            Ok(updated) => return Ok(view(s, caller, &updated)),
+            Ok(updated) => {
+                name_taken_by(lock, &updated).await;
+                return Ok(view(s, caller, &updated));
+            }
             Err(KubeError::Conflict) if attempt < ATTEMPTS => {}
             Err(e) => return Err(e.into()),
         }
@@ -873,6 +934,11 @@ async fn delete_inner(
             return Err(not_confirmed());
         }
         trail.before(s, caller, &vc).await?;
+        // A cluster that `kubectl` has just created or given away may not be known yet.
+        match s.db.pool().acquire().await {
+            Ok(mut db) => name_taken_by(&mut db, &vc).await,
+            Err(e) => tracing::warn!(error = %e, "recording the holder of a name failed"),
+        }
         let version = vc.metadata.resource_version.clone().unwrap_or_default();
         match s.clusters.delete(name, uid_of(&vc), &version).await {
             Ok(()) => {

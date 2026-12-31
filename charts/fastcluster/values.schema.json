@@ -409,9 +409,44 @@
             "required": [
               "name",
               "budget",
-              "maxAge"
+              "maxAge",
+              "egress"
             ],
             "properties": {
+              "egress": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "internet"
+                ],
+                "properties": {
+                  "internet": {
+                    "type": "boolean"
+                  },
+                  "allow": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "cidr"
+                      ]
+                    }
+                  }
+                }
+              },
+              "routing": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "gateway": {
+                    "enum": [
+                      "None",
+                      "Shared"
+                    ]
+                  }
+                }
+              },
               "budget": {
                 "type": "object",
                 "required": [

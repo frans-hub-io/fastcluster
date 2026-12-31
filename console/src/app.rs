@@ -32,7 +32,7 @@ use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
 use crate::notices::{self, Webhook};
 use crate::provider::Provider;
-use crate::{api, lease, mcp, signin, tokens, ui, usage};
+use crate::{api, lease, mcp, names, signin, tokens, ui, usage};
 
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
@@ -224,6 +224,7 @@ pub async fn build(
     tokio::spawn(maintain(state.clone()));
     tokio::spawn(usage::watch(state.clone()));
     tokio::spawn(lease::keep(state.clone()));
+    tokio::spawn(names::run(state.clone()));
     Ok(state)
 }
 

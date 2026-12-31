@@ -30,6 +30,10 @@ profiles:
     storageClasses:
       - name: standard
         default: true
+    egress:
+      internet: true
+    routing:
+      gateway: Shared
   - name: large
     description: Integration environments
     budget:
@@ -41,6 +45,13 @@ profiles:
     storageClasses:
       - name: standard
         default: true
+    egress:
+      internet: false
+      allow:
+        - cidr: 203.0.113.0/24
+          ports:
+            - protocol: TCP
+              port: 443
 limits:
   clustersPerOwner: 3
   totalPerOwner:

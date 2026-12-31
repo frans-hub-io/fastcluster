@@ -44,6 +44,8 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxAge` (the cluster is deleted at this age), `idleTimeout` (optional, at most `maxAge`; the cluster is deleted earlier when nobody uses it for so long), `versions`, `podSecurity` |
 | `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
 | `profiles[].volumes` | `Delete` | Volumes and the database are deleted with the cluster. `Retain` is refused, because kept volumes count against no limit |
+| `profiles[].egress` | required | `internet`, required and without a default: whether Pods reach public addresses. `allow`: ranges that are open in any case, each with `cidr` in canonical form and, if needed, `ports` with `protocol` (`TCP` or `UDP`), `port` and `endPort`. Loopback, link-local, multicast and reserved ranges are refused |
+| `profiles[].routing.gateway` | `None` | `Shared` lets applications have an address. Needs `appGateway` in the chart |
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
 | `limits.clustersPerTeam`, `limits.totalPerTeam` | `0` | The same over all clusters of one team. Needed when a binding names a team that `limits.teams` does not |
 | `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
