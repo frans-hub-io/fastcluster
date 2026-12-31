@@ -63,8 +63,17 @@ CSV
   --disable-admission-plugins ServiceAccount >"$work/apiserver.log" 2>&1 &
 pids+=($!)
 
+for authority in ca other; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test $authority" -keyout "$work/$authority.key" -out "$work/$authority.crt" 2>/dev/null
+done
+openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$work/pg.key" -out "$work/pg.csr" 2>/dev/null
+openssl x509 -req -in "$work/pg.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -set_serial 1 -days 2 \
+  -extfile <(printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n') -out "$work/pg.crt" 2>/dev/null
+chmod 600 "$work/pg.key"
+
 LD_LIBRARY_PATH="$PG_BIN/../lib" "$PG_BIN/initdb" -D "$work/pg" -U postgres --auth=trust -E UTF8 --locale=C >"$work/initdb.log" 2>&1
 LD_LIBRARY_PATH="$PG_BIN/../lib" "$PG_BIN/postgres" -D "$work/pg" -p "$pg_port" -h 127.0.0.1 -k "$work" \
+  -c ssl=on -c ssl_cert_file="$work/pg.crt" -c ssl_key_file="$work/pg.key" \
   -c fsync=off -c max_connections=300 >"$work/postgres.log" 2>&1 &
 pids+=($!)
 
@@ -108,6 +117,8 @@ fi
 export FASTCLUSTER_TEST_ADMIN_KUBECONFIG="$work/admin.kubeconfig"
 export FASTCLUSTER_TEST_CONSOLE_KUBECONFIG="$work/console.kubeconfig"
 export FASTCLUSTER_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$pg_port/postgres"
+export FASTCLUSTER_TEST_DATABASE_CA="$work/ca.crt"
+export FASTCLUSTER_TEST_OTHER_CA="$work/other.crt"
 
 cd "$root"
 cargo build --locked -p fastcluster
