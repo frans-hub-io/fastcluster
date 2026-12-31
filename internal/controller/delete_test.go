@@ -273,7 +273,7 @@ func TestPausedClusterIsDeleted(t *testing.T) {
 	if err := api.Update(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.mustReconcile("paused-end"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1beta1.ConditionDeletionPaused) {
+	if got := h.mustReconcile("paused-end"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1beta1.ConditionSyncPaused) {
 		t.Fatalf("control: the cluster is paused: %+v", got.Status.Conditions)
 	}
 	h.now = h.now.Add(25 * time.Hour)

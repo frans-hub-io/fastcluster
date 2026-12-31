@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,7 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var blocked *blockedError
 	if errors.As(syncErr, &blocked) {
 		vc.Status.Phase = v1beta1.PhaseBlocked
-		setCondition(vc, v1beta1.ConditionNamespaceRetained, true, blocked.reason, blocked.message)
+		setCondition(vc, v1beta1.ConditionNamespaceConflict, true, blocked.reason, blocked.message)
 		setCondition(vc, v1beta1.ConditionReady, false, blocked.reason, blocked.message)
 		result, syncErr = ctrl.Result{RequeueAfter: time.Minute}, nil
 	} else if syncErr != nil {
@@ -225,7 +224,7 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1beta1.VirtualCluster, now t
 	if err != nil {
 		return 0, err
 	}
-	meta.RemoveStatusCondition(&vc.Status.Conditions, v1beta1.ConditionNamespaceRetained)
+	meta.RemoveStatusCondition(&vc.Status.Conditions, v1beta1.ConditionNamespaceConflict)
 
 	if err := r.unbindConsole(ctx, vc); err != nil {
 		return 0, err
@@ -326,7 +325,7 @@ func (r *Reconciler) applyNamespace(ctx context.Context, vc *v1beta1.VirtualClus
 	case live.Labels[names.LabelClusterUID] != string(vc.UID) && live.Labels[names.LabelRetained] == "true":
 		return &blockedError{"NamespaceRetained", fmt.Sprintf("namespace %s holds volumes of a deleted virtual cluster; delete it or choose another name", live.Name)}
 	case live.Labels[names.LabelClusterUID] != string(vc.UID):
-		return &blockedError{"NamespaceConflict", fmt.Sprintf("namespace %s exists and does not belong to this virtual cluster", live.Name)}
+		return &blockedError{"NamespaceForeign", fmt.Sprintf("namespace %s exists and does not belong to this virtual cluster", live.Name)}
 	case !live.DeletionTimestamp.IsZero():
 		return fmt.Errorf("namespace %s is being deleted", live.Name)
 	}
@@ -487,12 +486,6 @@ func (r *Reconciler) bootstrap(ctx context.Context, vc *v1beta1.VirtualCluster, 
 // value, or nothing. Any other key is ignored.
 var stateKeys = map[string]func(string) string{
 	names.StatePaused: func(v string) string { return printable(v, 500) },
-	names.StateAcceptToken: func(v string) string {
-		if acceptTokenForm.MatchString(v) {
-			return v
-		}
-		return ""
-	},
 	names.StateHeldCount: func(v string) string {
 		if count, err := strconv.ParseUint(v, 10, 31); err == nil && count > 0 {
 			return strconv.FormatUint(count, 10)
@@ -527,12 +520,9 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1beta1.VirtualClu
 	known := knownState(state.Data)
 	paused, reason, message := known[names.StatePaused] != "", "DatabaseKnown", ""
 	if paused {
-		reason, message = "DatabaseUnknown", known[names.StatePaused]
-		if token := known[names.StateAcceptToken]; token != "" {
-			message += "; accept token " + token
-		}
+		reason, message = "DatabaseUnknown", known[names.StatePaused]+"; Pods keep running, and nothing is synchronized until the known database is back or an administrator deletes the cluster"
 	}
-	setCondition(vc, v1beta1.ConditionDeletionPaused, paused, reason, message)
+	setCondition(vc, v1beta1.ConditionSyncPaused, paused, reason, message)
 
 	held := known[names.StateHeldCount] != ""
 	reason, message = "None", ""
@@ -544,8 +534,6 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1beta1.VirtualClu
 	refusals(vc, known)
 	return known, nil
 }
-
-var acceptTokenForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func printable(s string, limit int) string {
 	if len(s) > limit {

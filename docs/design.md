@@ -76,12 +76,12 @@ Changes against the draft in the task:
 `Retain` conflicts with deleting the workload namespace, because namespace deletion removes every PVC in it. With
 `Retain` the operator deletes everything except the PVCs and leaves `vc-<name>`, labelled
 `fastcluster.franshub.io/retained=true` with the original owner and UID. A new cluster of the same name does not adopt
-that namespace automatically; the condition `NamespaceRetained` tells the administrator to delete or release it.
+that namespace. Its condition `NamespaceConflict` is true, with the reason `NamespaceRetained`, until the administrator has saved the
+data and deleted the namespace. The reason `NamespaceForeign` says that the namespace never belonged to a virtual cluster.
 The control plane PVC holds the virtual database and follows the same policy.
 
-Conditions: `ControlPlaneReady`, `SyncerReady`, `QuotaApplied`, `DeletionPaused`, `HostObjectsHeld`, `Expiring`,
-`NamespaceRetained`, `Ready`, `EgressApplied`, `ControlPlaneCurrent`, and for version 1 `RoutingReady`. Phase is
-derived from them and is only for display.
+Conditions: `Ready`, `ControlPlaneReady`, `ControlPlaneCurrent`, `QuotaApplied`, `EgressApplied`, `RoutingReady`, `Expiring`,
+`SyncPaused`, `HostObjectsHeld` and `NamespaceConflict`. Phase is derived from them and is only for display.
 
 New status fields, all in the type already and each filled by its package: `lastActivity`, `expiryReason` and
 `idleNoticeSince` (the start of the notice period, section 22), `lifetime` (the lifetime that the operator has seen last,
@@ -530,7 +530,7 @@ developer's. Therefore a counter, the epoch, is stored on both sides and grows e
 
 | Record | Keys |
 |---|---|
-| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `acceptToken`, `refused` |
+| Host ConfigMap `syncer-state` in `vc-<name>-system` | `kubeSystemUID`, `epoch`, `next`, `paused`, `held`, `heldCount`, `refused`, `routes` |
 | Virtual ConfigMap `kube-system/fastcluster-store` | `epoch` |
 
 The database is known when the UID of the virtual `kube-system` namespace is the recorded one and the virtual value equals
@@ -540,7 +540,7 @@ object of this cluster. `syncer-state` is a record and not configuration: only t
 
 **Pause.** With an unknown database the syncer neither creates nor deletes on the host, and does not mark anything as failed.
 Running Pods keep running. Where the objects match, their status is still copied, their tokens are renewed, and logs and exec
-work. The state is in the metric `fastcluster_syncer_paused`, the key `paused` and the condition `DeletionPaused`.
+work. The state is in the metric `fastcluster_syncer_paused`, the key `paused` and the condition `SyncPaused`.
 
 **Restart of the virtual API server.** Watches can stay open and silent after a database was replaced. The syncer reads the
 identity Lease of the API server every five seconds, stops writing when that fails, and exits when the server is back or is
@@ -548,9 +548,11 @@ another one. The new process starts with new caches and a new check.
 
 **Held objects.** A host object without a virtual one is kept and reported: metric `fastcluster_syncer_held_objects`, keys
 `held` and `heldCount`, condition `HostObjectsHeld`. The operator treats the record as untrusted text and limits its form and
-length. Conditions follow within two minutes. While paused, the record also has an accept token, a hash over the database and
-the UIDs of the held objects. To resume after a restore, the administrator puts this token into an annotation on the
-`VirtualCluster` [5]. The approval removes held Pods and Services, never a PVC.
+length. Conditions follow within two minutes.
+
+**The end of a pause.** Version 1 cannot accept another database, an older copy of the same one included. A paused cluster goes on
+when the known database is back, for example after a wrong volume was mounted. Otherwise it stays paused until the administrator
+deletes it.
 
 **Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
 exception: the syncer deletes them when a live read shows that the virtual object is gone and the database is the known one.

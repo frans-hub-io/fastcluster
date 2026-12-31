@@ -424,6 +424,13 @@ func TestSpecRules(t *testing.T) {
 		{`{"lifetime":{"idleTimeout":"3d","maxAge":"71h"}}`, "must not be above maxAge"},
 		{`{"lifetime":{"idleTimeout":"1w"}}`, "should match"},
 		{`{"lifetime":{"maxAge":"0d"}}`, "should match"},
+		{`{"budget":{"cpu":"0"}}`, "must be above zero"},
+		{`{"budget":{"memory":"-1Gi"}}`, "must be above zero"},
+		{`{"budget":{"ephemeralStorage":"-1"}}`, "must be above zero"},
+		{`{"budget":{"storage":"-1Gi"}}`, "must not be negative"},
+		{`{"budget":{"cpu":"500m","storage":"0"}}`, ""},
+		{`{"controlPlane":{"storage":{"size":"-5Gi"}}}`, "must be above zero"},
+		{`{"controlPlane":{"storage":{"size":"10Gi"}}}`, ""},
 	} {
 		vc := cluster("spec-rules")
 		if err := json.Unmarshal([]byte(c.spec), &vc.Spec); err != nil {
@@ -436,9 +443,35 @@ func TestSpecRules(t *testing.T) {
 	if err := api.Create(t.Context(), vc, client.DryRunAll); err != nil {
 		t.Fatal(err)
 	}
+	if want := resource.MustParse("20Gi"); vc.Spec.Budget.EphemeralStorage.Cmp(want) != 0 {
+		t.Errorf("ephemeral storage %v, want the default", vc.Spec.Budget.EphemeralStorage.String())
+	}
 	if vc.Spec.Egress.Internet == nil || !*vc.Spec.Egress.Internet || vc.Spec.Routing.Gateway != v1beta1.RoutingNone || vc.Spec.Lifetime != (v1beta1.Lifetime{}) {
 		t.Errorf("defaults %+v %+v %+v", vc.Spec.Egress, vc.Spec.Routing, vc.Spec.Lifetime)
 	}
+}
+
+func TestTheVolumeOfTheDatabaseIsChosenOnce(t *testing.T) {
+	const reason = "controlPlane.storage cannot change after the creation"
+	with, without := cluster("storage-with"), cluster("storage-without")
+	with.Spec.ControlPlane.Storage = &v1beta1.ControlPlaneStorage{ClassName: new("fast"), Size: resource.MustParse("10Gi")}
+	for _, vc := range []*v1beta1.VirtualCluster{with, without} {
+		if err := api.Create(t.Context(), vc); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = api.Delete(context.Background(), vc) })
+	}
+	change := func(vc *v1beta1.VirtualCluster, to *v1beta1.ControlPlaneStorage) error {
+		changed := vc.DeepCopy()
+		changed.Spec.ControlPlane.Storage = to
+		changed.Spec.Budget.Pods++
+		return api.Update(t.Context(), changed, client.DryRunAll)
+	}
+	expect(t, "the same", "", change(with, with.Spec.ControlPlane.Storage))
+	expect(t, "still none", "", change(without, nil))
+	expect(t, "another class", reason, change(with, &v1beta1.ControlPlaneStorage{ClassName: new("slow"), Size: resource.MustParse("10Gi")}))
+	expect(t, "removed", reason, change(with, nil))
+	expect(t, "added later", reason, change(without, with.Spec.ControlPlane.Storage))
 }
 
 func TestReconcileIsIdempotent(t *testing.T) {
@@ -515,8 +548,9 @@ func TestForeignNamespaceIsNotTouched(t *testing.T) {
 	}
 	h.create(cluster("foreign"))
 	vc := h.mustReconcile("foreign")
-	if vc.Status.Phase != v1beta1.PhaseBlocked {
-		t.Errorf("phase %s", vc.Status.Phase)
+	conflict := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionNamespaceConflict)
+	if vc.Status.Phase != v1beta1.PhaseBlocked || conflict == nil || conflict.Status != metav1.ConditionTrue || conflict.Reason != "NamespaceForeign" {
+		t.Errorf("phase %s, condition %+v", vc.Status.Phase, conflict)
 	}
 	if err := api.Delete(t.Context(), vc); err != nil {
 		t.Fatal(err)
@@ -619,7 +653,7 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 	vc.Spec.StorageClasses[0].Default = false
 	h.create(vc)
 	vc = h.ready("state")
-	if meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionDeletionPaused) || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
+	if meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionSyncPaused) || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
 		t.Errorf("conditions %+v", vc.Status.Conditions)
 	}
 	syncer := &appsv1.Deployment{}
@@ -630,7 +664,6 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 
 	state := &corev1.ConfigMap{}
 	h.get(state, names.SystemNamespace("state"), names.StateConfigMap)
-	token := strings.Repeat("a", 64)
 	write := func(data map[string]string) *v1beta1.VirtualCluster {
 		state.Data = data
 		if err := api.Update(t.Context(), state); err != nil {
@@ -639,19 +672,19 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 		return h.mustReconcile("state")
 	}
 	vc = write(map[string]string{
-		names.StatePaused: "another database\x1b[31m", names.StateAcceptToken: token, names.StateHeldCount: "2", names.StateHeld: "Pod a u1\nService b u2",
+		names.StatePaused: "another database\x1b[31m", names.StateHeldCount: "2", names.StateHeld: "Pod a u1\nService b u2",
 	})
-	paused := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionDeletionPaused)
+	paused := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionSyncPaused)
 	held := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld)
-	if paused.Status != metav1.ConditionTrue || paused.Message != "another database?[31m; accept token "+token {
+	if paused.Status != metav1.ConditionTrue || !strings.HasPrefix(paused.Message, "another database?[31m; Pods keep running") {
 		t.Errorf("%+v", paused)
 	}
 	if held.Status != metav1.ConditionTrue || !strings.HasSuffix(held.Message, ": Pod a u1, Service b u2") {
 		t.Errorf("%+v", held)
 	}
-	vc = write(map[string]string{names.StatePaused: strings.Repeat("x", 100000), names.StateAcceptToken: "no token", names.StateHeldCount: "-1", names.StateHeld: "y"})
-	paused = meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionDeletionPaused)
-	if len(paused.Message) > 600 || strings.Contains(paused.Message, "token") || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
+	vc = write(map[string]string{names.StatePaused: strings.Repeat("x", 100000), names.StateHeldCount: "-1", names.StateHeld: "y"})
+	paused = meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionSyncPaused)
+	if len(paused.Message) > 700 || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
 		t.Errorf("conditions %+v", vc.Status.Conditions)
 	}
 }

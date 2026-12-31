@@ -57,8 +57,8 @@ spec:
           metadata:
             type: object
           spec:
-            description: VirtualClusterSpec is the desired state, written only by
-              the administrator.
+            description: VirtualClusterSpec is the desired state. Administrators of
+              the host and the console write it.
             properties:
               access:
                 description: Access configures how developers reach the virtual API.
@@ -81,6 +81,9 @@ spec:
                     description: CPU limits the sum of both CPU requests and CPU limits.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must be above zero
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
                   ephemeralStorage:
                     anyOf:
                     - type: integer
@@ -90,6 +93,9 @@ spec:
                       and emptyDir volumes.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must be above zero
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
                   memory:
                     anyOf:
                     - type: integer
@@ -98,6 +104,9 @@ spec:
                       memory limits.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must be above zero
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
                   pods:
                     description: Pods limits the number of non-terminated Pods.
                     format: int32
@@ -111,6 +120,9 @@ spec:
                     description: Storage limits the sum of PersistentVolumeClaim requests.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must not be negative
+                      rule: '!quantity(string(self)).isLessThan(quantity(''0''))'
                 required:
                 - cpu
                 - memory
@@ -122,11 +134,13 @@ spec:
                 properties:
                   storage:
                     description: Storage configures the volume of the virtual cluster
-                      database.
+                      database. It cannot change after the creation.
                     properties:
                       className:
                         description: ClassName is the host StorageClass. Unset means
                           the host default.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                       size:
                         anyOf:
@@ -136,9 +150,12 @@ spec:
                         description: Size of the volume.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: must be above zero
+                          rule: quantity(string(self)).isGreaterThan(quantity('0'))
                     type: object
                     x-kubernetes-validations:
-                    - message: controlPlane.storage is immutable
+                    - message: controlPlane.storage cannot change after the creation
                       rule: self == oldSelf
                 type: object
               deletionPolicy:
@@ -380,6 +397,9 @@ spec:
             x-kubernetes-validations:
             - message: team cannot change once it is set
               rule: '!has(oldSelf.team) || (has(self.team) && self.team == oldSelf.team)'
+            - message: controlPlane.storage cannot change after the creation
+              rule: (has(self.controlPlane) && has(self.controlPlane.storage)) ==
+                (has(oldSelf.controlPlane) && has(oldSelf.controlPlane.storage))
             - message: an owner of the kind Team or Robot needs team
               rule: self.owner.kind == 'User' || has(self.team)
             - message: team must be the owner

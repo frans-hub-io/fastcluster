@@ -153,7 +153,7 @@ These hold when `apiGateway` is set. Section 19 of the design describes the feat
 | Requirement | Check |
 |---|---|
 | An alert when updates of control planes stop | `fastcluster_updates_stopped` is 1 for 15 minutes |
-| Alerts for a cluster that is paused or holds objects | The conditions `DeletionPaused` and `HostObjectsHeld`; `fastcluster_syncer_paused`, `fastcluster_syncer_held_objects` |
+| Alerts for a cluster that is paused or holds objects | The conditions `SyncPaused` and `HostObjectsHeld`; `fastcluster_syncer_paused`, `fastcluster_syncer_held_objects` |
 | Clocks of all nodes and API servers are synchronized, because certificates, credentials and lifetimes depend on them | `timedatectl` on each node shows `System clock synchronized: yes`; an alert on `node_timex_sync_status` of the node exporter |
 | Only administrators can change `VirtualCluster` objects, the namespace of the operator and the namespaces `vc-*` | `kubectl auth can-i update virtualclusters --as=<user>` |
 

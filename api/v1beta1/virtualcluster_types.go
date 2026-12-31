@@ -9,8 +9,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// VirtualClusterSpec is the desired state, written only by the administrator.
+// VirtualClusterSpec is the desired state. Administrators of the host and the console write it.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.team) || (has(self.team) && self.team == oldSelf.team)",message="team cannot change once it is set"
+// +kubebuilder:validation:XValidation:rule="(has(self.controlPlane) && has(self.controlPlane.storage)) == (has(oldSelf.controlPlane) && has(oldSelf.controlPlane.storage))",message="controlPlane.storage cannot change after the creation"
 // +kubebuilder:validation:XValidation:rule="self.owner.kind == 'User' || has(self.team)",message="an owner of the kind Team or Robot needs team"
 // +kubebuilder:validation:XValidation:rule="self.owner.kind != 'Team' || !has(self.team) || self.team == self.owner.name",message="team must be the owner"
 type VirtualClusterSpec struct {
@@ -121,16 +122,21 @@ type StorageClass struct {
 	Default bool `json:"default,omitempty"`
 }
 
-// Budget is enforced with a ResourceQuota on the host.
+// Budget is enforced with a ResourceQuota on the host. ephemeralStorage is left out of JSON when it is zero, so that a Go client gets the
+// default.
 type Budget struct {
 	// CPU limits the sum of both CPU requests and CPU limits.
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be above zero"
 	CPU resource.Quantity `json:"cpu"`
 	// Memory limits the sum of both memory requests and memory limits.
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be above zero"
 	Memory resource.Quantity `json:"memory"`
 	// EphemeralStorage limits node disk used by containers and emptyDir volumes.
 	// +kubebuilder:default="20Gi"
-	EphemeralStorage resource.Quantity `json:"ephemeralStorage,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be above zero"
+	EphemeralStorage resource.Quantity `json:"ephemeralStorage,omitempty,omitzero"`
 	// Storage limits the sum of PersistentVolumeClaim requests.
+	// +kubebuilder:validation:XValidation:rule="!quantity(string(self)).isLessThan(quantity('0'))",message="must not be negative"
 	Storage resource.Quantity `json:"storage"`
 	// Pods limits the number of non-terminated Pods.
 	// +kubebuilder:validation:Minimum=1
@@ -140,8 +146,8 @@ type Budget struct {
 
 // ControlPlane configures the virtual control plane.
 type ControlPlane struct {
-	// Storage configures the volume of the virtual cluster database.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlane.storage is immutable"
+	// Storage configures the volume of the virtual cluster database. It cannot change after the creation.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlane.storage cannot change after the creation"
 	// +optional
 	Storage *ControlPlaneStorage `json:"storage,omitempty"`
 }
@@ -149,11 +155,14 @@ type ControlPlane struct {
 // ControlPlaneStorage configures the database volume.
 type ControlPlaneStorage struct {
 	// ClassName is the host StorageClass. Unset means the host default.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	ClassName *string `json:"className,omitempty"`
 	// Size of the volume.
 	// +kubebuilder:default="5Gi"
-	Size resource.Quantity `json:"size,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be above zero"
+	Size resource.Quantity `json:"size,omitempty,omitzero"`
 }
 
 // PodSecurityLevel is a Pod Security Standards level.
@@ -315,11 +324,13 @@ const (
 	ConditionReady             = "Ready"
 	ConditionControlPlaneReady = "ControlPlaneReady"
 	ConditionQuotaApplied      = "QuotaApplied"
-	ConditionNamespaceRetained = "NamespaceRetained"
+	// ConditionNamespaceConflict is true while a namespace of the cluster exists already and belongs to something else, for
+	// example with the retained volumes of a deleted cluster.
+	ConditionNamespaceConflict = "NamespaceConflict"
 	ConditionExpiring          = "Expiring"
-	// ConditionDeletionPaused is true while the syncer does not write to the host, because the virtual database is not
-	// the one that it knows.
-	ConditionDeletionPaused = "DeletionPaused"
+	// ConditionSyncPaused is true while the syncer creates and deletes nothing on the host, because the virtual database is
+	// not the one that it knows.
+	ConditionSyncPaused = "SyncPaused"
 	// ConditionHostObjectsHeld is true while the host has objects that the virtual cluster does not know.
 	ConditionHostObjectsHeld = "HostObjectsHeld"
 	// ConditionEgressApplied is true when spec.egress is in force for every Pod of the cluster.

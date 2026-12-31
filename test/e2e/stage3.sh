@@ -316,7 +316,7 @@ kubectl -n fastcluster rollout status deploy --timeout=120s > /dev/null
 echo "== unknown database"
 kubectl -n "vc-$A-system" delete pvc state --wait=false > /dev/null
 kubectl -n "vc-$A-system" delete pod --all --wait=true > /dev/null
-check "the condition DeletionPaused appears" long_wait value_is True kubectl get vc "$A" -o jsonpath='{.status.conditions[?(@.type=="DeletionPaused")].status}'
+check "the condition SyncPaused appears" long_wait value_is True kubectl get vc "$A" -o jsonpath='{.status.conditions[?(@.type=="SyncPaused")].status}'
 check "the held objects are listed" long_wait value_has PersistentVolumeClaim kubectl get vc "$A" -o jsonpath='{.status.conditions[?(@.type=="HostObjectsHeld")].message}'
 sleep 20
 check "Pods, volumes and Services survive an empty database" value_is "$UIDS" uids

@@ -78,17 +78,16 @@ const (
 	PKISecret = "pki"
 	// CredentialKeySecret holds the key that signs credentials, in the namespace of the operator. The console mounts it.
 	CredentialKeySecret = "fastcluster-credential-key"
-	// KubeconfigSecret holds the developer kubeconfig.
+	// KubeconfigSecret holds the kubeconfig for administrators of the host.
 	KubeconfigSecret = "kubeconfig"
 	// StateConfigMap is the record of the syncer. Nobody configures anything through it.
 	StateConfigMap = "syncer-state"
 	// These are the keys of StateConfigMap that the operator reads.
-	StatePaused      = "paused"
-	StateHeld        = "held"
-	StateHeldCount   = "heldCount"
-	StateAcceptToken = "acceptToken"
-	StateRefused     = "refused"
-	StateRoutes      = "routes"
+	StatePaused    = "paused"
+	StateHeld      = "held"
+	StateHeldCount = "heldCount"
+	StateRefused   = "refused"
+	StateRoutes    = "routes"
 	// RoutesUnreadable is the only value of StateRoutes.
 	RoutesUnreadable = "unreadable"
 	// MaxRefused is the largest number of lines in StateRefused, each with a kind, a number of objects and a field.

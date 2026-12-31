@@ -165,7 +165,7 @@ check "Delete removes the system namespace" missing ns "vc-$A-system"
 check "Retain keeps the database volume" kubectl -n "vc-$B-system" get pvc state -o name
 check "Retain removes the CA keys" missing -n "vc-$B-system" secret pki
 vc "$B" Retain | kubectl apply -f - > /dev/null
-kubectl wait vc "$B" --for=condition=NamespaceRetained --timeout=60s > /dev/null || true
+kubectl wait vc "$B" --for=condition=NamespaceConflict --timeout=60s > /dev/null || true
 check "a new cluster does not adopt a retained namespace" bash -c "[[ \$(kubectl get vc $B -o jsonpath='{.status.phase}') == Blocked ]]"
 kubectl delete vc "$B" --timeout=60s > /dev/null
 check "deleting the blocked cluster keeps the volume" kubectl -n "vc-$B-system" get pvc state -o name

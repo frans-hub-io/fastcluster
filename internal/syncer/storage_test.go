@@ -237,9 +237,6 @@ func TestObjectsUnknownToTheDatabase(t *testing.T) {
 			t.Errorf("%s is missing in %q", obj.GetName(), state.Data[names.StateHeld])
 		}
 	}
-	if state.Data[names.StateAcceptToken] != "" {
-		t.Error("an accept token without a pause")
-	}
 	for i, obj := range []client.Object{w.hostPod("db-0"), w.hostClaim("data"), w.hostService("db")} {
 		if obj.GetUID() != before[i].GetUID() || !obj.GetDeletionTimestamp().IsZero() {
 			t.Errorf("%s was replaced or deleted", obj.GetName())

@@ -5,10 +5,7 @@ package syncer
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -32,7 +29,7 @@ const (
 	sweepAge    = 10 * time.Minute
 )
 
-type heldObject struct{ kind, name, virtualUID, uid string }
+type heldObject struct{ kind, name, virtualUID string }
 
 // findHeld lists the host objects of this cluster whose virtual object does not exist. The syncer never deletes them:
 // the virtual database may have lost them.
@@ -71,7 +68,7 @@ func (g *Guard) findHeld(ctx context.Context) ([]heldObject, error) {
 			}
 			if held {
 				count++
-				out = append(out, heldObject{k.kind, host.GetName(), annotations[translate.AnnotationUID], string(host.GetUID())})
+				out = append(out, heldObject{k.kind, host.GetName(), annotations[translate.AnnotationUID]})
 			}
 		}
 		heldMetric.WithLabelValues(k.kind).Set(float64(count))
@@ -96,7 +93,6 @@ func (g *Guard) report(ctx context.Context) error {
 	}
 	delete(data, names.StateHeld)
 	delete(data, names.StateHeldCount)
-	delete(data, names.StateAcceptToken)
 	if refusedErr == nil {
 		delete(data, names.StateRefused)
 		if refused != "" {
@@ -115,10 +111,6 @@ func (g *Guard) report(ctx context.Context) error {
 		slices.Sort(lines)
 		data[names.StateHeld], data[names.StateHeldCount] = strings.Join(lines, "\n"), strconv.Itoa(len(held))
 	}
-	// Without a pause the epoch grows, and a token would be out of date after a minute.
-	if g.Paused() != "" {
-		data[names.StateAcceptToken] = acceptToken(r, held)
-	}
 	if maps.Equal(data, r.host.Data) {
 		return refusedErr
 	}
@@ -127,21 +119,6 @@ func (g *Guard) report(ctx context.Context) error {
 	}
 	r.host.Data = data
 	return errors.Join(refusedErr, g.Host.Update(ctx, r.host))
-}
-
-// acceptToken names one database in one state and one set of held objects. An approval of it covers nothing else.
-func acceptToken(r *record, held []heldObject) string {
-	uids := make([]string, 0, len(held))
-	for _, h := range held {
-		uids = append(uids, h.uid)
-	}
-	slices.Sort(uids)
-	epoch := ""
-	if r.virtual != nil {
-		epoch = r.virtual.Data[keyEpoch]
-	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%q %q %s", r.system, epoch, strings.Join(uids, ","))))
-	return hex.EncodeToString(sum[:])
 }
 
 // Sweeper removes copies of Secrets and ConfigMaps that no host Pod uses. It looks only at the host: a copy in use stays,
