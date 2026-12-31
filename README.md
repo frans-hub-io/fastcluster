@@ -57,6 +57,9 @@ kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-serve
 - Host Kubernetes 1.36 or 1.37. The tests run on 1.37.
 - Cilium. Other network plugins are not tested.
 
+[docs/host-requirements.md](docs/host-requirements.md) has the full list with a check for each requirement.
+[docs/conformance.md](docs/conformance.md) says what the virtual clusters support of Kubernetes, by the upstream conformance tests.
+
 ## Development
 
 `make vet`, `make test` (unit and envtest), `make lint-chart`, and `test/e2e/stage1.sh` against the kind cluster.

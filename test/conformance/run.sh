@@ -13,9 +13,10 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
+MANY_SERVICES='Service endpoints latency should not be very high'
 case "$MODE" in
-  parallel) PARALLEL=true FOCUS='\[Conformance\]' SKIP='\[Serial\]' EXTRA="--procs=$PROCS --timeout=$LIMIT" ;;
-  serial) PARALLEL=false FOCUS='\[Conformance\].*\[Serial\]' SKIP= EXTRA="--timeout=$LIMIT" ;;
+  parallel) PARALLEL=true FOCUS='\[Conformance\]' SKIP="\[Serial\]|$MANY_SERVICES" EXTRA="--procs=$PROCS --timeout=$LIMIT" ;;
+  serial) PARALLEL=false FOCUS="\[Conformance\].*\[Serial\]|$MANY_SERVICES" SKIP= EXTRA="--timeout=$LIMIT" ;;
   *) echo "usage: $0 parallel|serial [directory]" >&2; exit 2 ;;
 esac
 
