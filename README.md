@@ -4,7 +4,8 @@ FastCluster gives each developer a Kubernetes cluster of their own inside a shar
 budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
 
 **Status: in development, no release yet.** You build the images yourself, and the API can still change until the first
-release. The upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
+release. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
+upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
 [docs/conformance.md](docs/conformance.md) has the result and every known failure.
 
 ## What you get
@@ -119,7 +120,8 @@ kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-serve
 ## Development
 
 `make vet`, `make test` (unit and envtest) and `make lint-chart`. The scripts in `test/e2e` need the kind cluster;
-`test/e2e/day.sh` walks a whole day as a person, a robot and an agent.
+`test/e2e/day.sh` walks a whole day as a person, a robot and an agent. It runs for every pull request on host Kubernetes 1.37, and
+with the label `host-1.36` on 1.36.
 
 ## License
 

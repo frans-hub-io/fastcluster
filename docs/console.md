@@ -10,7 +10,8 @@ profile and a name. The page of the cluster says `Ready` after about a minute. *
 `fastcluster login` once a day, enters the code that it shows on the page `/login`, and `fastcluster kubeconfig shop` once for
 each cluster. From then on `kubectl` works as with any cluster, and Ann is its administrator. An `HTTPRoute` for
 `shop.apps.example.com` or `web--shop.apps.example.com` gives an application an address, and the page of the cluster has the
-link to it a minute or two later.
+link to it a minute or two later. If the first page says that no server is available, load it again after a few seconds: the
+Gateway knows a new address a moment before it knows the Pods behind it.
 
 **The team.** Until now only Ann connects. **Hand over to the team** gives the cluster to everybody who may connect in the
 team. Ann cannot take it back; an administrator can give it to a person again.
