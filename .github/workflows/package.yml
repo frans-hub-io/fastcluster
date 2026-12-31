@@ -130,7 +130,8 @@ jobs:
             case "$target" in
               *-linux-*) file "$program" | grep -E 'statically linked|static-pie linked' ;;
               *-darwin)
-                lipo -archs "$program" | grep -Fx "$(case "$target" in aarch64-*) echo arm64 ;; *) echo x86_64 ;; esac)"
+                want=${target%%-*}
+                [ "$(lipo -archs "$program" | tr -d ' ')" = "${want/aarch64/arm64}" ]
                 otool -L "$program" | tail -n +2 | awk '{print $1}' > "$RUNNER_TEMP/libraries"
                 cat "$RUNNER_TEMP/libraries"
                 if grep -Ev '^(/usr/lib/|/System/Library/)' "$RUNNER_TEMP/libraries"; then exit 1; fi
