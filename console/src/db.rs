@@ -143,6 +143,14 @@ fn token(r: &sqlx::postgres::PgRow) -> sqlx::Result<(Grant, ApiToken)> {
     Ok((grant, token))
 }
 
+/// A text that is no URL counts as one that names it, because the driver has the better message.
+fn names_sslmode(text: &str) -> bool {
+    url::Url::parse(text).map_or(true, |u| {
+        u.query_pairs()
+            .any(|(k, v)| k == "sslmode" && !v.is_empty())
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Db {
     pool: PgPool,
@@ -150,6 +158,12 @@ pub struct Db {
 
 impl Db {
     pub async fn connect(url: &Sensitive) -> anyhow::Result<Self> {
+        // The administrator decides about TLS, not the default of the driver.
+        if !names_sslmode(url.expose()) {
+            anyhow::bail!(
+                "the database URL does not name sslmode: end it with ?sslmode=verify-full, or with ?sslmode=disable for a connection without TLS"
+            );
+        }
         let options = PgConnectOptions::from_str(url.expose())
             .map_err(|_| anyhow::anyhow!("the database URL is not a PostgreSQL URL"))?;
         let pool = PgPoolOptions::new()

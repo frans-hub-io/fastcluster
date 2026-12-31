@@ -978,6 +978,7 @@ async fn the_database_must_have_the_certificate_that_the_url_asks_for() {
     let env = env_or_skip!();
     let base = env.database().await;
     let (server, database) = base.rsplit_once('/').unwrap();
+    let database = database.split('?').next().unwrap();
     let port = server.rsplit_once(':').unwrap().1;
     let ca = std::env::var("FASTCLUSTER_TEST_DATABASE_CA").unwrap();
     let other = std::env::var("FASTCLUSTER_TEST_OTHER_CA").unwrap();
@@ -994,6 +995,26 @@ async fn the_database_must_have_the_certificate_that_the_url_asks_for() {
         .await
         .unwrap();
     assert!(ssl);
+
+    // The administrator decides about TLS, not the driver.
+    for query in [
+        "",
+        "?sslmode=",
+        "?application_name=x",
+        "?sslrootcert=ca.crt",
+    ] {
+        let url = Sensitive::new(format!("{server}/{database}{query}"));
+        let refused = Db::connect(&url).await.expect_err(query).to_string();
+        assert!(refused.contains("does not name sslmode"), "{refused}");
+        assert!(refused.contains("?sslmode=verify-full"), "{refused}");
+        assert!(!refused.contains(database), "{refused}");
+    }
+    let plain = Db::connect(&Sensitive::new(base.clone())).await.unwrap();
+    let ssl: bool = sqlx::query_scalar("select ssl from pg_stat_ssl where pid = pg_backend_pid()")
+        .fetch_one(plain.pool())
+        .await
+        .unwrap();
+    assert!(!ssl);
 
     // A server that offers no TLS at all.
     let plain = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

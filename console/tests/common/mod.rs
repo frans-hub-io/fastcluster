@@ -260,7 +260,7 @@ impl Env {
             .await
             .unwrap();
         let (base, _) = self.database_url.rsplit_once('/').unwrap();
-        format!("{base}/{name}")
+        format!("{base}/{name}?sslmode=disable")
     }
 
     pub async fn app(&self) -> App {
@@ -293,7 +293,8 @@ impl Env {
         edit: impl FnOnce(&mut Config),
         faults: Faults,
     ) -> App {
-        let suffix = database.rsplit_once('/').unwrap().1.replace('_', "-");
+        let name = database.rsplit_once('/').unwrap().1;
+        let suffix = name.trim_end_matches("?sslmode=disable").replace('_', "-");
         let (pay, ship) = (format!("pay-{suffix}"), format!("ship-{suffix}"));
         let access = ACCESS.replace("PAY", &pay).replace("SHIP", &ship);
         let dir = std::env::temp_dir().join(unique("console-cfg"));

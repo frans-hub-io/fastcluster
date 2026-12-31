@@ -101,14 +101,15 @@ printf %s "$value" | kubectl -n fastcluster create secret generic console-databa
 printf 'Secret of the client: '; read -rs value
 printf %s "$value" | kubectl -n fastcluster create secret generic console-oidc --from-file=client-secret=/dev/stdin
 unset value
-openssl rand -hex 32 | kubectl -n fastcluster create secret generic console-webhook --from-file=key=/dev/stdin
+openssl rand -hex 32 | tr -d '\n' | kubectl -n fastcluster create secret generic console-webhook --from-file=key=/dev/stdin
 ```
 
 So the values are neither in a file nor in the history of the shell. The receiver of the webhook needs the same key:
-`kubectl -n fastcluster get secret console-webhook -o jsonpath='{.data.key}' | base64 -d`.
+`kubectl -n fastcluster get secret console-webhook -o jsonpath='{.data.key}' | base64 -d`. Both sides sign with exactly these 64 characters.
 
 The URL of the database is `postgres://<user>:<password>@<host>:5432/<database>?sslmode=verify-full`. The database is empty; the console
-makes its tables. With `verify-full` the console connects only over TLS and only to a server whose certificate names `<host>`. When a
+makes its tables. With `verify-full` the console connects only over TLS and only to a server whose certificate names `<host>`. It does not start with
+a URL without `sslmode`; for a connection without TLS write `disable`. When a
 private authority has signed that certificate, add the authority as PEM to the Secret with `--from-file=ca.crt=<file>` and end the URL
 with `&sslrootcert=/etc/fastcluster-console/database/ca.crt`.
 

@@ -31,7 +31,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
 | `server.authFailuresPerMinute` | 30 | Failed sign-ins and tokens per client address before the answer is 429. Valid ones always pass |
-| `database.urlFile` | | PostgreSQL URL. With `?sslmode=verify-full` the server needs a certificate for its host name, from a public authority or from the one in `sslrootcert=<file>` |
+| `database.urlFile` | | PostgreSQL URL. It has to name `sslmode`. With `?sslmode=verify-full` the server needs a certificate for its host name, from a public authority or from the one in `sslrootcert=<file>`. `disable` is a connection without TLS |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
 | `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |

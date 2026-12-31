@@ -116,7 +116,7 @@ fi
 
 export FASTCLUSTER_TEST_ADMIN_KUBECONFIG="$work/admin.kubeconfig"
 export FASTCLUSTER_TEST_CONSOLE_KUBECONFIG="$work/console.kubeconfig"
-export FASTCLUSTER_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$pg_port/postgres"
+export FASTCLUSTER_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$pg_port/postgres?sslmode=disable"
 export FASTCLUSTER_TEST_DATABASE_CA="$work/ca.crt"
 export FASTCLUSTER_TEST_OTHER_CA="$work/other.crt"
 
