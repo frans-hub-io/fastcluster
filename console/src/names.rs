@@ -6,13 +6,18 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use franshub_http::ApiError;
+use serde_json::json;
 use sqlx::PgConnection;
 use tokio::time::MissedTickBehavior;
 
+use crate::access::{CLUSTERS_ADMIN, Caller};
 use crate::app::AppState;
 use crate::config::dns_label;
 use crate::crd::{Owner, OwnerKind, VirtualCluster};
-use crate::service::name_of;
+use crate::error::{ErrorCode, error, not_found, unavailable};
+use crate::model;
+use crate::service::{detached, name_of, ownership_lock, refused};
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 const MAX_HOSTNAME: usize = 253;
@@ -56,6 +61,128 @@ pub async fn record<'a>(
         .execute(db)
         .await
         .map(|_| ())
+}
+
+/// Records the holder before a deletion, without the ownership lock. The request may have read the cluster long ago, so a
+/// name whose cluster is gone or whose account was released stays as it is.
+pub async fn record_before_deletion(
+    db: &mut PgConnection,
+    vc: &VirtualCluster,
+) -> sqlx::Result<()> {
+    sqlx::query("insert into console_names (name, holder) values ($1, $2) on conflict (name) do update set holder = excluded.holder where console_names.gone_at is null and console_names.holder is not null and console_names.holder <> excluded.holder")
+        .bind(name_of(vc))
+        .bind(holder_of(vc))
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+/// How many names of clusters that are gone this owner has, or `None` when the wanted one is among them, because using it
+/// again adds none. Needs the ownership lock and the names of all clusters.
+pub async fn reserved(
+    db: &mut PgConnection,
+    wanted: &str,
+    name: &str,
+    existing: &[&str],
+) -> sqlx::Result<Option<i64>> {
+    let (count, again): (i64, bool) = sqlx::query_as(concat!(
+        "select count(*), coalesce(bool_or(name = $2), false) from console_names where holder = $1 and name <> all($3) and coalesce(gone_at, now()) > now() - ",
+        kept_for!()
+    ))
+    .bind(wanted)
+    .bind(name)
+    .bind(existing)
+    .fetch_one(db)
+    .await?;
+    Ok((!again).then_some(count))
+}
+
+/// The time to show: the full hour after it, so that nobody learns exactly when a cluster of somebody else ended.
+pub fn shown(at: DateTime<Utc>) -> DateTime<Utc> {
+    let seconds = at.timestamp() + i64::from(at.timestamp_subsec_nanos() > 0);
+    DateTime::from_timestamp((seconds + 3599).div_euclid(3600) * 3600, 0).unwrap_or(at)
+}
+
+fn failed(e: sqlx::Error) -> ApiError {
+    tracing::error!(error = %e, "reading the names of clusters failed");
+    unavailable("the list of cluster names")
+}
+
+fn reserved_name(name: String, holder: Option<&str>, at: DateTime<Utc>) -> model::ReservedName {
+    let (kind, rest) = holder.and_then(|h| h.split_once('/')).unzip();
+    let (owner_kind, team, owner) = match (kind, rest) {
+        (Some("User"), Some(n)) => (Some(OwnerKind::User), None, Some(n)),
+        (Some("Team"), Some(n)) => (Some(OwnerKind::Team), Some(n), Some(n)),
+        (Some("Robot"), Some(n)) => {
+            let (team, n) = n.split_once('/').unwrap_or_default();
+            (Some(OwnerKind::Robot), Some(team), Some(n))
+        }
+        _ => (None, None, None),
+    };
+    model::ReservedName {
+        name,
+        owner: owner.map(Into::into),
+        owner_kind,
+        team: team.map(Into::into),
+        free_at: shown(at),
+    }
+}
+
+/// The names that nobody but their last owner can use now.
+pub async fn list(s: &AppState, caller: &Caller) -> Result<model::ReservedNameList, ApiError> {
+    caller.require(CLUSTERS_ADMIN)?;
+    let rows: Vec<(String, Option<String>, DateTime<Utc>)> = sqlx::query_as(concat!(
+        "select name, holder, gone_at + ",
+        kept_for!(),
+        " from console_names where gone_at > now() - ",
+        kept_for!(),
+        " order by gone_at desc, name"
+    ))
+    .fetch_all(s.db.pool())
+    .await
+    .map_err(failed)?;
+    let items = rows
+        .into_iter()
+        .map(|(name, holder, at)| reserved_name(name, holder.as_deref(), at))
+        .collect();
+    Ok(model::ReservedNameList { items })
+}
+
+/// Lets everybody use the name of a cluster that is gone.
+pub async fn free(s: AppState, caller: Caller, name: String) -> Result<(), ApiError> {
+    detached(async move {
+        let result = free_inner(&s, &caller, &name).await;
+        refused(&s, &caller, "cluster.name.free", Some(&name), result).await
+    })
+    .await
+}
+
+async fn free_inner(s: &AppState, caller: &Caller, name: &str) -> Result<(), ApiError> {
+    caller.require(CLUSTERS_ADMIN)?;
+    let mut lock = ownership_lock(s).await?;
+    let all = s.clusters.live_list().await?;
+    if all.iter().any(|vc| name_of(vc) == name) {
+        return Err(error(
+            ErrorCode::Conflict,
+            "a cluster with this name exists; its name can be freed when the cluster is gone",
+        ));
+    }
+    let holder: Option<Option<String>> = sqlx::query_scalar(concat!(
+        "delete from console_names where name = $1 and coalesce(gone_at, now()) > now() - ",
+        kept_for!(),
+        " returning holder"
+    ))
+    .bind(name)
+    .fetch_optional(&mut *lock)
+    .await
+    .map_err(failed)?;
+    let holder = holder.ok_or_else(|| not_found("reserved name"))?;
+    let detail = json!({"holder": holder});
+    s.audit
+        .record(caller, "cluster.name.free", Some(name), detail)
+        .await
+        .map_err(|_| unavailable("the audit log"))?;
+    lock.commit().await.map_err(failed)
 }
 
 /// When a name without a cluster is free for this owner; `None` when it is free now. Needs the ownership lock and its
@@ -167,8 +294,8 @@ pub async fn run(s: AppState) {
 }
 
 /// Whether an application of this cluster can have the host name: `<cluster>.<domain>` or `<label>--<cluster>.<domain>`.
-pub fn is_hostname_of(hostname: &str, cluster: &str) -> bool {
-    let Some((first, domain)) = hostname.split_once('.') else {
+pub fn is_hostname_of(hostname: &str, cluster: &str, domain: &str) -> bool {
+    let Some((first, rest)) = hostname.split_once('.') else {
         return false;
     };
     let label = first
@@ -178,23 +305,24 @@ pub fn is_hostname_of(hostname: &str, cluster: &str) -> bool {
         && label
         && dns_label(first)
         && !first.starts_with("xn--")
-        && domain.split('.').all(dns_label)
+        && rest == domain
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DOMAIN: &str = "apps.example.com";
+
     #[test]
     fn a_host_name_belongs_to_its_cluster() {
         for good in [
             "demo.apps.example.com",
             "web--demo.apps.example.com",
-            "a-b--demo.example",
+            "a-b--demo.apps.example.com",
         ] {
-            assert!(is_hostname_of(good, "demo"), "{good}");
+            assert!(is_hostname_of(good, "demo", DOMAIN), "{good}");
         }
-        let long = format!("demo.{}example.com", "a.".repeat(130));
         for bad in [
             "",
             "demo",
@@ -215,10 +343,18 @@ mod tests {
             "user@demo.example.com",
             "demo.ex ample.com",
             "demo.ex\u{430}mple.com",
-            long.as_str(),
+            "demo.evil.example",
+            "demo.apps.example.com.evil.example",
+            "demo.x.apps.example.com",
         ] {
-            assert!(!is_hostname_of(bad, "demo"), "{bad}");
+            assert!(!is_hostname_of(bad, "demo", DOMAIN), "{bad}");
+            let below = bad.replace(".example.com", ".apps.example.com");
+            assert!(!is_hostname_of(&below, "demo", DOMAIN), "{below}");
         }
+        assert!(!is_hostname_of("demo.example.com", "demo", DOMAIN));
+        assert!(!is_hostname_of("127.0.0.1", "127", DOMAIN));
+        let long = "a.".repeat(130) + "example";
+        assert!(!is_hostname_of(&format!("demo.{long}"), "demo", &long));
     }
 
     #[test]
@@ -231,5 +367,18 @@ mod tests {
         ];
         assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), 4);
         assert_eq!(all[0], holder(&Owner::user("ci"), None));
+    }
+
+    #[test]
+    fn a_time_is_shown_as_the_next_full_hour() {
+        for (at, want) in [
+            ("2026-03-09T10:00:00Z", "2026-03-09T10:00:00Z"),
+            ("2026-03-09T10:00:00.5Z", "2026-03-09T11:00:00Z"),
+            ("2026-03-09T10:00:01Z", "2026-03-09T11:00:00Z"),
+            ("2026-03-09T23:59:59Z", "2026-03-10T00:00:00Z"),
+        ] {
+            let time = |t: &str| t.parse::<DateTime<Utc>>().unwrap();
+            assert_eq!(shown(time(at)), time(want), "{at}");
+        }
     }
 }

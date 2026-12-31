@@ -13,7 +13,7 @@ use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
 use crate::guard::{ClientAddr, ClientKnown};
 use crate::model::*;
-use crate::{logins, people, robots, service, tokens, usage};
+use crate::{logins, names, people, robots, service, tokens, usage};
 
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
@@ -486,6 +486,29 @@ pub async fn release_name(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/names", tag = "names",
+    description = "The names of deleted clusters that are still reserved for their last owner, the newest first. Needs clusters:admin.",
+    responses((status = 200, body = ReservedNameList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn list_names(
+    State(s): State<AppState>,
+    caller: Caller,
+) -> ApiResult<ApiJson<ReservedNameList>> {
+    names::list(&s, &caller).await.map(ApiJson)
+}
+
+#[utoipa::path(delete, path = "/api/v1/names/{name}", tag = "names",
+    description = "Frees the reserved name of a deleted cluster, so that everybody can use it at once. Visitors of its old applications can then arrive at those of the next cluster. It is audited and fails when that is not possible. Needs clusters:admin.",
+    params(("name" = String, Path)),
+    responses((status = 204, description = "Free"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, description = "The name is not reserved", body = ErrorBody), (status = 409, description = "conflict: a cluster with this name exists", body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn free_name(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    names::free(s, caller, name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(get, path = "/api/v1/usage", tag = "usage",
     description = "Limit, granted and used. Used is the sum of the limits of running Pods and of requested storage, not a measurement. scope is me (default; for a robot its team), owner:<name>, team:<name> or all. Everybody sees me; a member sees the totals of a team, and with usage:read in the team also its members and clusters; everything else needs usage:read granted globally. A scope the caller may not see answers 404.",
     params(UsageQuery),
@@ -565,6 +588,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/people", get(list_people))
         .route("/api/v1/people/{name}/access", delete(end_access))
         .route("/api/v1/people/{name}/account", delete(release_name))
+        .route("/api/v1/names", get(list_names))
+        .route("/api/v1/names/{name}", delete(free_name))
         .route("/api/v1/usage", get(usage_report))
         .route("/api/v1/teams", get(list_teams))
         .route("/api/v1/audit", get(audit_log))

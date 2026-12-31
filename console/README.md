@@ -41,6 +41,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `notifications.webhook.secretFile` | required with `url` | The key for the signature, at least 32 characters. Read again for every message |
 | `notifications.webhook.caFile` | none | A further certificate authority for the receiver. In the chart `console.notifications.webhook` has `url`, `existingSecret`, `key` and `caKey` |
 | `log.format` | `json` | or `text` |
+| `applications.domain` | none | The domain of application addresses, as the operator has it. Only host names of a cluster directly below it are shown. `server.publicUrl` must not be inside it |
 | `profiles[]` | required | `name`, `description`, `budget` (`cpu`, `memory`, `storage`, `ephemeralStorage`, `pods`), `maxAge` (the cluster is deleted at this age), `idleTimeout` (optional, at most `maxAge`; the cluster is deleted earlier when nobody uses it for so long), `versions`, `podSecurity` |
 | `profiles[].storageClasses` | empty | `name` and `default` of the host StorageClasses that the cluster may use. Needed when `budget.storage` is not `0`; without a class no volume can be created. Without a default class every claim has to name one |
 | `profiles[].volumes` | `Delete` | Volumes and the database are deleted with the cluster. `Retain` is refused, because kept volumes count against no limit |
@@ -49,6 +50,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `limits.clustersPerOwner`, `limits.totalPerOwner` | required | Count, and CPU, memory and storage over all clusters of one owner |
 | `limits.clustersPerTeam`, `limits.totalPerTeam` | `0` | The same over all clusters of one team. Needed when a binding names a team that `limits.teams` does not |
 | `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
+| `limits.reservedNamesPerOwner` | `200` | How many names of deleted clusters one person, team or robot keeps for seven days. At the bound the owner gets no further name |
 | `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use axum::http::Method;
 use chrono::{DateTime, Utc};
 use common::*;
+use fastcluster_console::config::Config;
 use fastcluster_console::crd::VirtualCluster;
 use fastcluster_console::names;
 use kube::api::{Api, Patch};
@@ -72,6 +73,7 @@ fn kept(r: &Resp, secrets: &[&str]) -> DateTime<Utc> {
     let details = r.body["details"].as_object().unwrap();
     assert_eq!(details.len(), 1, "{}", r.text);
     let free: DateTime<Utc> = details["freeAt"].as_str().unwrap().parse().unwrap();
+    assert_eq!(free.timestamp() % 3600, 0, "{free}");
     let message = r.body["message"].as_str().unwrap();
     let day = free.format("%Y-%m-%d %H:%M UTC").to_string();
     assert!(message.contains(&day), "{message}");
@@ -105,7 +107,7 @@ async fn a_name_stays_with_its_last_owner_for_seven_days_on_every_replica() {
     let left = free - Utc::now();
     assert!(
         left > chrono::Duration::minutes(7 * 24 * 60 - 1)
-            && left <= chrono::Duration::minutes(7 * 24 * 60 + 1),
+            && left <= chrono::Duration::minutes(7 * 24 * 60 + 60),
         "{left}"
     );
     for app in [&one, &two] {
@@ -366,7 +368,7 @@ async fn addresses_and_refusals_from_the_status_are_checked_and_marked() {
             .await;
     };
     let r = app.get(&path, &ann).await;
-    let none = json!({"hostnames": [], "count": 0});
+    let none = json!({"hostnames": [], "count": 0, "domain": "apps.example.com"});
     assert_eq!(r.body["applications"], none, "{}", r.text);
     assert_eq!(r.body["refused"], json!([]));
 
@@ -377,7 +379,7 @@ async fn addresses_and_refusals_from_the_status_are_checked_and_marked() {
     let field = "spec.containers[*].ports[*].hostPort";
     write(json!({
         "routing": {"count": 25, "hostnames": [
-            good[0], "other.apps.example.com", "javascript:alert(1)", "<img src=x onerror=alert(1)>",
+            good[0], format!("{name}.evil.example"), format!("web--{name}.example.com"), "other.apps.example.com", "javascript:alert(1)", "<img src=x onerror=alert(1)>",
             format!("{name}.apps.example.com/path"), format!("xn--{name}.apps.example.com"), good[1],
         ]},
         "refused": [
@@ -389,7 +391,7 @@ async fn addresses_and_refusals_from_the_status_are_checked_and_marked() {
     }))
     .await;
     let r = app.get(&path, &ann).await;
-    let applications = json!({"hostnames": good, "count": 25});
+    let applications = json!({"hostnames": good, "count": 25, "domain": "apps.example.com"});
     assert_eq!(r.body["applications"], applications, "{}", r.text);
     let refused = r.body["refused"].as_array().unwrap().clone();
     assert_eq!(refused.len(), 2, "{}", r.text);
@@ -431,9 +433,231 @@ async fn addresses_and_refusals_from_the_status_are_checked_and_marked() {
     assert_eq!(r.status, 404);
     assert!(!r.text.contains("apps.example.com"), "{}", r.text);
 
+    // A console that does not know the domain can check no host name, so it shows none.
+    let unaware = |c: &mut Config| c.applications.domain = None;
+    let blind = env.replica_with(&app.database, &app.idp, unaware).await;
+    blind.cached(&[&name]).await;
+    let r = blind.get(&path, &ann).await;
+    let none = json!({"hostnames": [], "count": 25, "domain": null});
+    assert_eq!(r.body["applications"], none, "{}", r.text);
+
     // Without a Gateway in the spec an old status shows no address.
     let patch = Patch::Merge(json!({"spec": {"routing": {"gateway": "None"}}}));
     kubectl_patch(&app, &name, patch).await;
     let r = app.get(&path, &ann).await;
     assert_eq!(r.body["applications"], Value::Null, "{}", r.text);
+}
+
+/// The refusal at the bound, which is not about the name.
+fn full(r: &Resp, of: &str) {
+    assert_eq!((r.status, code(r)), (409, "limit_exceeded"), "{}", r.text);
+    let details = json!({"limit": "reservedNames", "max": "2", "used": "2", "of": of});
+    assert_eq!(r.body["details"], details, "{}", r.text);
+}
+
+#[tokio::test]
+async fn an_owner_with_many_reserved_names_gets_no_further_one_until_one_is_free() {
+    let env = env_or_skip!();
+    let few = |c: &mut Config| c.limits.reserved_names_per_owner = 2;
+    let app = env.app_with(few, Default::default()).await;
+    let ann_name = unique("ann");
+    let ann = app.idp.jwt(&ann_name, &["dev", "pay"]);
+    let ben = app.idp.jwt(&unique("ben"), &["dev", "pay"]);
+    let root = app.idp.jwt(&unique("root"), &["ops"]);
+    let names = [unique("one"), unique("two")];
+    for name in &names {
+        assert_eq!(app.create(&ann, name).await.status, 201);
+    }
+    // Clusters that exist do not count, and at the bound a deletion still works.
+    let third = unique("three");
+    assert_eq!(app.create(&ann, &third).await.status, 201);
+    for name in &names {
+        assert_eq!(app.delete(&ann, name).await.status, 202);
+        gone(&[&app], name).await;
+    }
+    let of = format!("owner:{ann_name}");
+    let fourth = unique("four");
+    full(&app.create(&ann, &fourth).await, &of);
+    assert!(clusters(&app).get_opt(&fourth).await.unwrap().is_none());
+    assert_eq!(app.delete(&ann, &third).await.status, 202);
+    gone(&[&app], &third).await;
+
+    // No reservation has ended early, and another owner is not affected.
+    for name in names.iter().chain([&third]) {
+        kept(&app.create(&ben, name).await, &[&ann_name]);
+    }
+    assert_eq!(app.create(&ben, &fourth).await.status, 201);
+    let team = json!({"kind": "User", "name": ann_name});
+    let r = app.give(&root, &fourth, team).await;
+    assert_eq!((r.status, code(&r)), (409, "limit_exceeded"), "{}", r.text);
+    // A name of the owner adds none.
+    let r = app.create(&ann, &names[0]).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    // The team of the person has its own count.
+    let body = json!({"name": unique("team"), "profile": "small", "team": app.pay, "owner": {"kind": "Team"}});
+    let r = app.post("/api/v1/clusters", &ann, body).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+
+    full(&app.create(&ann, &unique("five")).await, &of);
+    let r = app
+        .call(
+            Method::DELETE,
+            &format!("/api/v1/names/{third}"),
+            &root,
+            None,
+        )
+        .await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    assert_eq!(app.create(&ann, &unique("five")).await.status, 201);
+}
+
+#[tokio::test]
+async fn an_administrator_frees_a_name_and_nobody_else_does() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann_name = unique("ann");
+    let ann = app.idp.jwt(&ann_name, &["dev", "pay", "pay-lead"]);
+    let ben = app.idp.jwt(&unique("ben"), &["dev"]);
+    let root = app.idp.jwt(&unique("root"), &["ops"]);
+    let name = unique("wanted");
+    let path = format!("/api/v1/names/{name}");
+    let free = async |token: &str| app.call(Method::DELETE, &path, token, None).await;
+    let r = free(&root).await;
+    assert_eq!((r.status, code(&r)), (404, "not_found"), "{}", r.text);
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    let r = free(&root).await;
+    assert_eq!((r.status, code(&r)), (409, "conflict"), "{}", r.text);
+    kubectl_delete(&[&app], &name).await;
+    names::look(&app.state).await.unwrap();
+
+    let list = async |token: &str| app.get("/api/v1/names", token).await;
+    let r = list(&root).await;
+    let items = r.body["items"].as_array().unwrap();
+    let mine = items.iter().find(|i| i["name"] == *name).unwrap();
+    let until = kept(&app.create(&ben, &name).await, &[&ann_name]);
+    assert_eq!(
+        *mine,
+        json!({"name": name, "owner": ann_name, "ownerKind": "User", "team": null, "freeAt": until})
+    );
+    for token in [&ann, &ben] {
+        for r in [list(token).await, free(token).await] {
+            assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
+        }
+    }
+    kept(&app.create(&ben, &name).await, &[&ann_name]);
+
+    let r = free(&root).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    let events = app.audit_events("cluster.name.free").await;
+    let event = events.iter().find(|e| e.to_string().contains(&name));
+    let event = event.unwrap().to_string();
+    assert!(event.contains(&format!("User/{ann_name}")), "{event}");
+    assert_eq!(free(&root).await.status, 404);
+    assert_eq!(app.create(&ben, &name).await.status, 201);
+}
+
+#[tokio::test]
+async fn a_name_stays_reserved_when_its_release_cannot_be_recorded() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann_name = unique("ann");
+    let ann = app.idp.jwt(&ann_name, &["dev"]);
+    let root = app.idp.jwt(&unique("root"), &["ops"]);
+    let name = unique("audited");
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    kubectl_delete(&[&app], &name).await;
+    names::look(&app.state).await.unwrap();
+    app.break_audit().await;
+    let path = format!("/api/v1/names/{name}");
+    let r = app.call(Method::DELETE, &path, &root, None).await;
+    assert_eq!((r.status, code(&r)), (503, "unavailable"), "{}", r.text);
+    let holder = Some(format!("User/{ann_name}"));
+    assert_eq!(known(&app, &name).await, Some((holder, true)));
+}
+
+#[tokio::test]
+async fn an_owner_at_the_limit_learns_nothing_about_the_names_of_others() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann = app.idp.jwt(&unique("ann"), &["dev"]);
+    let ben = app.idp.jwt(&unique("ben"), &["dev"]);
+    let (ended, used) = (unique("ended"), unique("used"));
+    for name in [&ended, &used] {
+        assert_eq!(app.create(&ann, name).await.status, 201);
+    }
+    kubectl_delete(&[&app], &ended).await;
+    let own: Vec<String> = (0..3).map(|_| unique("own")).collect();
+    for name in &own {
+        assert_eq!(app.create(&ben, name).await.status, 201);
+    }
+    let mut answers = Vec::new();
+    for name in [&ended, &used, &unique("never")] {
+        let r = app.create(&ben, name).await;
+        assert_eq!((r.status, code(&r)), (409, "limit_exceeded"), "{}", r.text);
+        answers.push(r.text);
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    // A repeated request for a cluster of the caller still finds it.
+    let r = app.create(&ben, &own[0]).await;
+    assert_eq!((r.status, code(&r)), (409, "already_yours"), "{}", r.text);
+}
+
+#[tokio::test]
+async fn a_deletion_that_took_long_changes_nothing_about_a_name_that_is_gone() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann_name = unique("ann");
+    app.idp.sign_in(&app, &ann_name, &["dev"]).await;
+    let ann = app.idp.jwt(&ann_name, &["dev", "pay"]);
+    let root = app.idp.jwt(&unique("root"), &["ops"]);
+    let name = unique("slow");
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    let read = clusters(&app).get(&name).await.unwrap();
+    kubectl_delete(&[&app], &name).await;
+    names::look(&app.state).await.unwrap();
+    let mut db = app.state.db.pool().acquire().await.unwrap();
+    names::record_before_deletion(&mut db, &read).await.unwrap();
+    let holder = Some(format!("User/{ann_name}"));
+    assert_eq!(known(&app, &name).await, Some((holder, true)));
+
+    // The cluster had another owner after the request read it.
+    let given = unique("given");
+    assert_eq!(app.create_in(&ann, &given, &app.pay).await.status, 201);
+    let before = clusters(&app).get(&given).await.unwrap();
+    let r = app.give(&ann, &given, json!({"kind": "Team"})).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    kubectl_delete(&[&app], &given).await;
+    names::look(&app.state).await.unwrap();
+    names::record_before_deletion(&mut db, &before)
+        .await
+        .unwrap();
+    let team = Some(format!("Team/{}", app.pay));
+    assert_eq!(known(&app, &given).await, Some((team, true)));
+
+    let path = format!("/api/v1/people/{ann_name}/account");
+    let r = app.call(Method::DELETE, &path, &root, None).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    app.sql("update console_names set gone_at = null").await;
+    names::record_before_deletion(&mut db, &read).await.unwrap();
+    assert_eq!(known(&app, &name).await, Some((None, false)));
+}
+
+#[tokio::test]
+async fn the_record_of_a_creation_says_what_the_cluster_may_reach() {
+    let env = env_or_skip!();
+    let app = env.app().await;
+    let ann = app.idp.jwt(&unique("ann"), &["dev"]);
+    let name = unique("recorded");
+    assert_eq!(app.create(&ann, &name).await.status, 201);
+    let events = app.audit_events("cluster.create").await;
+    let event = events.iter().find(|e| e.to_string().contains(&name));
+    let text = event.unwrap().to_string();
+    for part in [
+        r#""internet":false"#,
+        r#""cidr":"198.51.100.0/24""#,
+        r#""endPort":8099"#,
+        r#""gateway":"Shared""#,
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
 }

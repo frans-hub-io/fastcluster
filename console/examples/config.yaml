@@ -9,6 +9,8 @@ access:
   file: /etc/fastcluster-console/access.yaml
 credentials:
   keyFile: /etc/fastcluster-console/credential-key/key.pem
+applications:
+  domain: apps.example.com
 tokens:
   maxDays: 90
 audit:

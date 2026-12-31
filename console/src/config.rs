@@ -27,6 +27,8 @@ pub struct Config {
     #[serde(default)]
     pub credentials: Credentials,
     #[serde(default)]
+    pub applications: Applications,
+    #[serde(default)]
     pub tokens: Tokens,
     #[serde(default)]
     pub audit: Audit,
@@ -110,6 +112,13 @@ pub struct Access {
 pub struct Credentials {
     /// The key of the operator that signs credentials for virtual clusters.
     pub key_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Applications {
+    /// The domain of application addresses that the operator has. Without it the console shows no address.
+    pub domain: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -243,9 +252,16 @@ pub struct Limits {
     pub total_per_team: TotalLimits,
     #[serde(default)]
     pub teams: BTreeMap<String, TeamLimit>,
+    /// How many names of deleted clusters one person, team or robot keeps before it gets no further name.
+    #[serde(default = "reserved_names")]
+    pub reserved_names_per_owner: u32,
     /// Refuses a cluster without a team, for everybody.
     #[serde(default)]
     pub require_team: bool,
+}
+
+fn reserved_names() -> u32 {
+    200
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -390,6 +406,17 @@ impl Config {
         if u.path() != "/" || u.query().is_some() || !u.username().is_empty() {
             bail!("server.publicUrl: must be an origin without path, query or credentials");
         }
+        if let Some(domain) = &self.applications.domain {
+            if !dns_subdomain(domain) {
+                bail!("applications.domain: is not a domain");
+            }
+            let host = u.host_str().unwrap_or_default().trim_end_matches('.');
+            if format!(".{host}").ends_with(&format!(".{domain}")) {
+                bail!(
+                    "server.publicUrl: must not be inside applications.domain, because a cluster could have the same address"
+                );
+            }
+        }
         if self.server.request_timeout_seconds == 0 || self.server.max_concurrent_requests == 0 {
             bail!("server: the request timeout and concurrency limit must be positive");
         }
@@ -479,6 +506,9 @@ impl Config {
         not_negative(&t.cpu, "limits.totalPerTeam.cpu")?;
         not_negative(&t.memory, "limits.totalPerTeam.memory")?;
         not_negative(&t.storage, "limits.totalPerTeam.storage")?;
+        if self.limits.reserved_names_per_owner == 0 {
+            bail!("limits.reservedNamesPerOwner: at least 1");
+        }
         for (team, l) in &self.limits.teams {
             let at = format!("limits.teams.{team}");
             if !dns_label(team) {
@@ -748,5 +778,32 @@ mod tests {
         assert!(c.validate_teams(&BTreeSet::new()).is_err());
         c.validate_teams(&BTreeSet::from(["payments".into()]))
             .unwrap();
+    }
+
+    #[test]
+    fn the_console_is_not_below_the_domain_of_applications() {
+        let check = |host: &str, domain: &str| {
+            let c: Config = serde_yaml_ng::from_str(&format!(
+                "{{server: {{publicUrl: 'https://{host}'}}, access: {{file: x}}, applications: {{domain: '{domain}'}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}, egress: {{internet: true}}}}]}}"
+            ))
+            .unwrap();
+            c.validate().map_err(|e| e.to_string())
+        };
+        for good in ["console.example.com", "myapps.example.com"] {
+            check(good, "apps.example.com").unwrap();
+        }
+        for bad in [
+            "apps.example.com",
+            "console.apps.example.com",
+            "console.apps.example.com.",
+            "a.b.apps.example.com:8443",
+        ] {
+            let e = check(bad, "apps.example.com").unwrap_err();
+            assert!(e.contains("must not be inside applications.domain"), "{e}");
+        }
+        for bad in ["", "Apps.example.com", "*.example.com", "a..b"] {
+            let e = check("console.example.com", bad).unwrap_err();
+            assert!(e.contains("is not a domain"), "{e}");
+        }
     }
 }

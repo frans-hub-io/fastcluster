@@ -1258,6 +1258,124 @@
         }
       }
     },
+    "/api/v1/names": {
+      "get": {
+        "tags": [
+          "names"
+        ],
+        "description": "The names of deleted clusters that are still reserved for their last owner, the newest first. Needs clusters:admin.",
+        "operationId": "list_names",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReservedNameList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/names/{name}": {
+      "delete": {
+        "tags": [
+          "names"
+        ],
+        "description": "Frees the reserved name of a deleted cluster, so that everybody can use it at once. Visitors of its old applications can then arrive at those of the next cluster. It is audited and fails when that is not possible. Needs clusters:admin.",
+        "operationId": "free_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Free"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not reserved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: a cluster with this name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/people": {
       "get": {
         "tags": [
@@ -2120,7 +2238,7 @@
       },
       "Applications": {
         "type": "object",
-        "description": "The host names of routes that the Gateway has accepted, at most 20, and how many there are.",
+        "description": "The host names of routes that the Gateway has accepted, at most 20, how many there are, and the domain that they are\ndirectly below. Without a domain in the configuration of the console there are no host names.",
         "required": [
           "hostnames",
           "count"
@@ -2129,6 +2247,12 @@
           "count": {
             "type": "integer",
             "format": "int32"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "hostnames": {
             "type": "array",
@@ -3477,6 +3601,60 @@
           },
           "kind": {
             "type": "string"
+          }
+        }
+      },
+      "ReservedName": {
+        "type": "object",
+        "description": "The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released.",
+        "required": [
+          "name",
+          "freeAt"
+        ],
+        "properties": {
+          "freeAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "From this time on everybody can use the name."
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerKind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OwnerKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReservedNameList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReservedName"
+            }
           }
         }
       },

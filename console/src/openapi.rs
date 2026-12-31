@@ -70,6 +70,8 @@ impl Modify for Security {
         api::list_people,
         api::end_access,
         api::release_name,
+        api::list_names,
+        api::free_name,
         api::usage_report,
         api::list_teams,
         api::audit_log,

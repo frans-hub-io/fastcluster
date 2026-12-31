@@ -55,6 +55,10 @@ notifications:
     {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Values.appGateway.listener }}
+applications:
+  domain: {{ .Values.appGateway.domain | quote }}
+{{- end }}
 profiles:
   {{- toYaml .Values.console.profiles | nindent 2 }}
 limits:

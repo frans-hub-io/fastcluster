@@ -79,3 +79,34 @@ func TestChartRefusesNestedDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestChartRefusesAConsoleInsideADomainOfClusters(t *testing.T) {
+	if _, err := os.ReadFile("../../charts/fastcluster/templates/deployment.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	for host, allowed := range map[string]bool{
+		"console.example.com": true, "myapps.example.com": true, "console.example.com:8443": true,
+		"apps.example.com": false, "console.apps.example.com": false, "Console.Apps.example.com:8443": false, "console.apps.example.com.": false,
+		"api.example.com": false, "console.api.example.com": false, "a.b.api.example.com": false,
+	} {
+		out, err := exec.CommandContext(t.Context(), "helm", "template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.37.0", "--show-only", "templates/deployment.yaml",
+			"--set", "apiGateway.listener=gateways/shared/api,apiGateway.domain=api.example.com,apiGateway.pods=gateways/app=proxy",
+			"--set", "appGateway.listener=gateways/shared/apps,appGateway.domain=apps.example.com,appGateway.pods=gateways/app=proxy",
+			"--set", "console.enabled=true,console.database.existingSecret=database,console.oidc.existingSecret=oidc,console.oidc.issuer=https://idp.example.com,console.oidc.clientId=console",
+			"--set", "console.access[0].subject=group:developers,console.access[0].role=developer,console.access[0].global=true",
+			"--set", "console.publicUrl=https://"+host).CombinedOutput()
+		if (err == nil) != allowed || !allowed && !strings.Contains(string(out), "console.publicUrl must be separate") {
+			t.Errorf("%s: %v\n%.300s", host, err, out)
+		}
+	}
+}
+
+func TestConsoleKnowsTheDomainOfApplications(t *testing.T) {
+	const want = "applications:\n      domain: \"apps.example.com\""
+	if strings.Contains(consoleTemplate(t), "applications:\n") {
+		t.Error("a domain is configured although the values name none")
+	}
+	if out := consoleTemplate(t, "appGateway.listener=gateways/shared/apps", "appGateway.domain=apps.example.com", "appGateway.pods=gateways/app=proxy"); !strings.Contains(out, want) {
+		t.Errorf("the configuration has no %q", want)
+	}
+}

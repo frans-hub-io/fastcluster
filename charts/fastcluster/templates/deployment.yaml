@@ -68,6 +68,13 @@ spec:
             {{- if not (hasPrefix "https://" .Values.console.publicUrl) }}
             {{- fail "console.publicUrl must start with https://: virtual API servers accept the credentials of the console only from an https issuer" }}
             {{- end }}
+            {{- $host := printf ".%s" ((urlParse .Values.console.publicUrl).hostname | lower | trimSuffix ".") }}
+            {{- range $key := list "apiGateway" "appGateway" }}
+            {{- $gateway := index $.Values $key }}
+            {{- if and $gateway.listener (hasSuffix (printf ".%s" $gateway.domain) $host) }}
+            {{- fail (printf "the host of console.publicUrl must be separate from %s.domain: a cluster could have the same name below it" $key) }}
+            {{- end }}
+            {{- end }}
             - --console-url={{ .Values.console.publicUrl }}
             - --console-lease=fastcluster-console
             {{- end }}

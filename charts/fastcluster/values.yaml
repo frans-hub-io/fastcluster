@@ -89,6 +89,7 @@ console:
       memory: 40Gi
       storage: 100Gi
     teams: {}
+    reservedNamesPerOwner: 200
     requireTeam: false
   hostCapacity: true
   otlpEndpoint: ""

@@ -312,6 +312,8 @@ server:
 access:
   file: {dir}/access.yaml
   staticTokensFile: {dir}/tokens
+applications:
+  domain: apps.example.com
 profiles:
   - name: small
     budget: {{cpu: "1", memory: 1Gi, storage: 1Gi, pods: 10}}

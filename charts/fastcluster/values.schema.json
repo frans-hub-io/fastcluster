@@ -547,6 +547,10 @@
               "type": "integer",
               "minimum": 0
             },
+            "reservedNamesPerOwner": {
+              "type": "integer",
+              "minimum": 1
+            },
             "totalPerOwner": {
               "type": "object",
               "additionalProperties": false,

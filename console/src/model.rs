@@ -140,11 +140,13 @@ pub struct Condition {
     pub last_transition_time: Option<String>,
 }
 
-/// The host names of routes that the Gateway has accepted, at most 20, and how many there are.
+/// The host names of routes that the Gateway has accepted, at most 20, how many there are, and the domain that they are
+/// directly below. Without a domain in the configuration of the console there are no host names.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Applications {
     pub hostnames: Vec<String>,
     pub count: i32,
+    pub domain: Option<String>,
 }
 
 /// A field that the host refuses now, on how many objects of the kind, and what to do about it.
@@ -585,6 +587,23 @@ pub struct Person {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PersonList {
     pub items: Vec<Person>,
+}
+
+/// The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReservedName {
+    pub name: String,
+    pub owner: Option<String>,
+    pub owner_kind: Option<OwnerKind>,
+    pub team: Option<String>,
+    /// From this time on everybody can use the name.
+    pub free_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReservedNameList {
+    pub items: Vec<ReservedName>,
 }
 
 /// tokens counts those of the person; robotTokens are those that the person created for robots.

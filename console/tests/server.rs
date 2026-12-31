@@ -2,6 +2,7 @@ mod common;
 
 use axum::http::{Method, header};
 use common::*;
+use fastcluster_console::config::Config;
 use serde_json::{Value, json};
 
 fn code(r: &Resp) -> &str {
@@ -11,7 +12,9 @@ fn code(r: &Resp) -> &str {
 #[tokio::test]
 async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
     let env = env_or_skip!();
-    let app = env.app().await;
+    // Every route is tried with a wrong token.
+    let many = |c: &mut Config| c.server.auth_failures_per_minute = 100;
+    let app = env.app_with(many, Default::default()).await;
     let doc: Value = serde_json::from_str(&fastcluster_console::openapi::json()).unwrap();
     let mut seen = 0;
     // A program without a token starts here. tests/cli.rs checks what these two refuse.
@@ -39,7 +42,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 29);
+    assert_eq!(seen, 31);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
