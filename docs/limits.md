@@ -1,6 +1,6 @@
 # What is not supported
 
-What version 1 does not do, so that you find it here and not by surprise. [conformance.md](conformance.md) has the results of the
+What version 1 does not do, so that you find it here and not by surprise. [The conformance page](conformance.md) has the results of the
 upstream Kubernetes tests.
 
 ## For developers
@@ -29,12 +29,12 @@ A cluster is for one group of people who trust each other: everybody who may con
 
 | Not supported | Remark |
 |---|---|
-| Continuing a cluster from a restored database, or moving its volumes to another cluster | A cluster whose database is not the known one after an accident stays paused until the known one is back or you delete the cluster. See [operations.md](operations.md) |
+| Continuing a cluster from a restored database, or moving its volumes to another cluster | A cluster whose database is not the known one after an accident stays paused until the known one is back or you delete the cluster. See [the operation guide](operations.md) |
 | A control plane with more than one API server | It is away for about a minute during an update or the loss of its node. Pods go on |
 | Several host clusters, own nodes for a cluster outside the host, sleeping clusters, billing | |
 | Network plugins other than Cilium | Not tested |
 | A Gateway inside the network plugin or on the network of the nodes | Standard policies cannot name its proxies |
-| Mutating webhooks that add finalizers or owners to objects in the namespaces `vc-*` | Such Pods are refused, see [host-requirements.md](host-requirements.md) |
+| Mutating webhooks that add finalizers or owners to objects in the namespaces `vc-*` | Such Pods are refused, see [the host requirements](host-requirements.md) |
 | Another team for a cluster that has one | Create a new cluster |
 | Roles below administrator inside a cluster, from the console | The administrators of the cluster use RBAC |
 | Limits set in the interface, requests for more, history and export of usage | Values of the chart |

@@ -9,7 +9,7 @@ For the administrator of the host, after the [installation](install.md).
    It refuses values that the installation cannot serve and names them.
 2. Look for clusters that are not in order: `kubectl get virtualclusters` and the metric `fastcluster_updates_stalled`. Each one holds
    a place in the update.
-3. Follow "Before an upgrade" in [host-requirements.md](host-requirements.md).
+3. Follow "Before an upgrade" in [the host requirements](host-requirements.md).
 4. `helm upgrade`. The chart updates the resource definition too. The operator then updates the control planes, at most
    `maxConcurrentUpdates` at a time. The API server of a cluster is away for about a minute; its Pods go on.
 5. Watch `kubectl get virtualclusters -w` and the alert on `fastcluster_updates_stopped`. Section 23 of the
@@ -28,7 +28,7 @@ Values files of development builds need these changes:
 - Every profile has `egress.internet`, `true` or `false`.
 - `routing.gateway: Shared` in a profile needs `appGateway`, and `egress.allow` needs `hostCIDRs`.
 - The host of `console.publicUrl` is outside `apiGateway.domain` and `appGateway.domain`.
-- The URL of the database in the Secret of `console.database` names `sslmode`, see [install.md](install.md), section 4.
+- The URL of the database in the Secret of `console.database` names `sslmode`, see [the installation guide](install.md), section 4.
 - `maxAge` takes the place of `maxTtl`. `defaultTtl` is gone, and `idleTimeout` is new.
 
 ## Back up

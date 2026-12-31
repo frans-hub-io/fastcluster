@@ -50,7 +50,7 @@ holds the CA as PEM.
 | `virtualclusters`: get, list, watch, create, patch, delete | The product itself |
 | `events`: list in the namespace `default`, where Kubernetes keeps events of cluster-scoped objects | The history shown for a cluster |
 | `nodes`: list. Left out with `console.hostCapacity: false` | The allocatable total that administrators see on the usage page |
-| `leases`: get and update, only `fastcluster-console` in its own namespace | Its sign of life for the operator ([design.md](design.md), section 22) |
+| `leases`: get and update, only `fastcluster-console` in its own namespace | Its sign of life for the operator ([the design](design.md), section 22) |
 
 Kubernetes cannot limit `patch` to some fields, so the chart brings the admission policy `<console>-scope`. At a change of a
 `VirtualCluster` by the console it allows only the annotation `fastcluster.franshub.io/last-activity`, `spec.owner`, and
@@ -67,7 +67,7 @@ to the first account of the identity provider (`sub`) that signs in with it. Ins
 connect is in the group `fastcluster:admins`.
 
 The identity provider must have confirmed a person within the last hour for every use of their session or tokens, and their
-groups are read again at that time. Section 19 of [design.md](design.md) says how, and what happens without a refresh token.
+groups are read again at that time. Section 19 of [the design](design.md) says how, and what happens without a refresh token.
 
 | Permission | viewer | developer | team-lead | admin |
 |---|---|---|---|---|
@@ -155,7 +155,7 @@ default of the resource. A profile with `volumes: Retain` is refused at start, b
 administrator can create such a cluster with `kubectl`. A profile also says what the Pods may reach and whether applications
 can have an address, see "Network" below. `limits.clustersPerOwner` and `limits.totalPerOwner`
 (CPU, memory, storage) bound one person over all their clusters. The check and the create run under one lock in PostgreSQL,
-so parallel requests cannot pass it together. What needs no lock (permission, name, profile, team) is refused before it.
+so parallel requests count one after the other. What needs no lock (permission, name, profile, team) is refused before it.
 
 A name is 1 to 40 lowercase letters, digits and single dashes, starts and ends with a letter or digit, and does not end with
 `-system`. A taken name answers `name_taken`, or `already_yours` when the cluster is the caller's own. When the Kubernetes API
@@ -187,7 +187,7 @@ The limits of the owner are checked before the name.
 | `egress.allow` | At most 32 address ranges, each with up to 8 ports; without ports every port is open |
 | `routing.gateway` | `Shared`: applications can get an address on the Gateway of the installation. `None`, the default: they cannot |
 
-The console checks the ranges at start with the rules of the resource ([design.md](design.md), section 21). They go into the
+The console checks the ranges at start with the rules of the resource ([the design](design.md), section 21). They go into the
 cluster when it is created; a later change of the profile changes no existing cluster. Everybody who may read profiles sees the
 ranges, over REST and MCP too. The operator applies `allow` only with `hostCIDRs`, and addresses need `appGateway`; the
 conditions `EgressApplied` and `RoutingReady` of a cluster say when something is missing. While `EgressApplied` is not true,
@@ -266,7 +266,7 @@ A receiver has to:
 
 1. Compute HMAC-SHA256 over the **raw** body with the shared key, before it parses anything, and compare
    `sha256=<hex>` with the header `X-FastCluster-Signature` in constant time. Refuse the request when they differ.
-2. Refuse a message whose `at` is more than two hours old. A copy of an old message has a valid signature.
+2. Refuse a message whose `at` is more than two hours old. The signature alone does not say that a message is new.
 3. Remember the `id` for that time and ignore a message that it has seen. After a crash the console can send one twice.
 4. Answer with a 2xx status within ten seconds. Redirects are not followed, and the body of the answer is not read.
 5. Escape `cluster`, `owner` and `team` before it puts them into HTML or a chat message. They come from other people and from
@@ -300,7 +300,7 @@ interface give the same text. It needs `clusters:connect`.
 For every command kubectl asks the program `fastcluster` for a credential, and the program gets one from
 `POST /api/v1/clusters/{name}/credential` with the sign-in of the person, or with the token in `FC_TOKEN` when `FC_CONSOLE` names the console. It is valid for ten
 minutes and for this cluster only. Issuing is audited without the token and counts as activity of the cluster. Section 19 of
-[design.md](design.md) has the details.
+[the design](design.md) has the details.
 
 ### The program `fastcluster`
 
@@ -325,7 +325,7 @@ that is not possible, for example in a file in JSON, the program leaves the file
 
 The sign-in and the credentials are in `$XDG_CACHE_HOME/fastcluster/credentials.json`, or in `~/.cache`, on Windows in
 `%LOCALAPPDATA%`. Only the user can read the file; one that others can read is not used. No other file and no message has a
-secret, and there is no option for a token, because other users of a machine see arguments. The program trusts the
+secret, and there is no option for a token, so that none is in the arguments of a process. The program trusts the
 certificate authorities of the system, and `SSL_CERT_FILE` on Linux. Without https it talks only to an address of this
 machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
 

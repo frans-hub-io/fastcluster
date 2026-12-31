@@ -1,6 +1,6 @@
 # Host requirements
 
-What a host cluster must provide before FastCluster is installed, and how to check it. [design.md](design.md) has the reasons.
+What a host cluster must provide before FastCluster is installed, and how to check it. [The design](design.md) has the reasons.
 A requirement in the first four sections holds for every installation. The others hold when the feature is used.
 
 In the examples `kubectl` works on the host cluster, and `demo` is a virtual cluster made for the check.
@@ -99,7 +99,7 @@ other, to a node, and to the host API must run into a timeout, and one inside th
 | The container runtime applies limits for CPU, memory and process ids | The kubelet has a `podPidsLimit` |
 | Nodes for developers are apart from the control plane of the host | `kubectl describe nodes \| grep Taints` |
 | The StorageClass of the control planes has durable volumes: a write that was confirmed survives the loss of power. The database of a cluster is on one volume, and there is one copy | The documentation of the driver; the value of `spec.controlPlane.storage.className` or the default class |
-| If the data of a lost cluster must stay readable, the driver offers snapshots and somebody takes them. A cluster cannot continue from one, see [operations.md](operations.md) | `kubectl get volumesnapshotclasses` |
+| If the data of a lost cluster must stay readable, the driver offers snapshots and somebody takes them. A cluster cannot continue from one, see [the operation guide](operations.md) | `kubectl get volumesnapshotclasses` |
 | Every class in `spec.storageClasses` enforces the size of a volume. The storage budget counts what the claims request | In a virtual cluster, a Pod with a claim of 1 GiB writes 2 GiB to it and gets `No space left on device` |
 | Every class in `spec.storageClasses` has the reclaim policy that the data needs | `kubectl get storageclasses` |
 
@@ -122,7 +122,7 @@ namespaces with the Pods of developers have the label `fastcluster.franshub.io/w
 also connects to the virtual API servers: Pods with `fastcluster.franshub.io/component: apiserver` in namespaces with
 `fastcluster.franshub.io/system: "true"`, TCP port 6443. The example allows both, and the console on the same Gateway; leave out the rules that you do not need. A Gateway that also serves
 applications outside the clusters needs their namespaces as well; a Gateway of its own for the clusters is simpler.
-[examples/gateway-egress.yaml](../examples/gateway-egress.yaml) is a policy for Cilium and Traefik; change the namespace and the labels to those of
+[This egress policy](../examples/gateway-egress.yaml) is for Cilium and Traefik; change the namespace and the labels to those of
 your Gateway. The end-to-end tests use this file.
 
 To check it, start a Pod in the namespace of the Gateway with exactly the labels of `appGateway.pods` and no others. Let it connect to
@@ -153,7 +153,7 @@ These hold when `apiGateway` is set. Section 19 of the design describes the feat
 | Requirement | Check |
 |---|---|
 | An alert when updates of control planes stop | `fastcluster_updates_stopped` is 1 for 15 minutes |
-| An alert when a rehearsal is left on, see [operations.md](operations.md) | `fastcluster_lifetime_hour_seconds` is below 3600 |
+| An alert when a rehearsal is left on, see [the operation guide](operations.md) | `fastcluster_lifetime_hour_seconds` is below 3600 |
 | Alerts for a cluster that is paused or holds objects | The conditions `SyncPaused` and `HostObjectsHeld`; `fastcluster_syncer_paused`, `fastcluster_syncer_held_objects` |
 | Clocks of all nodes and API servers are synchronized, because certificates, credentials and lifetimes depend on them | `timedatectl` on each node shows `System clock synchronized: yes`; an alert on `node_timex_sync_status` of the node exporter |
 | Only administrators can change `VirtualCluster` objects, the namespace of the operator and the namespaces `vc-*` | `kubectl auth can-i update virtualclusters --as=<user>` |

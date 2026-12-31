@@ -41,7 +41,7 @@ You are the administrator of the cluster. **Connect** on its page shows these st
 
 ## 3. Deploy
 
-This is [examples/application.yaml](https://github.com/frans-hub-io/fastcluster/blob/main/examples/application.yaml), a web server
+This is [the example application](https://github.com/frans-hub-io/fastcluster/blob/main/examples/application.yaml), a web server
 with a volume and a route:
 
 ```yaml

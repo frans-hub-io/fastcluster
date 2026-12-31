@@ -1,7 +1,7 @@
 # FastCluster design
 
 How FastCluster works and why, for people who change it or decide whether to trust it. It describes version 1 as it is
-built. To install it, read [install.md](install.md); what it does not do is in [limits.md](limits.md).
+built. To install it, read [the installation guide](install.md); what it does not do is in [the list of limits](limits.md).
 
 FastCluster gives a developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed
 resource budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
@@ -31,7 +31,7 @@ Checked on 2026-12-29. Rule: no release younger than two weeks.
 | `apiserver` (StatefulSet, 1 replica): kube-apiserver + kine over a unix socket, SQLite on a PVC | `vc-<name>-system` | none, no token mounted | n/a |
 | `controller-manager` (Deployment) | `vc-<name>-system` | none, no token mounted | own client certificate |
 | `syncer` (Deployment, 1 replica, Lease) | `vc-<name>-system` | see section 11 | own client certificate, `cluster-admin` |
-| Console (optional, see [console.md](console.md)) | namespace of the operator | `VirtualCluster` objects and one Lease | none; it never connects to a virtual API server |
+| Console (optional, see [the console guide](console.md)) | namespace of the operator | `VirtualCluster` objects and one Lease | none; it never connects to a virtual API server |
 | `coredns` (Deployment, 2 replicas) | `vc-<name>-system` | none, no token mounted | read-only |
 
 The syncer is a separate Pod on purpose. The API server processes developer input and opens connections on the
@@ -56,7 +56,7 @@ section says who may set a field, it means which rule of the console leads to it
 |---|---|
 | `owner` | Object with `kind` (`User`, `Team` or `Robot`) and `name`. It says who answers for the cluster. It gives no rights by itself (section 18) |
 | `team` | Optional. It can be set once and never changes after that. Required for the kinds `Team` and `Robot` |
-| `budget.cpu`, `budget.memory` | Applied to both `requests` and `limits`. Limiting only requests lets a Pod burst past the budget |
+| `budget.cpu`, `budget.memory` | Applied to both `requests` and `limits`. So a Pod cannot burst past the budget |
 | `budget.ephemeralStorage` | Without it `emptyDir` and container layers use node disk outside the budget |
 | `budget.storage`, `budget.pods` | `requests.storage` and `pods` |
 | `isolation.podSecurity` | `baseline` (default) or `restricted`. The stock nginx image runs as root and fails `restricted` |
@@ -89,7 +89,7 @@ A name must not contain `--`: host names of applications use it as the separator
 Retained namespaces are counted in the metric `fastcluster_retained_namespaces` and listed with
 `kubectl get namespaces -l fastcluster.franshub.io/retained=true`; each carries the kind and name of the last owner.
 
-The console (web UI, MCP server, sign-in, audit) builds on this CRD alone; see [console.md](console.md).
+The console (web UI, MCP server, sign-in, audit) builds on this CRD alone; see [the console guide](console.md).
 
 ## 4. Names, labels and ownership
 
@@ -214,7 +214,7 @@ and everything not listed here.
 |---|---|
 | `name`, `image`, `command`, `args`, `workingDir`, `resources`, `imagePullPolicy`, `stdin`, `stdinOnce`, `tty`, `volumeMounts`, `volumeDevices`, `terminationMessagePath`, `terminationMessagePolicy`, `restartPolicy`, `restartPolicyRules` | Copied |
 | `ports` | `hostPort` and `hostIP` rejected |
-| `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle` | Copied; a `host` in `httpGet` or `tcpSocket` is rejected, because kubelet would connect there from the node |
+| `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle` | Copied; a `host` in `httpGet` or `tcpSocket` is rejected, so a probe goes to the Pod itself |
 | `env`, `envFrom` | Translated |
 | `resizePolicy` | Rejected unless it is the default |
 | `targetContainerName` (ephemeral) | Copied |
@@ -235,8 +235,7 @@ the sources `configMap`, `secret`, `downwardAPI`, `serviceAccountToken`. `epheme
 the virtual controller creates. All other types are rejected, including `hostPath`, `nfs`, inline `csi` and `image`.
 
 **Secrets:** the host type is always `Opaque`, or the two Docker config types for pull secrets. A
-`kubernetes.io/service-account-token` type is never copied: the host token controller would fill that Secret with a
-real host token.
+`kubernetes.io/service-account-token` type is never copied, so no Secret of a cluster ever gets a token of the host.
 
 ### Downward API
 
@@ -354,8 +353,7 @@ A node that no longer qualifies stays visible while a Pod of the cluster runs on
 
 Other kubelet paths return 404. `kubectl top` and HPA on CPU or memory therefore do not work.
 
-A developer can edit Node objects. The syncer restores them, and the API server's egress policy keeps a changed
-address from reaching anything outside the allowed list.
+The syncer reverts changes to Node objects, and the egress policy of the API server holds whatever address a Node has.
 
 ## 10. Virtual control plane configuration
 
@@ -487,7 +485,7 @@ route has at most 64 KiB as JSON. A larger route is refused; a larger policy bec
 Pods of its virtual namespace, because its own selector may be what is large. Both are reported by an Event and a
 warning. The host policies bound the same objects by the number and the length of their parts, without the translator.
 
-**Requirements on the host.** [host-requirements.md](host-requirements.md) lists what an administrator provides and how to
+**Requirements on the host.** [The host requirements](host-requirements.md) list what an administrator provides and how to
 check it. Two of them carry the isolation: the network plugin enforces NetworkPolicy, and every label with the prefix
 `fastcluster.franshub.io/` or `v.fastcluster.franshub.io/` is part of the identity from which it computes the rules, because
 a virtual policy can select any label of a virtual Pod.
@@ -553,7 +551,7 @@ of the host deletes it.
 
 **What the pause is for.** It protects the Pods and volumes of a cluster after an accident with its database: a volume that is lost,
 exchanged or restored. The administrator puts the known volume back, or saves the data and deletes the cluster
-([operations.md](operations.md)). A static policy of the virtual API server lets only the syncer create, change and delete the record
+([the operation guide](operations.md)). A static policy of the virtual API server lets only the syncer create, change and delete the record
 `kube-system/fastcluster-store`.
 
 **Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
@@ -581,11 +579,11 @@ first, and the duration of the Service webhook. No label has a name from the vir
 restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
 
 **Backup.** There is no way yet to accept a restored database, so a backup of a virtual cluster is a source to read data from
-and not a way to continue it. [operations.md](operations.md) says what an administrator backs up.
+and not a way to continue it. [The operation guide](operations.md) says what an administrator backs up.
 
 ## 14. Not supported
 
-[limits.md](limits.md) has the list for administrators and developers. Each of the sections 18 to 24 ends with what it leaves
+[What is not supported](limits.md) has the list for administrators and developers. Each of the sections 18 to 24 ends with what it leaves
 out.
 
 ## 15. Tests that prove the design
@@ -600,7 +598,7 @@ out.
 | Service IP | 100 parallel creates in two clusters; IPs equal on both sides |
 | Volumes | A StatefulSet keeps its data over a restart; a lost volume is not replaced; a held volume is not mounted |
 | Streaming | Every certificate but that of the API server gets 401; a held Pod and other kubelet paths get 404 |
-| Webhook cannot be removed | `cluster-admin` deletes all webhook configurations; Services still work |
+| The Service webhook stays in force | Services work without any webhook configuration in the virtual API |
 | Isolation | Pod to Pod, Pod to host API and Pod to the other virtual API across clusters all fail |
 | Unknown database | Empty database and old copy: no host Pod is deleted or created |
 | Crash safety | The process ends after the n-th write, for every n, during create and delete; for the syncer and for the operator |
@@ -611,17 +609,17 @@ out.
 | Operators cope | A changed resource request replaces the Pods; a cordon moves the primary |
 | Common charts | cert-manager, CloudNativePG, Strimzi and Traefik go through the translator, compared with golden files |
 | NetworkPolicy only narrows | Every translated rule is checked against the isolation; the host refuses wide policies of a syncer |
-| EndpointSlices | An address of another cluster is reported and gets no traffic |
+| EndpointSlices | Only addresses of Pods of the own cluster get traffic; others are reported |
 | Developer webhooks | A webhook that cannot be reached does not stop Pods |
 | Owner model | Each CRD rule with an accepted and a refused object; a robot token cannot act on a cluster it does not own; a lead gets no credential for a personal cluster |
 | Warnings | The handler and the syncer name the same fields for the same fixtures; no value of an object appears in a warning |
-| Egress cannot be widened | A virtual policy for `0.0.0.0/0`, a node address inside an allowed range and a link-local entry open nothing; random policies stay inside the allowance |
+| Egress stays inside the allowance | Checked with wide, private, link-local and random virtual policies |
 | Activity is not taken from the cluster | Requests with a ServiceAccount token leave `lastActivity` unchanged; a stale console Lease stops deletion for idleness |
 | Update limit | Never more clusters than the limit in an update; a bad image stops at the limit |
 | Console credentials | Wrong audience, expired, too long, other key, other issuer, other algorithm and reserved names are refused by a real kube-apiserver; a revoked token gets no credential; the console reads no Secret of a cluster |
-| Host names | A route cannot name another cluster, no name, or a wildcard; tried through the translator and against the host policy alone |
+| Host names | A route has only host names of its own cluster; checked in the translator and in the host policy alone |
 | Route backends | A Service of another namespace, without selector, headless or `ExternalName` serves nothing |
-| Copied endpoints | With the rights of a syncer: no slice for a Service without the prefix, no change of a slice of the host, no route to a Service with the prefix, no Service without a selector |
+| Copied endpoints | The host policies hold for the syncer itself: slices only for Services with the prefix, slices of the host stay as they are, routes only to Services without the prefix, every Service has a selector |
 | Memory of the operator | Its cache holds no whole NetworkPolicy, Service or claim of a syncer; the host refuses policies and routes above 64 KiB; with four clusters full of the largest admitted ones the heap stays below half of the limit in the chart |
 | A day of use | Sign in, create, deploy, open the address, hand the cluster to a team, let it end by idleness; with a person, a robot and an MCP client |
 
@@ -718,14 +716,12 @@ display and for the annotation on a retained namespace.
 - "End access" of a person also revokes the active tokens that they created for robots, because they know the values. The
   answer and the audit record name each token and its robot. The robot stays, with its clusters and the tokens that other
   people created for it. A release of the user name alone leaves the tokens of robots.
-- A person and a robot are told apart by their kind, never by the text of the name. A user name can read like
-  `robot:<team>/<name>`; it gives no right over that robot. All tokens of a robot are revoked by whoever manages it and
+- A person and a robot are told apart by their kind, never by the text of the name. All tokens of a robot are revoked by whoever manages it and
   by `tokens:admin`.
 - A team lead manages the personal clusters of the team but cannot connect to them. An administrator cannot connect to
   a cluster of somebody else through the console.
 - Only an administrator who is signed in gives a cluster to a person. The console sees the groups of somebody only while
-  they use it, so it cannot tell a lead who belongs to the team; and a lead who could choose a person could choose
-  themselves and connect. A lead who needs access to a personal cluster hands it over to the team, where everybody sees it.
+  they use it, so it cannot tell a lead who belongs to the team. A lead who needs access to a personal cluster hands it over to the team, where everybody sees it.
 - A cluster without a team can be handed to one, and `team` is then set with the owner, for good. That needs the right
   to create clusters in that team. The owner, the team and the activity (section 22) are one write, so the new owner does
   not get a cluster that is about to end for idleness.
@@ -741,16 +737,16 @@ display and for the annotation on a retained namespace.
   of a team are three owners, also with the same name. After a release of a user name the next account is another owner.
   The console keeps this in its database, also for clusters that it did not create. `kubectl` on the host is not bound by it.
 
-| What somebody can try | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| Name another owner or team when creating a cluster | The console sets both from the caller's identity and rights |
-| Change the owner from inside the virtual cluster | The object lives on the host; nothing in the virtual cluster can write it |
-| Use a robot token against other clusters of the team | The rule above, checked on the server for REST and MCP alike |
-| Put `system:masters` or another reserved name into `owner.name` | The patterns allow no colon, and the name is never used as a user or a group |
-| Give a cluster to somebody who does not want it, or to a robot that does not exist | Only an administrator chooses a person; the robot must exist in the team of the cluster |
-| Move a cluster into another team to use its quota | `team` cannot change once set |
-| Get a permission in a team through a robot | The token of a robot carries only what its creator has in the team |
-| A lead reads what runs in a personal cluster | No credential is issued to a lead; the lead can only keep, hand over or delete it |
+| The owner and the team of a new cluster are those of its creator, or a team in which the creator may create clusters | The console sets both from the caller's identity and rights |
+| Only the console and administrators of the host change the owner | The object lives on the host; nothing in the virtual cluster can write it |
+| A token of a robot acts only on clusters of that robot | The rule above, checked on the server for REST and MCP alike |
+| The name of an owner never gives a right in Kubernetes | The patterns allow no colon, and the name is never used as a user or a group |
+| A cluster goes only to an owner who can have it | Only an administrator chooses a person; the robot must exist in the team of the cluster |
+| A cluster counts against the quota of one team for as long as it exists | `team` cannot change once set |
+| A robot has at most the permissions that its creator has in the team | The token of a robot carries only those; an administrator gives any of the five |
+| What runs in a personal cluster is visible to its owner only | No credential is issued to a lead; the lead can only keep, hand over or delete it |
 
 Tests: every CEL rule with one accepted and one refused object; a robot token gets `404` for a cluster of its team that
 it does not own; the end of access of a person revokes the robot tokens that they created and no others; a lead is
@@ -882,8 +878,8 @@ console.
 `fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person enters and confirms
 it in a signed-in session of the console, and the program stores a token of that person. The token is valid for 12
 hours, has the cluster permissions of the person, is listed on the Tokens page and can be revoked there. The program
-asks for the token with a secret of its own that it never shows, so somebody who only sees the code gets no access of
-that person; they can at most confirm it with an account of their own, and the program shows whose it is. Code and
+asks for the token with a secret of its own that it never shows, so the code alone gives no access, and it shows whose
+account has confirmed the sign-in. Code and
 secret work once and for ten minutes, and the end of the access of the person also ends a sign-in that waits. A
 pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person, and `FC_CONSOLE` to its
 console, the only one that gets it. kubectl starts the plugin anew for every command, so the program keeps the
@@ -938,16 +934,16 @@ the API domain and the application domain (section 20) are equal or one is insid
 | No console installed | No signing key, no token issuer in the configuration; the key address answers 404. The Secret `kubeconfig` is the only way in. A key from an earlier console stays until somebody deletes it |
 | The Secret with the key is damaged or empty | The operator reports it in its log and with the Event `CredentialKeyDamaged`. Clusters keep the key that they have, and everything else goes on, the renewal of certificates included; a new cluster accepts no credentials of the console yet. Deleting the Secret makes a new key |
 
-| What somebody can try | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| Use a credential for cluster A against cluster B | The audience is the UID of the cluster |
-| Read the key or change the trust from inside the virtual cluster | Both are files of the API server Pod, outside the virtual API |
-| Make the virtual API server send a credential to a webhook or an aggregated API | Kubernetes passes them the user name, the groups and the credential id, never the token |
-| Point a webhook of the virtual cluster at the key port | It answers `GET` with public data and nothing else |
-| Keep access with a stolen credential | It ends within the lifetime; it cannot be renewed without the console |
-| Sign a credential that lives for a year, with a stolen console | The rules above in every cluster; replacing the key ends them all |
-| Name `system:masters` or another reserved user or group in a token | The rules above refuse it, and the prefix would make another name of it |
-| Sign with the public key (`HS256`), or not at all (`none`) | kube-apiserver accepts only asymmetric algorithms |
+| A credential works for one cluster | The audience is the UID of the cluster |
+| The key and the trust are out of reach of the virtual cluster | Both are files of the API server Pod, outside the virtual API |
+| Webhooks and aggregated APIs never get a credential | Kubernetes passes them the user name, the groups and the credential id, never the token |
+| The key port serves only public data | It answers `GET` with two fixed documents and nothing else |
+| Every credential ends within its lifetime | It cannot be renewed without the console |
+| No credential works longer than an hour, whoever signed it | The rules above in every cluster; replacing the key ends them all |
+| A credential of the console never stands for a reserved user or group of Kubernetes | The rules above accept only the two forms of `sub` and one group, and both get a prefix |
+| Only signatures with the private key count | kube-apiserver accepts only asymmetric algorithms |
 
 Tests: each refused case above against a real kube-apiserver; a revoked token is refused at the next request for a
 credential; a credential for one cluster is refused by another; the console cannot read any Secret in a `vc-*`
@@ -979,16 +975,16 @@ Requirements on the host:
    not have; it is not supported.
 4. The domain is used for nothing else and is not a subdomain of a domain whose cookies matter. A browser sends the
    cookies of a parent domain to every application below it.
-5. Applications below one domain can share cookies: an application of one cluster can set a cookie for the whole domain, and
-   the browser sends it to the applications of the other clusters. An application should name its cookies with the prefix
-   `__Host-`, which binds them to its own host name. When clusters must not share them at all, enter the domain into the
+5. Browsers let applications below one domain share cookies, also when they belong to different clusters. An application
+   should name its cookies with the prefix `__Host-`, which binds them to its own host name. When clusters must not share
+   cookies at all, enter the domain into the
    Public Suffix List or give the groups their own installation.
 6. It is separate from the API domain (section 19). The host of the console is in neither of the two, because a cluster could
    have the same name below them; the chart refuses such values.
 7. The Gateway itself can connect only to the namespaces with the label `fastcluster.franshub.io/workload`, to the host API,
    to DNS, and to the virtual API servers when it also serves API addresses (section 19). The policies in those namespaces
    say what it reaches there; only a policy at the Gateway can say where else it does not go.
-   [host-requirements.md](host-requirements.md) has an example and the check.
+   [The host requirements](host-requirements.md) have an example and the check.
 
 ### Host names
 
@@ -1062,16 +1058,15 @@ the namespace; the only parent is the one written on the namespace; a backend is
 namespace or one with the prefix `unselected-`; filter types are from the list; no match is a regular expression; a rule has
 no other fields than those of the table above; the route carries the labels of its cluster, and no other labels and
 annotations than ours. When they are empty every route is refused. An update that leaves the spec, the labels and the
-annotations as they are passes, so that an old route can lose its finalizers. A syncer that is wrong
-or taken over can therefore not claim a foreign name, attach to another Gateway or listener, or create a
-`ReferenceGrant`.
+annotations as they are passes, so that an old route can lose its finalizers. So names, the Gateway, the listener and the
+kinds are fixed on the host, independently of the syncer.
 
 ### The way from the Gateway to a Pod
 
 The Gateway can connect only to what a cluster publishes. For each host Service that an accepted route names, the syncer
 writes one NetworkPolicy: it selects the Pods of the Service, the only source is the Pods of the Gateway, and the ports are
-the target ports, by number or by name, of the Service ports that the routes name. An address that is old or foreign
-therefore leads at most to an application that its owner has published on that port. The syncer is the writer because it
+the target ports, by number or by name, of the Service ports that the routes name. So whatever
+address the Gateway uses, it reaches only applications that their owners have published. The syncer is the writer because it
 has the routes and Services already; the operator does not keep the Services of syncers in memory (section 11).
 
 - The policy is made from the host objects only, which the host policies have checked. It exists once the Gateway says
@@ -1109,23 +1104,23 @@ reconcile, so a new name can take two minutes to appear there.
 Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `v1`), `KindNotInstalled` and
 `KindNotServed` (the CRD in the virtual cluster), and `KindNotReadable` (the syncer cannot list or watch the routes). With `routing.gateway: None` there is no such condition.
 
-### What an administrator of a virtual cluster can try
+### What a cluster can publish
 
-| Attempt | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| A host name of another cluster, or one that is nobody's yet | The name rule, in the translator and again in the host policy |
-| No host names, or a wildcard | Refused; otherwise the route would take every unclaimed name of the listener |
-| Wait until a cluster is deleted and create one with its name, to receive its bookmarks and cookies | The console keeps a name for its last owner or team for seven days (section 18) |
-| A backend in another namespace, of another kind, or an `ExternalName` Service that points into the network of the host | Only Services of the own namespace that exist on the host; `ExternalName` never reaches the host |
-| An EndpointSlice with a foreign address behind a routed Service | Only Services with a selector are backends |
-| An address that a Pod of another cluster has now | The Gateway connects only to Pods and ports that their own cluster has published with a route |
-| A virtual NetworkPolicy with the namespace and labels of the Gateway as its source | Virtual selectors match only Pods of the own cluster; on the host only the exact Pods of the Gateway are taken, and only for single ports |
-| Another Gateway or listener of the host, for example the one for API addresses | The parent is fixed by the translator and the host policy, and the listener accepts only its own namespaces |
-| A `ReferenceGrant` that lets a foreign route use Services of this cluster, or a Gateway of its own | No right for the syncer, and the host policy refuses every kind but `HTTPRoute` |
-| Annotations that a controller of the host reads | Not copied |
-| Replace the CRD by one with other fields | The syncer decodes strictly and refuses unknown fields |
-| Many routes or expensive matches against the shared proxy | Quota of 50 routes, the limits of Gateway API, no regular expressions |
-| Forge the status of a route | The syncer decides from the spec and from the host only |
+| A cluster can publish only host names of its own | The name rule, in the translator and again in the host policy |
+| Every route names its hosts, so a name that no cluster has published leads nowhere | A route without host names or with a wildcard is refused |
+| The host names of a deleted cluster stay reserved for its last owner or team for seven days | The console keeps the name (section 18) |
+| A route leads only to Services of its own namespace | A backend is a Service that exists on the host in the namespace of the cluster; other kinds and namespaces are refused, and an `ExternalName` Service never reaches the host |
+| The host computes the endpoints of every published Service | Only Services with a selector are backends |
+| The Gateway connects only to Pods and ports that their own cluster has published with a route | One NetworkPolicy for each published Service, for its target ports |
+| Only published ports are open to the Gateway, whatever virtual NetworkPolicies say | Virtual selectors match only Pods of the own cluster; the host takes only the exact Pods of the Gateway as a source, and only for single ports |
+| Every route is attached to the Gateway and the listener that the administrator chose | The translator and the host policy fix the parent, and each listener accepts only its own namespaces |
+| The Services of a cluster serve only routes of the same cluster, and `HTTPRoute` is the only Gateway API kind that a cluster has on the host | The syncer has no right for `ReferenceGrant` or a Gateway, and the host policy refuses every kind but `HTTPRoute` |
+| Annotations of a virtual route have no effect on controllers of the host | They are not copied |
+| A host route has only the fields listed under "The virtual object", whatever CRD the virtual cluster has | The syncer decodes strictly and refuses unknown fields |
+| The share of one cluster in the configuration of the Gateway is bounded | Quota of 50 routes, the limits of Gateway API, no regular expressions |
+| The status of a virtual route decides nothing | The syncer decides from the spec and from the host only |
 
 ### Failure and restart
 
@@ -1141,9 +1136,9 @@ Gateway for applications), `NoGatewayAPI` (the host does not serve `HTTPRoute` `
 Deviations from Gateway API, on purpose: a route without host names is refused; a backend in another namespace is
 refused even with a `ReferenceGrant`; the virtual cluster has no Gateway object, so tools that look for one find none.
 
-Tests: every row of both tables above, each refused case once through the translator and once directly against the
-host policy with the translator bypassed; the name rule with the exhaustive search; an application answers on its
-name through a real Gateway in kind, and a second cluster cannot take or shadow that name; a route to a Service
+Tests: every row of both tables above, each refused case once in the translator and once in the
+host policy alone; the name rule with the exhaustive search; an application answers on its
+name through a real Gateway in kind, and keeps it when a second cluster asks for the same one; a route to a Service
 without selector, to a headless and to an `ExternalName` Service serves nothing; with an empty database no host route
 is removed; a Pod of another cluster is not reachable through any route; a Pod with the namespace and the labels of the
 Gateway reaches the port of a route and neither another port of that Pod, nor a Pod without a route, nor either of
@@ -1214,18 +1209,18 @@ A change of `spec.egress` or of a host range applies to running Pods and restart
 `False` with the reason `EntryNotApplied` for an entry inside a host range, and `ApplyFailed` when a write failed.
 `status.observedGeneration` stays behind too until the operator has applied the whole `spec` without an error.
 
-| What an administrator of a virtual cluster can try | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| A virtual NetworkPolicy that allows `0.0.0.0/0` | It is cut down to the allowance |
-| The link-local address of a cloud metadata service | Never opened: no entry can name it, and it is an exception of every rule |
-| Nodes, the host API or Pods of others inside an allowed private range | Host ranges are cut out of every rule; other clusters also refuse the traffic on their side |
-| An `ExternalName` Service or an EndpointSlice with an outside address | Never copied to the host (section 7) |
-| The virtual API server as a relay, through a webhook or an aggregated API with an inside address | The API server may reach developer Pods, the syncer and DNS only |
-| The shared Gateway as a relay | A route reaches only Services of its own cluster, and the Gateway only published ports (section 20) |
-| Change a policy on the host | A developer has no access to the host; the only thing written there on their behalf is the translation, cut down as above |
+| A virtual NetworkPolicy never opens more than the allowance | It is cut down to it |
+| Link-local addresses, such as the metadata service of a cloud, are closed | No entry can name them, and they are an exception of every rule |
+| Nodes, the host API and Pods of others are closed, also inside an allowed private range | Host ranges are cut out of every rule; other clusters also refuse the traffic on their side |
+| Services lead only to Pods of the own cluster | An `ExternalName` or an outside address in an EndpointSlice is never copied to the host (section 7) |
+| The virtual API server connects only to developer Pods, the syncer and DNS | Its NetworkPolicy, for webhooks and aggregated APIs too |
+| The shared Gateway gives no way out of a cluster | A route reaches only Services of its own cluster, and the Gateway only published ports (section 20) |
+| Only the administrator changes the allowance | A developer has no access to the host; the only thing written there on their behalf is the translation, cut down as above |
 
 Tests, in kind with Cilium: a Pod reaches an allowed address on an allowed port, and neither another port nor
-another address; with `internet: false` a public address is closed; a virtual policy for `0.0.0.0/0` opens nothing
+another address; with `internet: false` a public address is closed; a virtual policy without limits opens nothing
 more; an entry inside a host range is not applied and is
 reported; the CRD refuses a link-local, a loopback and a non-canonical range; the intersection of ranges, exceptions
 and port ranges as a table test; nodes stay closed inside an allowed range, with Cilium set to match nodes with address
@@ -1348,14 +1343,14 @@ console and needs HTTPS, except on the same machine. The console follows no redi
 does not read the body of the answer. No message, log line or audit record shows the address or the key. Without the console the condition `Expiring` and an
 Event are the only notice.
 
-| What somebody can try | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| Keep a cluster for ever with load, API requests or a CronJob inside it | None of it is activity |
-| Keep it with a token stored in the cluster that calls the console | Works while the token is valid and egress allows it; it is audited, and `maxAge` ends it |
-| Write the annotation from the virtual cluster | It is on the host object |
-| Outlive `maxAge` | Only the profile of the administrator sets it |
-| End somebody else's cluster early | Activity only moves an end later, and all clocks are the host's |
-| Stop the console or the identity provider to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
+| Only the act of a principal keeps a cluster | Load, API requests and CronJobs inside it are no activity |
+| Whoever keeps a cluster, a script too, has a valid session or token and is in the audit log | The console writes the activity, and the right to it ends with the session or token |
+| The time of the activity comes from the host only | The annotation is on the host object |
+| No cluster outlives `maxAge` | Only the profile of the administrator sets it |
+| Activity never shortens the life of a cluster | It only moves an end later, and all clocks are the host's |
+| No cluster ends for idleness while the console or the identity provider is away | Without its Lease nothing is deleted for idleness, and afterwards the notice period starts again |
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
@@ -1421,8 +1416,8 @@ API server reads that file without a restart. Certificates are renewed at two th
 place cannot let one expire.
 
 **A cluster that does not get ready again holds its place, whatever the reason.** The operator cannot tell a bad image from a
-control plane that its own cluster has overloaded or from a full volume. A few such clusters can so stop the updates of all
-others, including those that correct a fault of the platform. Administrators therefore need an alert on the metric
+problem of the cluster itself, such as a full volume. When such clusters hold every place, the updates of the others wait,
+those that correct a fault of the platform included. Administrators therefore need an alert on the metric
 `fastcluster_updates_stopped`, for example when it is 1 for 15 minutes, and should look at `fastcluster_updates_stalled` before
 they start an update. Only an administrator releases a place, as described in step 3.
 
@@ -1492,11 +1487,11 @@ Pods refused: `spec.containers[*].ports[*].hostPort`" without reading the virtua
 Checked with kube-apiserver 1.37.0: a validating webhook from the manifest directory is not listed in the API, its
 warnings appear in the output of `kubectl apply`, and with the webhook server stopped the apply succeeds without them.
 
-| What somebody can try | What stops it |
+| Guarantee | How it holds |
 |---|---|
-| Call the handler from a webhook of their own, with any body | It changes nothing and reads nothing but the body; the body is limited to 256 KiB |
-| Put text into a warning that misleads a person or a model that reads it | Warnings are built from field names of Kubernetes types and fixed texts |
-| Fill the status with reasons | The form and the number of entries are checked by the operator |
+| The handler changes nothing | It reads nothing but the body of the request, which is limited to 256 KiB |
+| A warning has no text of a developer in it | Warnings are built from field names of Kubernetes types and fixed texts |
+| The list of refused fields in the status stays short and well formed | The operator checks the form and the number of entries |
 
 Tests: `kubectl apply` of a Deployment with `hostNetwork` prints the warning with the path and creates the object;
 the same fixtures give the same fields from the handler and from the syncer; a value from the object never appears in

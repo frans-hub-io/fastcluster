@@ -6,7 +6,7 @@ budget. The developer is `cluster-admin` in the virtual cluster and has no right
 **Status: in development, no release yet.** You build the images yourself, and the API can still change until the first
 release. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
 upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
-[docs/conformance.md](docs/conformance.md) has the result and every known failure.
+[The conformance page](docs/conformance.md) has the result and every known failure.
 
 ![FastCluster console: the clusters of a developer and of the team, with state, owner, budget, use and end](docs/assets/screens/clusters.webp)
 
@@ -35,7 +35,7 @@ kubectl get pods
   console lists both.
 - The kubeconfig has no secret. `kubectl` runs `fastcluster` for a credential that lasts ten minutes, so the program must be
   in the `PATH`.
-- Replace `demo` and `apps.example.com` in [examples/application.yaml](examples/application.yaml) with the name of your cluster and the domain
+- Replace `demo` and `apps.example.com` in [the example application](examples/application.yaml) with the name of your cluster and the domain
   on its page. The application then answers at `https://web--demo.apps.example.com`. The parent of the route is always `shared` in the
   namespace `fastcluster`. You do not find either of them in your cluster; they stand for the Gateway of the installation.
 
@@ -48,7 +48,7 @@ cargo install --locked --path console/cli
 
 ## Install
 
-[docs/install.md](docs/install.md) goes from an empty host cluster to the first virtual one. You need:
+[The installation guide](docs/install.md) goes from an empty host cluster to the first virtual one. You need:
 
 - Host Kubernetes 1.36 or 1.37 with Cilium. Other network plugins are not tested.
 - For the console PostgreSQL, an identity provider with OIDC, and a Gateway.

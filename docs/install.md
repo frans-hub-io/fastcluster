@@ -1,7 +1,7 @@
 # Install FastCluster
 
 From an empty host cluster to the first virtual cluster, for the administrator of the host. Plan an hour, most of it for DNS,
-certificates and the identity provider. [operations.md](operations.md) is for the time after that.
+certificates and the identity provider. [The operation guide](operations.md) is for the time after that.
 
 There is no release yet, so you build the images yourself and push them to a registry that the host can read:
 
@@ -17,7 +17,7 @@ docker push registry.example.com/fastcluster-console:dev
 
 | Part | For |
 |---|---|
-| Kubernetes 1.36 or 1.37 with Cilium 1.20 | Everything. [host-requirements.md](host-requirements.md) has the full list with a check for each point. Go through its first four sections before you install |
+| Kubernetes 1.36 or 1.37 with Cilium 1.20 | Everything. The [host requirements](host-requirements.md) are the full list with a check for each point. Go through its first four sections before you install |
 | A StorageClass with durable volumes | One volume of 5 GiB for the database of each cluster, and the volumes of the developers |
 | A Gateway of Gateway API 1.5 or newer whose proxies run as Pods on the Pod network | The addresses of the clusters, the applications and the console |
 | Two domains for nothing else, here `api.example.com` and `apps.example.com`, and a host name for the console outside both, here `console.example.com` | The same. A console inside one of the two domains is refused |
@@ -69,8 +69,8 @@ spec:
 Some Gateways, Traefik among them, want the port on which the proxy itself listens, for example 8443, in place of 443. The people
 outside need port 443: the kubeconfig and the links in the console have no other port.
 
-Limit what the Gateway can reach with the policy in [examples/gateway-egress.yaml](../examples/gateway-egress.yaml), and check
-it as [host-requirements.md](host-requirements.md) describes. The policy also lets the Gateway reach the console; take
+Limit what the Gateway can reach with [this egress policy](../examples/gateway-egress.yaml), and check
+it as the [host requirements](host-requirements.md) describe. The policy also lets the Gateway reach the console; take
 that rule out when the console has another way.
 
 ## 3. The identity provider
@@ -182,7 +182,7 @@ What people get wrong most often:
   somebody who leads and works is in both groups.
 - **Setting `console.profiles` replaces the profile of the chart** and does not add to it. The same holds for every list.
 
-[console/README.md](../console/README.md) explains every setting of the console.
+[Console settings](../console/README.md) explains every setting of the console.
 
 ## 6. Install and check
 
@@ -198,8 +198,8 @@ helm upgrade --install fastcluster charts/fastcluster -n fastcluster -f values.y
 | `https://console.example.com` in a browser | The page **Sign in** |
 | Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` the groups of the provider do not match `console.access` |
 
-Then let only the Gateway and your monitoring connect to the console, with the policy in
-[examples/console-ingress.yaml](../examples/console-ingress.yaml). It has the namespace and the labels of the proxies on port 8080 and the
+Then let only the Gateway and your monitoring connect to the console, with
+[this ingress policy](../examples/console-ingress.yaml). It has the namespace and the labels of the proxies on port 8080 and the
 namespace of the monitoring on port 9090; change them to yours. The chart does not make this policy, because it does not know who
 connects in your cluster. `kubectl port-forward` and the probes of the kubelet come from the node, which most network plugins always let through.
 
@@ -222,9 +222,9 @@ kubectl get nodes
 | `kubectl get virtualcluster demo -o wide` on the host | `Ready` |
 | `kubectl get virtualcluster demo -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'` | `RoutingReady` and `EgressApplied` are `True`; `SyncPaused` is not |
 | The commands of [the README](../README.md) that deploy an application | It answers at `https://web--demo.apps.example.com`, and the page of the cluster has the link |
-| A Pod in each of two clusters | They do not reach each other, see [host-requirements.md](host-requirements.md) |
+| A Pod in each of two clusters | They do not reach each other, see [the host requirements](host-requirements.md) |
 
 `vc` is only a short name: `kubectl get vc` and `kubectl get virtualcluster` are the same. If another product on the host uses
 `vc` as well, `kubectl` takes one of the two, so write `virtualclusters.fastcluster.franshub.io` in scripts.
 
-To see a cluster end without waiting for days, rehearse it, see [operations.md](operations.md).
+To see a cluster end without waiting for days, rehearse it, see [the operation guide](operations.md).

@@ -23,7 +23,7 @@ test/conformance/run.sh parallel results
 ```
 
 The script writes the JUnit report and the log into the directory and compares the result with
-[test/conformance/known.txt](../test/conformance/known.txt), the list of known failures with their reasons. It fails when another
+[the list of known failures](../test/conformance/known.txt), which has their reasons. It fails when another
 test fails. In GitHub Actions the workflow `conformance` runs it for a pull request that gets the label `conformance`; it takes about
 an hour and is not part of every push.
 
@@ -67,4 +67,4 @@ The other tests pass. They cover workloads, Services with cluster addresses, DNS
 webhooks, aggregated API servers, RBAC, quotas, logs, exec and port-forward.
 
 The cluster of the tests has Pod Security `baseline`. With `restricted`, more Pods are refused.
-What the design leaves out and these tests do not cover is in [limits.md](limits.md).
+What the design leaves out and these tests do not cover is in [the list of limits](limits.md).
