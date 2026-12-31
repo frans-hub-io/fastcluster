@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -33,7 +33,7 @@ const (
 
 // lifetime deletes a cluster whose time is over. Otherwise it sets the end in the status. It returns whether the reconcile
 // stops here, and when to look again, or zero.
-func (r *Reconciler) lifetime(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (stop bool, next time.Duration, err error) {
+func (r *Reconciler) lifetime(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) (stop bool, next time.Duration, err error) {
 	before := vc.DeepCopy()
 	due, next, err := r.end(ctx, vc, now)
 	if err != nil {
@@ -45,7 +45,7 @@ func (r *Reconciler) lifetime(ctx context.Context, vc *v1alpha1.VirtualCluster, 
 	}
 
 	// The cache may not have the last activity yet, and a notice counts only when it was stored.
-	live := &v1alpha1.VirtualCluster{}
+	live := &v1beta1.VirtualCluster{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(vc), live); err != nil {
 		return true, 0, client.IgnoreNotFound(err)
 	}
@@ -71,7 +71,7 @@ func (r *Reconciler) lifetime(ctx context.Context, vc *v1alpha1.VirtualCluster, 
 
 // end computes the lifetime part of the status and reports whether the cluster must be deleted now, or how long until
 // something changes.
-func (r *Reconciler) end(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (due bool, next time.Duration, err error) {
+func (r *Reconciler) end(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) (due bool, next time.Duration, err error) {
 	idleTimeout, err := duration(vc.Spec.Lifetime.IdleTimeout)
 	if err != nil {
 		return false, 0, err
@@ -96,28 +96,28 @@ func (r *Reconciler) end(ctx context.Context, vc *v1alpha1.VirtualCluster, now t
 	}
 	switch {
 	case maxAge > 0 && (idleTimeout == 0 || !now.Before(last) || !idleEnd.Before(last)):
-		s.ExpiresAt, s.ExpiryReason, s.IdleNoticeSince = new(metav1.NewTime(last)), v1alpha1.ExpiryMaxAge, nil
+		s.ExpiresAt, s.ExpiryReason, s.IdleNoticeSince = new(metav1.NewTime(last)), v1beta1.ExpiryMaxAge, nil
 		switch over := !now.Before(last); {
 		case over && problem != "":
 			setExpiring(vc, "the new lifetime of the virtual cluster is over, but its notice period cannot start: "+problem)
 			return false, 0, nil
 		case last.Sub(now) > expiryWarning:
-			meta.RemoveStatusCondition(&s.Conditions, v1alpha1.ConditionExpiring)
+			meta.RemoveStatusCondition(&s.Conditions, v1beta1.ConditionExpiring)
 		default:
 			setExpiring(vc, "the virtual cluster will be deleted at "+last.UTC().Format(time.RFC3339))
 		}
 		return !now.Before(last), max(0, last.Sub(now)), nil
 	case idleTimeout == 0:
 		s.ExpiresAt, s.ExpiryReason, s.IdleNoticeSince = nil, "", nil
-		meta.RemoveStatusCondition(&s.Conditions, v1alpha1.ConditionExpiring)
+		meta.RemoveStatusCondition(&s.Conditions, v1beta1.ConditionExpiring)
 		return false, 0, nil
 	}
-	s.ExpiresAt, s.ExpiryReason = new(metav1.NewTime(idleEnd)), v1alpha1.ExpiryIdle
+	s.ExpiresAt, s.ExpiryReason = new(metav1.NewTime(idleEnd)), v1beta1.ExpiryIdle
 
 	noticeStart := idleEnd.Add(-notice)
 	if now.Before(noticeStart) {
 		s.IdleNoticeSince = nil
-		meta.RemoveStatusCondition(&s.Conditions, v1alpha1.ConditionExpiring)
+		meta.RemoveStatusCondition(&s.Conditions, v1beta1.ConditionExpiring)
 		return false, noticeStart.Sub(now), nil
 	}
 	const unused = "nobody has used the virtual cluster for a while; fetch a credential for it or keep it in the console, or it will be deleted "
@@ -154,11 +154,11 @@ func (r *Reconciler) end(ctx context.Context, vc *v1alpha1.VirtualCluster, now t
 
 // observeLifetime records the lifetime of the spec and when it changed. Only a cluster that was created with its lifetime
 // has no such time. A change is not recorded, and the reason is returned, while the clock cannot be trusted.
-func (r *Reconciler) observeLifetime(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (problem string) {
+func (r *Reconciler) observeLifetime(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) (problem string) {
 	s := &vc.Status
-	observed := v1alpha1.ObservedLifetime{Lifetime: vc.Spec.Lifetime}
+	observed := v1beta1.ObservedLifetime{Lifetime: vc.Spec.Lifetime}
 	if s.Lifetime == nil {
-		s.Lifetime = &v1alpha1.ObservedLifetime{}
+		s.Lifetime = &v1beta1.ObservedLifetime{}
 		if vc.Generation == 1 && s.ObservedGeneration == 0 {
 			s.Lifetime = &observed
 			return ""
@@ -191,7 +191,7 @@ func (r *Reconciler) clockProblem(ctx context.Context, now time.Time) string {
 
 // lastActivity is the latest of the creation, the annotation and what the status knows already. So an annotation that is
 // lost or broken takes no time away from the cluster, and neither does a clock that goes back.
-func (r *Reconciler) lastActivity(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) *metav1.Time {
+func (r *Reconciler) lastActivity(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) *metav1.Time {
 	last := vc.CreationTimestamp.Time
 	consider := func(t time.Time) {
 		if t.After(last) {
@@ -257,7 +257,7 @@ func ServerTime(c client.Client, namespace string) func(context.Context) (time.T
 }
 
 // duration returns zero for an unset period. A period that a Duration cannot hold becomes the longest one.
-func duration(p v1alpha1.Period) (time.Duration, error) {
+func duration(p v1beta1.Period) (time.Duration, error) {
 	if p == "" {
 		return 0, nil
 	}
@@ -272,15 +272,15 @@ func duration(p v1alpha1.Period) (time.Duration, error) {
 	return time.Duration(min(count, math.MaxInt64/int64(unit))) * unit, nil
 }
 
-func setExpiring(vc *v1alpha1.VirtualCluster, message string) {
-	setCondition(vc, v1alpha1.ConditionExpiring, true, string(vc.Status.ExpiryReason), message)
+func setExpiring(vc *v1beta1.VirtualCluster, message string) {
+	setCondition(vc, v1beta1.ConditionExpiring, true, string(vc.Status.ExpiryReason), message)
 }
 
 // announceEnd records an event when the end comes near or moves, gets another reason, or is held back.
-func (r *Reconciler) announceEnd(before, vc *v1alpha1.VirtualCluster) {
-	was := meta.FindStatusCondition(before.Status.Conditions, v1alpha1.ConditionExpiring)
-	is := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionExpiring)
+func (r *Reconciler) announceEnd(before, vc *v1beta1.VirtualCluster) {
+	was := meta.FindStatusCondition(before.Status.Conditions, v1beta1.ConditionExpiring)
+	is := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionExpiring)
 	if is != nil && (was == nil || was.Reason != is.Reason || was.Message != is.Message) {
-		r.Events.Eventf(vc, nil, corev1.EventTypeWarning, v1alpha1.ConditionExpiring, "Reconcile", "%s", is.Message)
+		r.Events.Eventf(vc, nil, corev1.EventTypeWarning, v1beta1.ConditionExpiring, "Reconcile", "%s", is.Message)
 	}
 }

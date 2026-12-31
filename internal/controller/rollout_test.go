@@ -26,14 +26,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
 // fleet returns ready clusters that are the only ones on the host.
 func fleet(t *testing.T, limit int, clusters ...string) *harness {
 	t.Helper()
-	all := &v1alpha1.VirtualClusterList{}
+	all := &v1beta1.VirtualClusterList{}
 	if err := api.List(t.Context(), all); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func fleet(t *testing.T, limit int, clusters ...string) *harness {
 	// Clusters that are reconciled at the same time have an API server each, as on a real host.
 	var lock sync.Mutex
 	virtual := map[string]kubernetes.Interface{}
-	h.VirtualClient = func(vc *v1alpha1.VirtualCluster, _ map[string][]byte) (kubernetes.Interface, error) {
+	h.VirtualClient = func(vc *v1beta1.VirtualCluster, _ map[string][]byte) (kubernetes.Interface, error) {
 		lock.Lock()
 		defer lock.Unlock()
 		if virtual[vc.Name] == nil {
@@ -120,9 +120,9 @@ func (h *harness) with(image string, clusters []string) (out []string) {
 
 func (h *harness) reason(name string) string {
 	h.t.Helper()
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", name)
-	c := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent)
+	c := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionControlPlaneCurrent)
 	if c == nil {
 		return ""
 	}
@@ -510,9 +510,9 @@ func (h *harness) stoppedEvents() (out []string) {
 
 func (h *harness) message(name string) string {
 	h.t.Helper()
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", name)
-	return meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent).Message
+	return meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionControlPlaneCurrent).Message
 }
 
 // TestCorrectionPassesStalledClusters has as many clusters as the limit that never get ready again, whatever the image.
@@ -777,10 +777,10 @@ func TestOwnChange(t *testing.T) {
 // TestTemplateFields makes everybody who adds a field to the spec decide whether it reaches the workloads.
 func TestTemplateFields(t *testing.T) {
 	ignored := []string{"Owner", "Team", "Budget", "Isolation", "Egress", "Lifetime", "DeletionPolicy"}
-	full := v1alpha1.VirtualClusterSpec{
-		KubernetesVersion: "x", StorageClasses: []v1alpha1.StorageClass{{}}, NodeSelector: map[string]v1alpha1.LabelValue{"a": "b"},
-		ControlPlane: v1alpha1.ControlPlane{Storage: &v1alpha1.ControlPlaneStorage{}}, Access: v1alpha1.Access{Hostname: "x"},
-		DNS: v1alpha1.DNS{Upstreams: []string{"x"}}, Egress: v1alpha1.Egress{Internet: new(true)}, Routing: v1alpha1.Routing{Gateway: "x"},
+	full := v1beta1.VirtualClusterSpec{
+		KubernetesVersion: "x", StorageClasses: []v1beta1.StorageClass{{}}, NodeSelector: map[string]v1beta1.LabelValue{"a": "b"},
+		ControlPlane: v1beta1.ControlPlane{Storage: &v1beta1.ControlPlaneStorage{}}, Access: v1beta1.Access{Hostname: "x"},
+		DNS: v1beta1.DNS{Upstreams: []string{"x"}}, Egress: v1beta1.Egress{Internet: new(true)}, Routing: v1beta1.Routing{Gateway: "x"},
 	}
 	kept := reflect.ValueOf(templateFields(full))
 	for i := range kept.NumField() {

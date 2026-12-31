@@ -22,7 +22,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -74,7 +74,7 @@ type Trust struct {
 // authenticationConfig says whom the virtual API server accepts. Anonymous access is limited to the probe endpoints.
 //
 // The rules hold whatever the console signs; docs/design.md, section 19, gives the reason for each.
-func authenticationConfig(vc *v1alpha1.VirtualCluster, s Settings, addresses Addresses, trust Trust, servingCA, current []byte) []byte {
+func authenticationConfig(vc *v1beta1.VirtualCluster, s Settings, addresses Addresses, trust Trust, servingCA, current []byte) []byte {
 	if trust.Keep && len(current) > 0 {
 		return current
 	}
@@ -210,7 +210,7 @@ func DocumentOf(document []byte, keyID string) bool {
 }
 
 // apiHostname is the name of the virtual API server outside the host cluster, or nothing.
-func apiHostname(vc *v1alpha1.VirtualCluster, s Settings) string {
+func apiHostname(vc *v1beta1.VirtualCluster, s Settings) string {
 	if vc.Spec.Access.Hostname == "" && s.APIGateway.Enabled() {
 		return vc.Name + "." + s.APIGateway.Domain
 	}
@@ -219,7 +219,7 @@ func apiHostname(vc *v1alpha1.VirtualCluster, s Settings) string {
 
 // APIRoute publishes the virtual API server on the Gateway for API addresses. It is nil when there is no such Gateway or
 // when the administrator publishes this server another way.
-func APIRoute(vc *v1alpha1.VirtualCluster, s Settings) *gatewayv1.TLSRoute {
+func APIRoute(vc *v1beta1.VirtualCluster, s Settings) *gatewayv1.TLSRoute {
 	if vc.Spec.Access.Hostname != "" || !s.APIGateway.Enabled() {
 		return nil
 	}
@@ -240,7 +240,7 @@ func APIRoute(vc *v1alpha1.VirtualCluster, s Settings) *gatewayv1.TLSRoute {
 }
 
 // apiGatewayPeers are the senders outside the host cluster's own paths that reach the virtual API server.
-func apiGatewayPeers(vc *v1alpha1.VirtualCluster, s Settings) []networkingv1.NetworkPolicyPeer {
+func apiGatewayPeers(vc *v1beta1.VirtualCluster, s Settings) []networkingv1.NetworkPolicyPeer {
 	if APIRoute(vc, s) == nil {
 		return nil
 	}

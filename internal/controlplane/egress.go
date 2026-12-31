@@ -11,7 +11,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -19,11 +19,11 @@ import (
 // Egress returns what the developer's Pods may reach outside the cluster, without any address of the host. The host
 // isolation and the namespace get this one value, and the syncer reads it from the host isolation. The second result lists
 // the entries of spec.egress that are not applied.
-func Egress(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string) ([]translate.Allowance, []string) {
+func Egress(vc *v1beta1.VirtualCluster, s Settings, serviceCIDRs []string) ([]translate.Allowance, []string) {
 	host := slices.Concat(serviceCIDRs, s.HostCIDRs)
 	var out []translate.Allowance
 	var problems []string
-	add := func(name string, block networkingv1.IPBlock, ports []v1alpha1.EgressPort) {
+	add := func(name string, block networkingv1.IPBlock, ports []v1beta1.EgressPort) {
 		// The same block again, with more exceptions each time.
 		open := translate.Intersect(block, networkingv1.IPBlock{CIDR: block.CIDR, Except: translate.NeverOpened})
 		if open == nil {
@@ -53,7 +53,7 @@ func Egress(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string) ([]t
 }
 
 // egressPolicies allow the Pods that no virtual NetworkPolicy closes to reach their cluster and the given ranges.
-func egressPolicies(vc *v1alpha1.VirtualCluster, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
+func egressPolicies(vc *v1beta1.VirtualCluster, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
 	rules := []networkingv1.NetworkPolicyEgressRule{
 		{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}},
 		toAPIServer(vc),

@@ -29,7 +29,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
@@ -40,9 +40,9 @@ func TestEgressIsApplied(t *testing.T) {
 	h := newHarness(t)
 	h.Settings.HostCIDRs = []string{"10.1.0.0/16"}
 	vc := cluster("egress")
-	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{
+	vc.Spec.Egress = v1beta1.Egress{Internet: new(false), Allow: []v1beta1.EgressRange{
 		{CIDR: "10.1.2.0/24"},
-		{CIDR: "198.51.100.0/24", Ports: []v1alpha1.EgressPort{{Protocol: corev1.ProtocolTCP, Port: 5432}}},
+		{CIDR: "198.51.100.0/24", Ports: []v1beta1.EgressPort{{Protocol: corev1.ProtocolTCP, Port: 5432}}},
 	}}
 	h.create(vc)
 	// check compares the two places that carry the allowance.
@@ -67,7 +67,7 @@ func TestEgressIsApplied(t *testing.T) {
 	}
 	live := h.ready("egress")
 	check("198.51.100.0/24")
-	applied := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionEgressApplied)
+	applied := meta.FindStatusCondition(live.Status.Conditions, v1beta1.ConditionEgressApplied)
 	if applied == nil || applied.Status != metav1.ConditionFalse || !strings.Contains(applied.Message, "10.1.2.0/24") || strings.Contains(applied.Message, "198.51.100.0/24") {
 		t.Errorf("condition %+v", applied)
 	}
@@ -79,13 +79,13 @@ func TestEgressIsApplied(t *testing.T) {
 
 	syncer, after := &appsv1.Deployment{}, &appsv1.Deployment{}
 	h.get(syncer, names.SystemNamespace("egress"), names.ComponentSyncer)
-	live.Spec.Egress = v1alpha1.Egress{Internet: new(true)}
+	live.Spec.Egress = v1beta1.Egress{Internet: new(true)}
 	if err := api.Update(t.Context(), live); err != nil {
 		t.Fatal(err)
 	}
 	live = h.mustReconcile("egress")
 	check("0.0.0.0/0", "::/0")
-	if !meta.IsStatusConditionTrue(live.Status.Conditions, v1alpha1.ConditionEgressApplied) {
+	if !meta.IsStatusConditionTrue(live.Status.Conditions, v1beta1.ConditionEgressApplied) {
 		t.Errorf("conditions %+v", live.Status.Conditions)
 	}
 	h.get(after, names.SystemNamespace("egress"), names.ComponentSyncer)
@@ -97,7 +97,7 @@ func TestEgressIsApplied(t *testing.T) {
 // translated writes a policy as the syncer has written it under an older allowance.
 func (h *harness) translated(cluster, name string, rules ...networkingv1.NetworkPolicyEgressRule) *networkingv1.NetworkPolicy {
 	h.t.Helper()
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", cluster)
 	p := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Namespace: names.WorkloadNamespace(cluster), Name: name, Labels: controlplane.Labels(vc, ""), Annotations: map[string]string{translate.AnnotationUID: "u"}},
@@ -118,9 +118,9 @@ func toBlock(cidr string, except ...string) networkingv1.NetworkPolicyEgressRule
 
 func (h *harness) egress(cluster string) *metav1.Condition {
 	h.t.Helper()
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", cluster)
-	return meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionEgressApplied)
+	return meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionEgressApplied)
 }
 
 func (h *harness) setEgress(name, egress string) {
@@ -135,7 +135,7 @@ func TestOperatorNarrowsTranslatedPolicies(t *testing.T) {
 	h := newHarness(t)
 	h.Settings.HostCIDRs = []string{"10.244.0.0/16"}
 	vc := cluster("narrow")
-	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "10.20.0.0/16"}, {CIDR: "10.30.0.0/16"}}}
+	vc.Spec.Egress = v1beta1.Egress{Internet: new(false), Allow: []v1beta1.EgressRange{{CIDR: "10.20.0.0/16"}, {CIDR: "10.30.0.0/16"}}}
 	h.create(vc)
 	h.ready("narrow")
 	pods := networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}}
@@ -316,7 +316,7 @@ func TestEgressIsNotAppliedAfterAnError(t *testing.T) {
 	h.create(cluster("early"))
 	h.ready("early")
 	h.translated("early", "translated", toBlock("0.0.0.0/0", translate.Internet()[0].Except...))
-	before := &v1alpha1.VirtualCluster{}
+	before := &v1beta1.VirtualCluster{}
 	h.get(before, "", "early")
 	h.setEgress("early", `{"internet":false}`)
 	whole := h.Client
@@ -333,7 +333,7 @@ func TestEgressIsNotAppliedAfterAnError(t *testing.T) {
 		if c := h.egress("early"); c.Status != metav1.ConditionFalse || c.Reason != "ApplyFailed" {
 			t.Errorf("%s was not written: %+v", broken, c)
 		}
-		vc := &v1alpha1.VirtualCluster{}
+		vc := &v1beta1.VirtualCluster{}
 		if h.get(vc, "", "early"); vc.Status.ObservedGeneration != before.Generation {
 			t.Errorf("%s: generation %d is observed after an error", broken, vc.Status.ObservedGeneration)
 		}
@@ -349,7 +349,7 @@ func TestEgressIsNotAppliedAfterAnError(t *testing.T) {
 func TestNeverOpenedInTheCRD(t *testing.T) {
 	for _, cidr := range translate.NeverOpened {
 		vc := cluster("never")
-		vc.Spec.Egress.Allow = []v1alpha1.EgressRange{{CIDR: cidr}}
+		vc.Spec.Egress.Allow = []v1beta1.EgressRange{{CIDR: cidr}}
 		if err := api.Create(t.Context(), vc, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "never opened") {
 			t.Errorf("%s: %v", cidr, err)
 		}
@@ -412,7 +412,7 @@ func TestTheOperatorHoldsNoPolicyOfASyncer(t *testing.T) {
 	reconciled := func() {
 		t.Helper()
 		if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 20*time.Second, true, func(context.Context) (bool, error) {
-			vc := &v1alpha1.VirtualCluster{}
+			vc := &v1beta1.VirtualCluster{}
 			return h.Get(ctx, client.ObjectKey{Name: "cached"}, vc) == nil && vc.Spec.Egress.Internet != nil && h.reconcile("cached") == nil, nil
 		}); err != nil {
 			t.Fatal(err)

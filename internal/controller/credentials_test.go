@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
@@ -327,7 +327,7 @@ func TestAPIAddress(t *testing.T) {
 		t.Errorf("a changed route stays: %+v %v", got.Spec, err)
 	}
 
-	hostname := func(value string) *v1alpha1.VirtualCluster {
+	hostname := func(value string) *v1beta1.VirtualCluster {
 		t.Helper()
 		if err := api.Patch(t.Context(), cluster("address"), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"access":{"hostname":`+value+`}}}`))); err != nil {
 			t.Fatal(err)
@@ -363,7 +363,7 @@ func TestAPIAddress(t *testing.T) {
 func TestRetainedNamespaceHasNoRoute(t *testing.T) {
 	h := newHarness(t).withGateway()
 	vc := cluster("address-kept")
-	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Retain
+	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1beta1.Retain
 	h.create(vc)
 	h.ready("address-kept")
 	if err := api.Delete(t.Context(), vc); err != nil {

@@ -159,7 +159,7 @@ fn clusters(app: &App) -> Api<VirtualCluster> {
 async fn cluster(apps: &[&App], prefix: &str, lifetime: Value) -> String {
     let name = unique(prefix);
     let vc = json!({
-        "apiVersion": "fastcluster.franshub.io/v1alpha1", "kind": "VirtualCluster",
+        "apiVersion": "fastcluster.franshub.io/v1beta1", "kind": "VirtualCluster",
         "metadata": {"name": name},
         "spec": {"owner": {"kind": "User", "name": "ann@example.com"}, "team": apps[0].pay, "lifetime": lifetime,
             "budget": {"cpu": "1", "memory": "1Gi", "storage": "1Gi", "pods": 5}},

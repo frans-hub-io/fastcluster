@@ -16,7 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 )
@@ -43,7 +43,7 @@ var DNSRules = []rbacv1.PolicyRule{
 
 // corefile answers everything inside the cluster domain itself. Two names have no useful record in the virtual cluster:
 // the API Service, whose virtual address is the API server of the host, and the DNS Service, which has no virtual object.
-func corefile(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addresses) string {
+func corefile(vc *v1beta1.VirtualCluster, serviceCIDRs []string, addresses Addresses) string {
 	zones := append([]string{ClusterDomain}, privateRanges...)
 	for _, cidr := range serviceCIDRs {
 		if prefix, err := netip.ParsePrefix(cidr); err == nil && !prefix.Addr().IsPrivate() {
@@ -82,7 +82,7 @@ func corefile(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addr
 }
 
 // DNSSecret returns the configuration and the credentials of the DNS server.
-func DNSSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func DNSSecret(vc *v1beta1.VirtualCluster, serviceCIDRs []string, addresses Addresses, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: DNSUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -100,7 +100,7 @@ func DNSSecret(vc *v1alpha1.VirtualCluster, serviceCIDRs []string, addresses Add
 }
 
 // DNSService gives the virtual DNS server its address, which is part of every Pod.
-func DNSService(vc *v1alpha1.VirtualCluster) *corev1.Service {
+func DNSService(vc *v1beta1.VirtualCluster) *corev1.Service {
 	port := func(name string, protocol corev1.Protocol) corev1.ServicePort {
 		return corev1.ServicePort{Name: name, Protocol: protocol, Port: 53, TargetPort: intstr.FromInt32(dnsPort)}
 	}
@@ -115,7 +115,7 @@ func DNSService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 }
 
 // DNS runs CoreDNS. It lives in the system namespace, so it does not use the budget.
-func DNS(vc *v1alpha1.VirtualCluster, images Images, secretHash string) *appsv1.Deployment {
+func DNS(vc *v1beta1.VirtualCluster, images Images, secretHash string) *appsv1.Deployment {
 	labels := Labels(vc, names.ComponentDNS)
 	probe := func(path string, port, failures int32) *corev1.Probe {
 		return &corev1.Probe{

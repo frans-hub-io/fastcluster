@@ -11,7 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -19,7 +19,7 @@ func TestRefusedFieldsReachTheStatus(t *testing.T) {
 	h := newHarness(t)
 	h.create(cluster("refused"))
 	h.ready("refused")
-	write := func(value string) []v1alpha1.RefusedField {
+	write := func(value string) []v1beta1.RefusedField {
 		t.Helper()
 		state := &corev1.ConfigMap{}
 		h.get(state, names.SystemNamespace("refused"), names.StateConfigMap)
@@ -30,7 +30,7 @@ func TestRefusedFieldsReachTheStatus(t *testing.T) {
 		return h.mustReconcile("refused").Status.Refused
 	}
 	const good = "Pod 3 spec.containers[*].ports[*].hostPort"
-	want := []v1alpha1.RefusedField{{Kind: "Pod", Field: "spec.containers[*].ports[*].hostPort", Count: 3}, {Kind: "PersistentVolumeClaim", Field: "spec.storageClassName", Count: 1}}
+	want := []v1beta1.RefusedField{{Kind: "Pod", Field: "spec.containers[*].ports[*].hostPort", Count: 3}, {Kind: "PersistentVolumeClaim", Field: "spec.storageClassName", Count: 1}}
 	if got := write(good + "\nPersistentVolumeClaim 1 spec.storageClassName"); !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
 	}

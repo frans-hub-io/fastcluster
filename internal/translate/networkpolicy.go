@@ -18,7 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -47,7 +47,7 @@ var privateRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "19
 type Allowance struct {
 	networkingv1.IPBlock
 	// Ports limits the range to these ports. Empty means every port.
-	Ports []v1alpha1.EgressPort `json:"ports,omitempty"`
+	Ports []v1beta1.EgressPort `json:"ports,omitempty"`
 }
 
 // Rule returns the host rule that opens the range.
@@ -69,13 +69,13 @@ func Allowances(policy *networkingv1.NetworkPolicy) []Allowance {
 	return out
 }
 
-func egressPorts(in []networkingv1.NetworkPolicyPort) ([]v1alpha1.EgressPort, bool) {
-	var out []v1alpha1.EgressPort
+func egressPorts(in []networkingv1.NetworkPolicyPort) ([]v1beta1.EgressPort, bool) {
+	var out []v1beta1.EgressPort
 	for _, p := range in {
 		if p.Protocol == nil || p.Port == nil || p.Port.Type != intstr.Int {
 			return nil, false
 		}
-		out = append(out, v1alpha1.EgressPort{Protocol: *p.Protocol, Port: p.Port.IntVal, EndPort: p.EndPort})
+		out = append(out, v1beta1.EgressPort{Protocol: *p.Protocol, Port: p.Port.IntVal, EndPort: p.EndPort})
 	}
 	return out, true
 }
@@ -147,7 +147,7 @@ func covered(block networkingv1.IPBlock, ports []networkingv1.NetworkPolicyPort,
 			if p.EndPort != nil {
 				last = *p.EndPort
 			}
-			return !slices.ContainsFunc(a.Ports, func(w v1alpha1.EgressPort) bool {
+			return !slices.ContainsFunc(a.Ports, func(w v1beta1.EgressPort) bool {
 				return w.Protocol == protocol && w.Port <= p.Port.IntVal && last <= w.Last()
 			})
 		}))
@@ -395,14 +395,14 @@ func (t *policyTranslator) block(in networkingv1.IPBlock, ports []networkingv1.N
 
 // intersectPorts returns the ports that both lists allow. An empty list means every port, so the second result says
 // whether anything is left. A name belongs to a Pod and matches no port of a limited range.
-func intersectPorts(ports []networkingv1.NetworkPolicyPort, allowed []v1alpha1.EgressPort) ([]networkingv1.NetworkPolicyPort, bool) {
+func intersectPorts(ports []networkingv1.NetworkPolicyPort, allowed []v1beta1.EgressPort) ([]networkingv1.NetworkPolicyPort, bool) {
 	if len(allowed) == 0 {
 		return ports, true
 	}
 	if len(ports) == 0 {
 		return hostPorts(allowed), true
 	}
-	var shared []v1alpha1.EgressPort
+	var shared []v1beta1.EgressPort
 	for _, p := range ports {
 		first, last := int32(1), int32(65535)
 		if p.Port != nil {
@@ -420,14 +420,14 @@ func intersectPorts(ports []networkingv1.NetworkPolicyPort, allowed []v1alpha1.E
 			}
 			from, to := max(first, a.Port), min(last, a.Last())
 			if from <= to {
-				shared = append(shared, v1alpha1.EgressPort{Protocol: a.Protocol, Port: from, EndPort: &to})
+				shared = append(shared, v1beta1.EgressPort{Protocol: a.Protocol, Port: from, EndPort: &to})
 			}
 		}
 	}
 	return hostPorts(shared), len(shared) > 0
 }
 
-func hostPorts(in []v1alpha1.EgressPort) []networkingv1.NetworkPolicyPort {
+func hostPorts(in []v1beta1.EgressPort) []networkingv1.NetworkPolicyPort {
 	var out []networkingv1.NetworkPolicyPort
 	for _, p := range in {
 		port := networkingv1.NetworkPolicyPort{Protocol: &p.Protocol, Port: new(intstr.FromInt32(p.Port))}

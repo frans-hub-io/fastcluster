@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -25,7 +25,7 @@ const BudgetName = "budget"
 const finishedPods = 500
 
 // Quota enforces the budget where the developer cannot change it.
-func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
+func Quota(vc *v1beta1.VirtualCluster) *corev1.ResourceQuota {
 	b := vc.Spec.Budget
 	return &corev1.ResourceQuota{
 		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), BudgetName, ""),
@@ -53,7 +53,7 @@ func Quota(vc *v1alpha1.VirtualCluster) *corev1.ResourceQuota {
 }
 
 // Limits supplies defaults, because a compute quota refuses containers without requests and limits.
-func Limits(vc *v1alpha1.VirtualCluster) *corev1.LimitRange {
+func Limits(vc *v1beta1.VirtualCluster) *corev1.LimitRange {
 	return &corev1.LimitRange{
 		ObjectMeta: meta(vc, names.WorkloadNamespace(vc.Name), BudgetName, ""),
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
@@ -72,7 +72,7 @@ func Limits(vc *v1alpha1.VirtualCluster) *corev1.LimitRange {
 
 // SystemPods returns the API server and the DNS server as developer Pods reach them.
 func SystemPods(cluster, uid string) (apiServer, dns translate.SystemPod) {
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: cluster, UID: types.UID(uid)}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: cluster, UID: types.UID(uid)}}
 	pod := func(component string, port int32) translate.SystemPod {
 		return translate.SystemPod{Port: port, Peer: networkingv1.NetworkPolicyPeer{
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: names.SystemNamespace(vc.Name)}},
@@ -88,7 +88,7 @@ func open(label string) metav1.LabelSelector {
 }
 
 // NetworkPolicies returns everything that the host allows. Policies add up, so each part of the product has its own.
-func NetworkPolicies(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
+func NetworkPolicies(vc *v1beta1.VirtualCluster, s Settings, egress []translate.Allowance) []*networkingv1.NetworkPolicy {
 	return slices.Concat(isolationPolicies(vc, s), egressPolicies(vc, egress))
 }
 
@@ -99,11 +99,11 @@ func inNamespace(namespace string, pods *metav1.LabelSelector) networkingv1.Netw
 	}
 }
 
-func componentPeer(vc *v1alpha1.VirtualCluster, component string) networkingv1.NetworkPolicyPeer {
+func componentPeer(vc *v1beta1.VirtualCluster, component string) networkingv1.NetworkPolicyPeer {
 	return inNamespace(names.SystemNamespace(vc.Name), &metav1.LabelSelector{MatchLabels: Labels(vc, component)})
 }
 
-func toAPIServer(vc *v1alpha1.VirtualCluster) networkingv1.NetworkPolicyEgressRule {
+func toAPIServer(vc *v1beta1.VirtualCluster) networkingv1.NetworkPolicyEgressRule {
 	return networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{componentPeer(vc, names.ComponentAPIServer)},
 		Ports: ports(corev1.ProtocolTCP, apiPort),
@@ -115,7 +115,7 @@ func dnsPorts() []networkingv1.NetworkPolicyPort {
 }
 
 // isolationPolicies close both namespaces except for the paths in docs/design.md, section 11.
-func isolationPolicies(vc *v1alpha1.VirtualCluster, s Settings) []*networkingv1.NetworkPolicy {
+func isolationPolicies(vc *v1beta1.VirtualCluster, s Settings) []*networkingv1.NetworkPolicy {
 	system, workload := names.SystemNamespace(vc.Name), names.WorkloadNamespace(vc.Name)
 	component := func(name string) metav1.LabelSelector {
 		return metav1.LabelSelector{MatchLabels: Labels(vc, name)}

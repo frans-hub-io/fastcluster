@@ -11,7 +11,7 @@ Pods created in a virtual cluster do not run yet; that is the next stage.
 An administrator creates one object:
 
 ```yaml
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata:
   name: anna

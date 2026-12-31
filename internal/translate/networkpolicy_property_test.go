@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 )
 
 // The test looks at every address of two small ranges and at a few ports, so it needs no samples.
@@ -81,7 +81,7 @@ func randomAllowance(r *rand.Rand) []Allowance {
 	for range r.IntN(4) {
 		a := Allowance{IPBlock: randomBlock(r)}
 		for range r.IntN(3) {
-			p := v1alpha1.EgressPort{Protocol: protocols[r.IntN(2)]}
+			p := v1beta1.EgressPort{Protocol: protocols[r.IntN(2)]}
 			var last int32
 			if p.Port, last = randomRange(r); r.IntN(2) == 0 {
 				p.EndPort = &last
@@ -128,7 +128,7 @@ func opens(rules []networkingv1.NetworkPolicyEgressRule, addr netip.Addr, protoc
 
 func isAllowed(allowed []Allowance, addr netip.Addr, protocol corev1.Protocol, port int32) bool {
 	return slices.ContainsFunc(allowed, func(a Allowance) bool {
-		return inBlock(a.IPBlock, addr) && (len(a.Ports) == 0 || slices.ContainsFunc(a.Ports, func(p v1alpha1.EgressPort) bool {
+		return inBlock(a.IPBlock, addr) && (len(a.Ports) == 0 || slices.ContainsFunc(a.Ports, func(p v1beta1.EgressPort) bool {
 			last := p.Port
 			if p.EndPort != nil {
 				last = *p.EndPort

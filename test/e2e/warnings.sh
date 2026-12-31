@@ -26,7 +26,7 @@ value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$w
 value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$got', want '$want'"; [[ "$got" == *"$want"* ]]; }
 
 kubectl apply -f - > /dev/null <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata:
   name: $A

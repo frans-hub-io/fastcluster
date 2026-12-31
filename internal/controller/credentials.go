@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -26,7 +26,7 @@ import (
 const keyPeriod = 30 * time.Second
 
 // credentials issues every key and certificate of the cluster and reports how to reach it.
-func (r *Reconciler) credentials(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
+func (r *Reconciler) credentials(ctx context.Context, vc *v1beta1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, now time.Time) (*certificates, error) {
 	trust, err := r.trust(ctx, addresses)
 	if err != nil {
 		return nil, err
@@ -105,7 +105,7 @@ func (r *Reconciler) trust(ctx context.Context, addresses controlplane.Addresses
 }
 
 // removeAPIRoute deletes the route of a cluster that has no address on the Gateway any more.
-func (r *Reconciler) removeAPIRoute(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) removeAPIRoute(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	route := &gatewayv1.TLSRoute{}
 	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: names.APIService}, route)
 	if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
@@ -124,7 +124,7 @@ type certificates struct {
 }
 
 // syncSecrets creates the CA keys once and issues what the components and the administrator need.
-func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, trust controlplane.Trust, now time.Time) (*certificates, error) {
+func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1beta1.VirtualCluster, cidrs []string, addresses controlplane.Addresses, trust controlplane.Trust, now time.Time) (*certificates, error) {
 	root, err := r.liveSecret(ctx, vc, names.PKISecret)
 	if err != nil {
 		return nil, err
@@ -195,7 +195,7 @@ func (r *Reconciler) syncSecrets(ctx context.Context, vc *v1alpha1.VirtualCluste
 }
 
 // liveSecret returns nil data when the Secret does not exist. A stale cache would reissue certificates.
-func (r *Reconciler) liveSecret(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (map[string][]byte, error) {
+func (r *Reconciler) liveSecret(ctx context.Context, vc *v1beta1.VirtualCluster, name string) (map[string][]byte, error) {
 	secret := &corev1.Secret{}
 	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, secret)
 	if apierrors.IsNotFound(err) {

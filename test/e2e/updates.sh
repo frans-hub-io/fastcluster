@@ -27,7 +27,7 @@ value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$
 operator() { helm upgrade fastcluster "$ROOT/charts/fastcluster" -n fastcluster --reuse-values --wait --timeout 3m "$@" > /dev/null; }
 vc() {
   kubectl apply -f - > /dev/null <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $1}
 spec:

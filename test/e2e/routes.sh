@@ -110,7 +110,7 @@ check "the operator gets the Gateway" upgrade --set appGateway.listener=gateway/
   --set-string appGateway.pods=gateway/app.kubernetes.io/name=traefik
 for name in "$A" "$B"; do
   kubectl apply -f - > /dev/null <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $name}
 spec:

@@ -30,7 +30,7 @@ missing() { refused_with NotFound kubectl get "$@"; }
 
 vc() {
   cat <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata:
   name: $1

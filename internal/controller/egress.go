@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -26,23 +26,23 @@ import (
 
 // isolate writes the namespaces and everything that limits the network of the cluster, and tells in the status whether
 // spec.egress is in force. It returns the Service ranges of the host.
-func (r *Reconciler) isolate(ctx context.Context, vc *v1alpha1.VirtualCluster) ([]string, error) {
+func (r *Reconciler) isolate(ctx context.Context, vc *v1beta1.VirtualCluster) ([]string, error) {
 	cidrs, problems, err := r.applyIsolation(ctx, vc)
 	var blocked *blockedError
 	switch {
 	case errors.As(err, &blocked):
-		setCondition(vc, v1alpha1.ConditionEgressApplied, false, blocked.reason, blocked.message)
+		setCondition(vc, v1beta1.ConditionEgressApplied, false, blocked.reason, blocked.message)
 	case err != nil:
-		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "ApplyFailed", err.Error())
+		setCondition(vc, v1beta1.ConditionEgressApplied, false, "ApplyFailed", err.Error())
 	case len(problems) > 0:
-		setCondition(vc, v1alpha1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
+		setCondition(vc, v1beta1.ConditionEgressApplied, false, "EntryNotApplied", strings.Join(problems, "; "))
 	default:
-		setCondition(vc, v1alpha1.ConditionEgressApplied, true, "Applied", "")
+		setCondition(vc, v1beta1.ConditionEgressApplied, true, "Applied", "")
 	}
 	return cidrs, err
 }
 
-func (r *Reconciler) applyIsolation(ctx context.Context, vc *v1alpha1.VirtualCluster) (cidrs, problems []string, err error) {
+func (r *Reconciler) applyIsolation(ctx context.Context, vc *v1beta1.VirtualCluster) (cidrs, problems []string, err error) {
 	if cidrs, err = r.serviceCIDRs(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -75,7 +75,7 @@ type narrowedPolicies struct {
 
 // narrowPolicies cuts the policies that the syncer has written down to the allowance and closes them for every Gateway but
 // the present one, which can be nil. The admission policy stops only new writes, and the syncer may be away, paused or old.
-func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1alpha1.VirtualCluster, allowed []translate.Allowance, gateway *networkingv1.NetworkPolicyPeer) error {
+func (r *Reconciler) narrowPolicies(ctx context.Context, vc *v1beta1.VirtualCluster, allowed []translate.Allowance, gateway *networkingv1.NetworkPolicyPeer) error {
 	allowance, err := hashJSON([]any{allowed, gateway})
 	if err != nil {
 		return err

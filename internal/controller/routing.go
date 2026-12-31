@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -35,37 +35,37 @@ const (
 
 // routing reports the addresses of applications and closes the way from the Gateway when a cluster does not have it any
 // more. It returns the settings for the syncer, which cannot start with a Gateway while the host has no Gateway API.
-func (r *Reconciler) routing(ctx context.Context, vc *v1alpha1.VirtualCluster) (controlplane.Settings, error) {
+func (r *Reconciler) routing(ctx context.Context, vc *v1beta1.VirtualCluster) (controlplane.Settings, error) {
 	settings := r.Settings
 	if err := r.removeOpenPolicy(ctx, vc); err != nil {
 		return settings, err
 	}
 	if !controlplane.Routed(vc, settings) {
 		vc.Status.Routing = nil
-		if vc.Spec.Routing.Gateway == v1alpha1.RoutingShared {
-			setCondition(vc, v1alpha1.ConditionRoutingReady, false, "NoGateway", "this installation has no Gateway for applications")
+		if vc.Spec.Routing.Gateway == v1beta1.RoutingShared {
+			setCondition(vc, v1beta1.ConditionRoutingReady, false, "NoGateway", "this installation has no Gateway for applications")
 		} else {
-			meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionRoutingReady)
+			meta.RemoveStatusCondition(&vc.Status.Conditions, v1beta1.ConditionRoutingReady)
 		}
 		return settings, r.closeRouting(ctx, vc)
 	}
 	hostnames, err := r.acceptedHostnames(ctx, vc, settings.AppGateway)
 	if missingKind(err) {
 		vc.Status.Routing = nil
-		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "NoGatewayAPI", "the host does not serve HTTPRoute v1 of the Gateway API")
+		setCondition(vc, v1beta1.ConditionRoutingReady, false, "NoGatewayAPI", "the host does not serve HTTPRoute v1 of the Gateway API")
 		settings.AppGateway = controlplane.Gateway{}
 		return settings, nil
 	}
 	if err != nil {
 		return settings, err
 	}
-	vc.Status.Routing = &v1alpha1.RoutingStatus{Count: int32(len(hostnames)), Hostnames: hostnames[:min(len(hostnames), maxHostnames)]}
+	vc.Status.Routing = &v1beta1.RoutingStatus{Count: int32(len(hostnames)), Hostnames: hostnames[:min(len(hostnames), maxHostnames)]}
 	return settings, nil
 }
 
 // acceptedHostnames returns the names that the Gateway has accepted. It deletes the routes that do not belong to the present
 // Gateway and domain. The host refuses new ones, but the syncer can be old, away or paused.
-func (r *Reconciler) acceptedHostnames(ctx context.Context, vc *v1alpha1.VirtualCluster, gateway controlplane.Gateway) ([]string, error) {
+func (r *Reconciler) acceptedHostnames(ctx context.Context, vc *v1beta1.VirtualCluster, gateway controlplane.Gateway) ([]string, error) {
 	namespace := client.InNamespace(names.WorkloadNamespace(vc.Name))
 	var hostnames, unfit []string
 	for next := ""; ; {
@@ -98,7 +98,7 @@ func (r *Reconciler) acceptedHostnames(ctx context.Context, vc *v1alpha1.Virtual
 	return slices.Compact(hostnames), nil
 }
 
-func fits(route *gatewayv1.HTTPRoute, vc *v1alpha1.VirtualCluster, gateway controlplane.Gateway) bool {
+func fits(route *gatewayv1.HTTPRoute, vc *v1beta1.VirtualCluster, gateway controlplane.Gateway) bool {
 	return contains(route.Labels, controlplane.Labels(vc, "")) && len(route.Spec.ParentRefs) == 1 && attached(route.Spec.ParentRefs[0], gateway) &&
 		len(route.Spec.Hostnames) > 0 && !slices.ContainsFunc(route.Spec.Hostnames, func(h gatewayv1.Hostname) bool {
 		return !translate.OwnsHostname(string(h), vc.Name, gateway.Domain)
@@ -119,7 +119,7 @@ func accepted(route *gatewayv1.HTTPRoute, gateway controlplane.Gateway) bool {
 func missingKind(err error) bool { return meta.IsNoMatchError(err) || apierrors.IsNotFound(err) }
 
 // removeOpenPolicy takes away the policy with which earlier versions let the Gateway reach every Pod of a cluster.
-func (r *Reconciler) removeOpenPolicy(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) removeOpenPolicy(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	policy := &networkingv1.NetworkPolicy{}
 	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: names.WorkloadNamespace(vc.Name), Name: names.GatewayPolicy}, policy)
 	if err == nil {
@@ -130,7 +130,7 @@ func (r *Reconciler) removeOpenPolicy(ctx context.Context, vc *v1alpha1.VirtualC
 
 // closeRouting deletes the routes. isolate has emptied the annotations and closed the policies for the Gateway before, so
 // the host refuses every new route, also from a syncer that still runs with the old settings.
-func (r *Reconciler) closeRouting(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) closeRouting(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: names.WorkloadNamespace(vc.Name)}, ns); err != nil {
 		return client.IgnoreNotFound(err) // The cache does not have a new namespace yet, and nothing is open there.
@@ -157,21 +157,21 @@ func (r *Reconciler) deleteRoutes(ctx context.Context, namespace string) error {
 
 // installRoutes gives the virtual cluster the HTTPRoute kind. A definition that is there already belongs to the developer
 // and stays as it is. readable is what the syncer says about the routes.
-func (r *Reconciler) installRoutes(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte, readable bool) {
+func (r *Reconciler) installRoutes(ctx context.Context, vc *v1beta1.VirtualCluster, root map[string][]byte, readable bool) {
 	served, err := r.installRouteCRD(ctx, vc, root)
 	switch {
 	case err != nil:
-		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotInstalled", virtualapi.Error(err).Error())
+		setCondition(vc, v1beta1.ConditionRoutingReady, false, "KindNotInstalled", virtualapi.Error(err).Error())
 	case !served:
-		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotServed", "the definition of HTTPRoute in the virtual cluster does not serve v1")
+		setCondition(vc, v1beta1.ConditionRoutingReady, false, "KindNotServed", "the definition of HTTPRoute in the virtual cluster does not serve v1")
 	case !readable:
-		setCondition(vc, v1alpha1.ConditionRoutingReady, false, "KindNotReadable", "the syncer cannot read the HTTPRoutes of the virtual cluster; look at the definition of the kind there")
+		setCondition(vc, v1beta1.ConditionRoutingReady, false, "KindNotReadable", "the syncer cannot read the HTTPRoutes of the virtual cluster; look at the definition of the kind there")
 	default:
-		setCondition(vc, v1alpha1.ConditionRoutingReady, true, "Available", "")
+		setCondition(vc, v1beta1.ConditionRoutingReady, true, "Available", "")
 	}
 }
 
-func (r *Reconciler) installRouteCRD(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) (served bool, err error) {
+func (r *Reconciler) installRouteCRD(ctx context.Context, vc *v1beta1.VirtualCluster, root map[string][]byte) (served bool, err error) {
 	virtual, err := r.VirtualDynamic(vc, root)
 	if err != nil {
 		return false, err
@@ -196,7 +196,7 @@ func (r *Reconciler) installRouteCRD(ctx context.Context, vc *v1alpha1.VirtualCl
 }
 
 // ConnectVirtualDynamic is ConnectVirtual for kinds without a Go client.
-func ConnectVirtualDynamic(vc *v1alpha1.VirtualCluster, root map[string][]byte) (dynamic.Interface, error) {
+func ConnectVirtualDynamic(vc *v1beta1.VirtualCluster, root map[string][]byte) (dynamic.Interface, error) {
 	config, err := virtualConfig(vc, root)
 	if err != nil {
 		return nil, err

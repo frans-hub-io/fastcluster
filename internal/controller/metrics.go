@@ -9,7 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 )
 
 var (
@@ -33,7 +33,7 @@ func (m updateMetrics) Describe(out chan<- *prometheus.Desc) {
 func (m updateMetrics) Collect(out chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	all := &v1alpha1.VirtualClusterList{}
+	all := &v1beta1.VirtualClusterList{}
 	if m.List(ctx, all) != nil {
 		return
 	}

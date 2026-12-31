@@ -21,7 +21,7 @@ case "$MODE" in
 esac
 
 kubectl apply -f - <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $A}
 spec:

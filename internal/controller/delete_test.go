@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -58,7 +58,7 @@ func (h *harness) stops(cluster, name string) {
 func (h *harness) later() { h.now = h.now.Add(revokeWait) }
 
 func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
-	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+	for _, policy := range []v1beta1.RetentionPolicy{v1beta1.Retain, v1beta1.Delete} {
 		t.Run(string(policy), func(t *testing.T) {
 			h := newHarness(t)
 			name := "slow-" + strings.ToLower(string(policy))
@@ -123,7 +123,7 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.get(ns, "", workload)
-			if deleted := !ns.DeletionTimestamp.IsZero(); deleted != (policy == v1alpha1.Delete) {
+			if deleted := !ns.DeletionTimestamp.IsZero(); deleted != (policy == v1beta1.Delete) {
 				t.Errorf("the namespace is deleted: %v", deleted)
 			}
 			h.get(&corev1.PersistentVolumeClaim{}, workload, "data")
@@ -134,7 +134,7 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 // TestDeletionWaitsAfterTheSyncer looks again at once, as the operator does when it sees that the binding of the syncer is
 // gone, and with another process of the operator.
 func TestDeletionWaitsAfterTheSyncer(t *testing.T) {
-	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+	for _, policy := range []v1beta1.RetentionPolicy{v1beta1.Retain, v1beta1.Delete} {
 		t.Run(string(policy), func(t *testing.T) {
 			h := newHarness(t)
 			vc := cluster("pause-" + strings.ToLower(string(policy)))
@@ -163,7 +163,7 @@ func TestDeletionWaitsAfterTheSyncer(t *testing.T) {
 				if !ns.DeletionTimestamp.IsZero() || ns.Labels[names.LabelRetained] == "true" {
 					t.Fatalf("the namespace is finished %s after the syncer lost its rights", after)
 				}
-				message := meta.FindStatusCondition(seen.Status.Conditions, v1alpha1.ConditionReady).Message
+				message := meta.FindStatusCondition(seen.Status.Conditions, v1beta1.ConditionReady).Message
 				if !strings.Contains(message, "namespace "+workload+": the rights of the syncer end") {
 					t.Errorf("the condition says %q", message)
 				}
@@ -173,10 +173,10 @@ func TestDeletionWaitsAfterTheSyncer(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.get(ns, "", workload)
-			if deleted, retained := !ns.DeletionTimestamp.IsZero(), ns.Labels[names.LabelRetained] == "true"; deleted != (policy == v1alpha1.Delete) || retained == deleted {
+			if deleted, retained := !ns.DeletionTimestamp.IsZero(), ns.Labels[names.LabelRetained] == "true"; deleted != (policy == v1beta1.Delete) || retained == deleted {
 				t.Errorf("deleted %v, retained %v", deleted, retained)
 			}
-			if _, kept := ns.Annotations[names.AnnotationSyncerRevoked]; kept && policy == v1alpha1.Retain {
+			if _, kept := ns.Annotations[names.AnnotationSyncerRevoked]; kept && policy == v1beta1.Retain {
 				t.Error("the retained namespace keeps the time")
 			}
 		})
@@ -186,7 +186,7 @@ func TestDeletionWaitsAfterTheSyncer(t *testing.T) {
 func TestDeletionSaysWhatItWaitsFor(t *testing.T) {
 	h := newHarness(t)
 	vc := cluster("says")
-	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Delete
+	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1beta1.Delete
 	h.create(vc)
 	h.ready(vc.Name)
 	workload := names.WorkloadNamespace(vc.Name)
@@ -199,7 +199,7 @@ func TestDeletionSaysWhatItWaitsFor(t *testing.T) {
 	h.mustReconcile(vc.Name)
 	h.later()
 	message := func() string {
-		return meta.FindStatusCondition(h.mustReconcile(vc.Name).Status.Conditions, v1alpha1.ConditionReady).Message
+		return meta.FindStatusCondition(h.mustReconcile(vc.Name).Status.Conditions, v1beta1.ConditionReady).Message
 	}
 	if got, want := message(), "namespace "+workload+": Pods are stopping: a, b, c and more"; !strings.HasSuffix(got, want) {
 		t.Errorf("the condition says %q, want %q", got, want)
@@ -273,7 +273,7 @@ func TestPausedClusterIsDeleted(t *testing.T) {
 	if err := api.Update(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.mustReconcile("paused-end"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionDeletionPaused) {
+	if got := h.mustReconcile("paused-end"); !meta.IsStatusConditionTrue(got.Status.Conditions, v1beta1.ConditionDeletionPaused) {
 		t.Fatalf("control: the cluster is paused: %+v", got.Status.Conditions)
 	}
 	h.now = h.now.Add(25 * time.Hour)

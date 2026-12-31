@@ -26,7 +26,7 @@ listening() { local i; for i in $(seq 1 100); do grep -qi "0100007F:$(printf %04
 va() { listening 18462; kubectl --kubeconfig "$WORK/$A.kubeconfig" --server https://127.0.0.1:18462 --tls-server-name localhost "$@"; }
 
 kubectl apply -f - > /dev/null <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $A}
 spec:

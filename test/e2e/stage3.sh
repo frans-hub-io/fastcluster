@@ -30,7 +30,7 @@ value_has() { local want=$1 got; shift; got=$("$@" 2>&1 || true); echo "  got '$
 
 vc() {
   cat <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata:
   name: $1

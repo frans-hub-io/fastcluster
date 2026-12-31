@@ -13,7 +13,7 @@ pub const KUBERNETES_VERSIONS: &[&str] = &["1.37"];
 #[derive(CustomResource, Clone, Debug, Serialize, Deserialize)]
 #[kube(
     group = "fastcluster.franshub.io",
-    version = "v1alpha1",
+    version = "v1beta1",
     kind = "VirtualCluster",
     status = "VirtualClusterStatus",
     schema = "disabled"

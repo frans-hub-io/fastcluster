@@ -14,14 +14,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
 const syncerHealthPort = 8081
 
 // OperatorBindings give the operator its rights inside the two namespaces and nowhere else.
-func OperatorBindings(vc *v1alpha1.VirtualCluster, operator rbacv1.Subject) []*rbacv1.RoleBinding {
+func OperatorBindings(vc *v1beta1.VirtualCluster, operator rbacv1.Subject) []*rbacv1.RoleBinding {
 	return []*rbacv1.RoleBinding{
 		binding(vc, names.SystemNamespace(vc.Name), "operator", names.RoleTenantOperator, operator),
 		binding(vc, names.WorkloadNamespace(vc.Name), "operator", names.RoleTenantOperator, operator),
@@ -29,7 +29,7 @@ func OperatorBindings(vc *v1alpha1.VirtualCluster, operator rbacv1.Subject) []*r
 }
 
 // SyncerBindings give the syncer its rights in the two namespaces.
-func SyncerBindings(vc *v1alpha1.VirtualCluster) []*rbacv1.RoleBinding {
+func SyncerBindings(vc *v1beta1.VirtualCluster) []*rbacv1.RoleBinding {
 	return []*rbacv1.RoleBinding{
 		binding(vc, names.SystemNamespace(vc.Name), names.ComponentSyncer, names.RoleSyncerSystem, syncerSubject(vc)),
 		binding(vc, names.WorkloadNamespace(vc.Name), names.ComponentSyncer, names.RoleSyncerWorkload, syncerSubject(vc)),
@@ -37,10 +37,10 @@ func SyncerBindings(vc *v1alpha1.VirtualCluster) []*rbacv1.RoleBinding {
 }
 
 // SyncerClusterBinding lets the syncer read nodes. The garbage collector removes it with the VirtualCluster.
-func SyncerClusterBinding(vc *v1alpha1.VirtualCluster) *rbacv1.ClusterRoleBinding {
+func SyncerClusterBinding(vc *v1beta1.VirtualCluster) *rbacv1.ClusterRoleBinding {
 	m := meta(vc, "", "fastcluster-syncer-"+vc.Name, "")
 	m.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: v1alpha1.GroupVersion.String(), Kind: "VirtualCluster", Name: vc.Name, UID: vc.UID,
+		APIVersion: v1beta1.GroupVersion.String(), Kind: "VirtualCluster", Name: vc.Name, UID: vc.UID,
 	}}
 	return &rbacv1.ClusterRoleBinding{
 		ObjectMeta: m,
@@ -49,7 +49,7 @@ func SyncerClusterBinding(vc *v1alpha1.VirtualCluster) *rbacv1.ClusterRoleBindin
 	}
 }
 
-func binding(vc *v1alpha1.VirtualCluster, namespace, name, role string, subject rbacv1.Subject) *rbacv1.RoleBinding {
+func binding(vc *v1beta1.VirtualCluster, namespace, name, role string, subject rbacv1.Subject) *rbacv1.RoleBinding {
 	return &rbacv1.RoleBinding{
 		ObjectMeta: meta(vc, namespace, name, ""),
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
@@ -57,12 +57,12 @@ func binding(vc *v1alpha1.VirtualCluster, namespace, name, role string, subject 
 	}
 }
 
-func syncerSubject(vc *v1alpha1.VirtualCluster) rbacv1.Subject {
+func syncerSubject(vc *v1beta1.VirtualCluster) rbacv1.Subject {
 	return rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: names.SystemNamespace(vc.Name), Name: names.ComponentSyncer}
 }
 
 // SyncerServiceAccount is the host identity of the syncer.
-func SyncerServiceAccount(vc *v1alpha1.VirtualCluster) *corev1.ServiceAccount {
+func SyncerServiceAccount(vc *v1beta1.VirtualCluster) *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
 		ObjectMeta:                   meta(vc, names.SystemNamespace(vc.Name), names.ComponentSyncer, ""),
 		AutomountServiceAccountToken: new(false),
@@ -70,17 +70,17 @@ func SyncerServiceAccount(vc *v1alpha1.VirtualCluster) *corev1.ServiceAccount {
 }
 
 // SyncerLease exists before the syncer, which may update it but not create Leases.
-func SyncerLease(vc *v1alpha1.VirtualCluster) *coordinationv1.Lease {
+func SyncerLease(vc *v1beta1.VirtualCluster) *coordinationv1.Lease {
 	return &coordinationv1.Lease{ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.ComponentSyncer, "")}
 }
 
 // SyncerState is the empty record of the syncer. The operator never writes to it again.
-func SyncerState(vc *v1alpha1.VirtualCluster) *corev1.ConfigMap {
+func SyncerState(vc *v1beta1.VirtualCluster) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.StateConfigMap, "")}
 }
 
 // Syncer runs one replica. Recreate and the Lease keep two from working at the same time.
-func Syncer(vc *v1alpha1.VirtualCluster, images Images, s Settings, addresses Addresses, pkiHash string) *appsv1.Deployment {
+func Syncer(vc *v1beta1.VirtualCluster, images Images, s Settings, addresses Addresses, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentSyncer)
 	var classes []string

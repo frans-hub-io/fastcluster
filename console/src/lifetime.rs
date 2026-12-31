@@ -136,7 +136,7 @@ mod tests {
 
     fn cluster(lifetime: Value, activity: Option<&str>, status: Value) -> VirtualCluster {
         let mut vc = json!({
-            "apiVersion": "fastcluster.franshub.io/v1alpha1", "kind": "VirtualCluster",
+            "apiVersion": "fastcluster.franshub.io/v1beta1", "kind": "VirtualCluster",
             "metadata": {"name": "a", "creationTimestamp": at(0).to_rfc3339(), "annotations": {}},
             "spec": {"owner": {"kind": "User", "name": "ann"}, "lifetime": lifetime,
                 "budget": {"cpu": "1", "memory": "1Gi", "storage": "0", "pods": 1}},

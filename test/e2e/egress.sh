@@ -45,7 +45,7 @@ helm upgrade fastcluster "$ROOT/charts/fastcluster" -n fastcluster --reuse-value
 vc() {
   cat <<YAML
 ---
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $1}
 spec:

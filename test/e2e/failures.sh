@@ -42,7 +42,7 @@ value_is() { local want=$1 got; shift; got=$("$@"); echo "  got '$got', want '$w
 
 vc() {
   kubectl apply -f - > /dev/null <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata: {name: $1}
 spec:

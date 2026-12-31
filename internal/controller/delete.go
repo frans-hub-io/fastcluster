@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -33,18 +33,18 @@ const stopGrace = 30
 const revokeWait = 3 * time.Second
 
 // delete removes the host side of a cluster and then its finalizer.
-func (r *Reconciler) delete(ctx context.Context, before, vc *v1alpha1.VirtualCluster) (ctrl.Result, error) {
+func (r *Reconciler) delete(ctx context.Context, before, vc *v1beta1.VirtualCluster) (ctrl.Result, error) {
 	r.badActivity.Delete(vc.UID)
 	r.narrowed.Delete(vc.UID)
 	if !controllerutil.ContainsFinalizer(vc, names.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 	message := ""
-	if known := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionReady); known != nil && known.Reason == "Deleting" {
+	if known := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionReady); known != nil && known.Reason == "Deleting" {
 		message = known.Message
 	}
-	vc.Status.Phase = v1alpha1.PhaseDeleting
-	setCondition(vc, v1alpha1.ConditionReady, false, "Deleting", message)
+	vc.Status.Phase = v1beta1.PhaseDeleting
+	setCondition(vc, v1beta1.ConditionReady, false, "Deleting", message)
 	if err := r.writeStatus(ctx, before, vc); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -66,7 +66,7 @@ func (r *Reconciler) delete(ctx context.Context, before, vc *v1alpha1.VirtualClu
 	}
 	before = vc.DeepCopy()
 	if len(waits) > 0 {
-		setCondition(vc, v1alpha1.ConditionReady, false, "Deleting", strings.Join(waits, "; "))
+		setCondition(vc, v1beta1.ConditionReady, false, "Deleting", strings.Join(waits, "; "))
 		return ctrl.Result{RequeueAfter: retryPeriod}, r.writeStatus(ctx, before, vc)
 	}
 	controllerutil.RemoveFinalizer(vc, names.Finalizer)
@@ -75,7 +75,7 @@ func (r *Reconciler) delete(ctx context.Context, before, vc *v1alpha1.VirtualClu
 }
 
 // deleteNamespace returns what the deletion waits for, or nothing when the namespace is gone, retained, or not ours.
-func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (string, error) {
+func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1beta1.VirtualCluster, name string) (string, error) {
 	const going = "it is being deleted"
 	ns := &corev1.Namespace{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
@@ -87,7 +87,7 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	if !ns.DeletionTimestamp.IsZero() {
 		return going, nil
 	}
-	if vc.Spec.DeletionPolicy.PersistentVolumeClaims != v1alpha1.Delete {
+	if vc.Spec.DeletionPolicy.PersistentVolumeClaims != v1beta1.Delete {
 		volumes := &metav1.PartialObjectMetadataList{}
 		volumes.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PersistentVolumeClaimList"))
 		if err := r.APIReader.List(ctx, volumes, client.InNamespace(name), client.Limit(1)); err != nil {
@@ -112,7 +112,7 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 // stopWorkload shortens the time that developer Pods get to stop, and returns what it waits for until they have stopped. The
 // namespace goes after them: its deletion takes the rights of the operator away, and the namespace controller of the host plans
 // its next look by the time that the Pods in it ask for, also when they stop earlier.
-func (r *Reconciler) stopWorkload(ctx context.Context, vc *v1alpha1.VirtualCluster, ns *corev1.Namespace) (string, error) {
+func (r *Reconciler) stopWorkload(ctx context.Context, vc *v1beta1.VirtualCluster, ns *corev1.Namespace) (string, error) {
 	if err := r.bindOperator(ctx, vc, ns.Name); err != nil {
 		return "", err
 	}
@@ -148,7 +148,7 @@ func (r *Reconciler) podsLeft(ctx context.Context, namespace string) (string, er
 // revokeSyncer takes the rights of the syncer in this namespace away. In the workload namespace it returns a reason to wait
 // until revokeWait has passed. The namespace keeps the time, because the removed binding itself starts the next look at once,
 // and another process of the operator may do that look.
-func (r *Reconciler) revokeSyncer(ctx context.Context, vc *v1alpha1.VirtualCluster, ns *corev1.Namespace) (string, error) {
+func (r *Reconciler) revokeSyncer(ctx context.Context, vc *v1beta1.VirtualCluster, ns *corev1.Namespace) (string, error) {
 	bindings := controlplane.SyncerBindings(vc)
 	i := slices.IndexFunc(bindings, func(b *rbacv1.RoleBinding) bool { return b.Namespace == ns.Name })
 	if i < 0 {
@@ -187,7 +187,7 @@ func (r *Reconciler) stopPods(ctx context.Context, namespace string) error {
 }
 
 // retainNamespace removes everything except the volumes and the isolation around them, and returns what it waits for.
-func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCluster, ns *corev1.Namespace) (string, error) {
+func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1beta1.VirtualCluster, ns *corev1.Namespace) (string, error) {
 	// Only here: the other namespace may be gone already.
 	if err := r.bindOperator(ctx, vc, ns.Name); err != nil {
 		return "", err

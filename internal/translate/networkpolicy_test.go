@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -281,8 +281,8 @@ func TestEgressIsOneParameter(t *testing.T) {
 }
 
 func TestIntersectPorts(t *testing.T) {
-	entry := func(protocol corev1.Protocol, first, last int32) v1alpha1.EgressPort {
-		return v1alpha1.EgressPort{Protocol: protocol, Port: first, EndPort: &last}
+	entry := func(protocol corev1.Protocol, first, last int32) v1beta1.EgressPort {
+		return v1beta1.EgressPort{Protocol: protocol, Port: first, EndPort: &last}
 	}
 	number := func(protocol corev1.Protocol, first, last int32) networkingv1.NetworkPolicyPort {
 		p := networkingv1.NetworkPolicyPort{Protocol: &protocol, Port: new(intstr.FromInt32(first))}
@@ -296,24 +296,24 @@ func TestIntersectPorts(t *testing.T) {
 	type ports = []networkingv1.NetworkPolicyPort
 	for name, c := range map[string]struct {
 		virtual ports
-		allowed []v1alpha1.EgressPort
+		allowed []v1beta1.EgressPort
 		want    ports
 		some    bool
 	}{
 		"every port of both":   {nil, nil, nil, true},
-		"every port, limited":  {nil, []v1alpha1.EgressPort{sql, web}, ports{number("TCP", 5432, 0), number("TCP", 8000, 8099)}, true},
+		"every port, limited":  {nil, []v1beta1.EgressPort{sql, web}, ports{number("TCP", 5432, 0), number("TCP", 8000, 8099)}, true},
 		"no limit":             {ports{number("SCTP", 1, 0)}, nil, ports{number("SCTP", 1, 0)}, true},
 		"name without a limit": {ports{named}, nil, ports{named}, true},
-		"name":                 {ports{named}, []v1alpha1.EgressPort{entry("TCP", 1, 65535)}, nil, false},
-		"inside":               {ports{number("TCP", 8010, 8020)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8010, 8020)}, true},
-		"around":               {ports{number("TCP", 1, 65535)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8000, 8099)}, true},
-		"over the start":       {ports{number("TCP", 7000, 8000)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8000, 0)}, true},
-		"over the end":         {ports{number("TCP", 8099, 9000)}, []v1alpha1.EgressPort{web}, ports{number("TCP", 8099, 0)}, true},
-		"next to it":           {ports{number("TCP", 8100, 9000), number("TCP", 7999, 0)}, []v1alpha1.EgressPort{web}, nil, false},
-		"other protocol":       {ports{number("UDP", 5432, 0)}, []v1alpha1.EgressPort{sql}, nil, false},
-		"all of a protocol":    {ports{{Protocol: new(corev1.ProtocolUDP)}}, []v1alpha1.EgressPort{sql, entry("UDP", 53, 53)}, ports{number("UDP", 53, 0)}, true},
-		"no protocol is TCP":   {ports{{Port: new(intstr.FromInt32(5432))}}, []v1alpha1.EgressPort{sql, entry("UDP", 5432, 5432)}, ports{number("TCP", 5432, 0)}, true},
-		"backwards":            {ports{{Port: new(intstr.FromInt32(8099)), EndPort: new(int32(8000))}}, []v1alpha1.EgressPort{web}, nil, false},
+		"name":                 {ports{named}, []v1beta1.EgressPort{entry("TCP", 1, 65535)}, nil, false},
+		"inside":               {ports{number("TCP", 8010, 8020)}, []v1beta1.EgressPort{web}, ports{number("TCP", 8010, 8020)}, true},
+		"around":               {ports{number("TCP", 1, 65535)}, []v1beta1.EgressPort{web}, ports{number("TCP", 8000, 8099)}, true},
+		"over the start":       {ports{number("TCP", 7000, 8000)}, []v1beta1.EgressPort{web}, ports{number("TCP", 8000, 0)}, true},
+		"over the end":         {ports{number("TCP", 8099, 9000)}, []v1beta1.EgressPort{web}, ports{number("TCP", 8099, 0)}, true},
+		"next to it":           {ports{number("TCP", 8100, 9000), number("TCP", 7999, 0)}, []v1beta1.EgressPort{web}, nil, false},
+		"other protocol":       {ports{number("UDP", 5432, 0)}, []v1beta1.EgressPort{sql}, nil, false},
+		"all of a protocol":    {ports{{Protocol: new(corev1.ProtocolUDP)}}, []v1beta1.EgressPort{sql, entry("UDP", 53, 53)}, ports{number("UDP", 53, 0)}, true},
+		"no protocol is TCP":   {ports{{Port: new(intstr.FromInt32(5432))}}, []v1beta1.EgressPort{sql, entry("UDP", 5432, 5432)}, ports{number("TCP", 5432, 0)}, true},
+		"backwards":            {ports{{Port: new(intstr.FromInt32(8099)), EndPort: new(int32(8000))}}, []v1beta1.EgressPort{web}, nil, false},
 	} {
 		got, some := intersectPorts(c.virtual, c.allowed)
 		if some != c.some || !equality.Semantic.DeepEqual(got, c.want) {

@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
@@ -82,7 +82,7 @@ func TestMain(m *testing.M) {
 	hostConfig = config
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
-	_ = v1alpha1.AddToScheme(scheme)
+	_ = v1beta1.AddToScheme(scheme)
 	_ = gatewayv1.Install(scheme)
 	api, err = client.NewWithWatch(config, client.Options{Scheme: scheme})
 	if err != nil {
@@ -155,7 +155,7 @@ func newHarness(t *testing.T) *harness {
 		Client: counted, APIReader: asOperator, ServiceAccount: operatorAccount,
 		Settings:             controlplane.Settings{OperatorNamespace: operatorNamespace, HostAPIPorts: []int{443, 6443}},
 		Images:               controlplane.Images{APIServer: "a", ControllerManager: "c", Kine: "k", Syncer: "s", DNS: "d", SyncerPullPolicy: corev1.PullAlways},
-		VirtualClient:        func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
+		VirtualClient:        func(*v1beta1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) { return h.virtual, nil },
 		Now:                  func() time.Time { return h.now },
 		MaxConcurrentUpdates: 5, Events: h.events,
 		ServerNow: func(context.Context) (time.Time, error) { return h.now, nil },
@@ -164,19 +164,19 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-func cluster(name string) *v1alpha1.VirtualCluster {
-	return &v1alpha1.VirtualCluster{
+func cluster(name string) *v1beta1.VirtualCluster {
+	return &v1beta1.VirtualCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.VirtualClusterSpec{
-			Owner: v1alpha1.Owner{Kind: v1alpha1.OwnerUser, Name: "dev@example.com"},
-			Budget: v1alpha1.Budget{
+		Spec: v1beta1.VirtualClusterSpec{
+			Owner: v1beta1.Owner{Kind: v1beta1.OwnerUser, Name: "dev@example.com"},
+			Budget: v1beta1.Budget{
 				CPU: resource.MustParse("10"), Memory: resource.MustParse("32Gi"), Storage: resource.MustParse("200Gi"), Pods: 100,
 			},
 		},
 	}
 }
 
-func (h *harness) create(vc *v1alpha1.VirtualCluster) *v1alpha1.VirtualCluster {
+func (h *harness) create(vc *v1beta1.VirtualCluster) *v1beta1.VirtualCluster {
 	h.t.Helper()
 	if err := api.Create(h.t.Context(), vc); err != nil {
 		h.t.Fatal(err)
@@ -189,12 +189,12 @@ func (h *harness) reconcile(name string) error {
 	return err
 }
 
-func (h *harness) mustReconcile(name string) *v1alpha1.VirtualCluster {
+func (h *harness) mustReconcile(name string) *v1beta1.VirtualCluster {
 	h.t.Helper()
 	if err := h.reconcile(name); err != nil {
 		h.t.Fatal(err)
 	}
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	if err := api.Get(h.t.Context(), client.ObjectKey{Name: name}, vc); client.IgnoreNotFound(err) != nil {
 		h.t.Fatal(err)
 	}
@@ -231,12 +231,12 @@ func (h *harness) controlPlaneUp(name string) {
 	}
 }
 
-func (h *harness) ready(name string) *v1alpha1.VirtualCluster {
+func (h *harness) ready(name string) *v1beta1.VirtualCluster {
 	h.t.Helper()
 	h.mustReconcile(name)
 	h.controlPlaneUp(name)
 	vc := h.mustReconcile(name)
-	if vc.Status.Phase != v1alpha1.PhaseReady {
+	if vc.Status.Phase != v1beta1.PhaseReady {
 		h.t.Fatalf("phase %s, conditions %+v", vc.Status.Phase, vc.Status.Conditions)
 	}
 	return vc
@@ -261,7 +261,7 @@ func TestNameRules(t *testing.T) {
 	for text, ok := range map[string]bool{"example.com/pool=dev": true, "pool=": true, "a b=c": false, "/pool=dev": false, "pool=a,b": false} {
 		vc := cluster("selector")
 		key, value, _ := strings.Cut(text, "=")
-		vc.Spec.NodeSelector = map[string]v1alpha1.LabelValue{key: v1alpha1.LabelValue(value)}
+		vc.Spec.NodeSelector = map[string]v1beta1.LabelValue{key: v1beta1.LabelValue(value)}
 		if err := api.Create(t.Context(), vc, client.DryRunAll); (err == nil) != ok {
 			t.Errorf("nodeSelector %q: %v", text, err)
 		}
@@ -319,7 +319,7 @@ func TestOwnerRules(t *testing.T) {
 	)
 	long := strings.Repeat("x", 253)
 	for _, c := range []struct {
-		kind       v1alpha1.OwnerKind
+		kind       v1beta1.OwnerKind
 		name, team string
 		reason     string // Empty means accepted.
 	}{
@@ -344,7 +344,7 @@ func TestOwnerRules(t *testing.T) {
 		{"", "anna", "", "Unsupported value"},
 	} {
 		vc := cluster("owner-rules")
-		vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: c.kind, Name: c.name}, c.team
+		vc.Spec.Owner, vc.Spec.Team = v1beta1.Owner{Kind: c.kind, Name: c.name}, c.team
 		expect(t, fmt.Sprintf("%s %q team %q", c.kind, c.name, c.team), c.reason, api.Create(t.Context(), vc, client.DryRunAll))
 	}
 
@@ -436,7 +436,7 @@ func TestSpecRules(t *testing.T) {
 	if err := api.Create(t.Context(), vc, client.DryRunAll); err != nil {
 		t.Fatal(err)
 	}
-	if vc.Spec.Egress.Internet == nil || !*vc.Spec.Egress.Internet || vc.Spec.Routing.Gateway != v1alpha1.RoutingNone || vc.Spec.Lifetime != (v1alpha1.Lifetime{}) {
+	if vc.Spec.Egress.Internet == nil || !*vc.Spec.Egress.Internet || vc.Spec.Routing.Gateway != v1beta1.RoutingNone || vc.Spec.Lifetime != (v1beta1.Lifetime{}) {
 		t.Errorf("defaults %+v %+v %+v", vc.Spec.Egress, vc.Spec.Routing, vc.Spec.Lifetime)
 	}
 }
@@ -444,10 +444,10 @@ func TestSpecRules(t *testing.T) {
 func TestReconcileIsIdempotent(t *testing.T) {
 	h := newHarness(t).withConsole().withGateway()
 	vc := cluster("idem")
-	vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerRobot, Name: "ci"}, "payments"
-	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{{CIDR: "198.51.100.0/24"}}}
-	vc.Spec.Routing.Gateway = v1alpha1.RoutingShared
-	vc.Spec.Lifetime = v1alpha1.Lifetime{IdleTimeout: "7d", MaxAge: "30d"}
+	vc.Spec.Owner, vc.Spec.Team = v1beta1.Owner{Kind: v1beta1.OwnerRobot, Name: "ci"}, "payments"
+	vc.Spec.Egress = v1beta1.Egress{Internet: new(false), Allow: []v1beta1.EgressRange{{CIDR: "198.51.100.0/24"}}}
+	vc.Spec.Routing.Gateway = v1beta1.RoutingShared
+	vc.Spec.Lifetime = v1beta1.Lifetime{IdleTimeout: "7d", MaxAge: "30d"}
 	h.create(vc)
 	h.ready("idem")
 	h.writes.Store(0)
@@ -515,7 +515,7 @@ func TestForeignNamespaceIsNotTouched(t *testing.T) {
 	}
 	h.create(cluster("foreign"))
 	vc := h.mustReconcile("foreign")
-	if vc.Status.Phase != v1alpha1.PhaseBlocked {
+	if vc.Status.Phase != v1beta1.PhaseBlocked {
 		t.Errorf("phase %s", vc.Status.Phase)
 	}
 	if err := api.Delete(t.Context(), vc); err != nil {
@@ -595,7 +595,7 @@ func TestOwnerStaysOutOfTheVirtualCluster(t *testing.T) {
 func TestSettingsReachTheSyncer(t *testing.T) {
 	h := newHarness(t)
 	h.Settings.AppGateway = appGateway(t)
-	for name, value := range map[string]v1alpha1.RoutingGateway{"routed": v1alpha1.RoutingShared, "unrouted": v1alpha1.RoutingNone} {
+	for name, value := range map[string]v1beta1.RoutingGateway{"routed": v1beta1.RoutingShared, "unrouted": v1beta1.RoutingNone} {
 		vc := cluster(name)
 		vc.Spec.Routing.Gateway = value
 		h.create(vc)
@@ -603,7 +603,7 @@ func TestSettingsReachTheSyncer(t *testing.T) {
 		deploy := &appsv1.Deployment{}
 		h.get(deploy, names.SystemNamespace(name), names.ComponentSyncer)
 		command := deploy.Spec.Template.Spec.Containers[0].Command
-		if got := slices.Contains(command, "--app-gateway=gateways/shared/https") && slices.Contains(command, "--app-domain=apps.example.com"); got != (value == v1alpha1.RoutingShared) {
+		if got := slices.Contains(command, "--app-gateway=gateways/shared/https") && slices.Contains(command, "--app-domain=apps.example.com"); got != (value == v1beta1.RoutingShared) {
 			t.Errorf("%s: %q", name, command)
 		}
 	}
@@ -612,14 +612,14 @@ func TestSettingsReachTheSyncer(t *testing.T) {
 func TestSyncerStateBecomesConditions(t *testing.T) {
 	h := newHarness(t)
 	vc := cluster("state")
-	vc.Spec.StorageClasses = []v1alpha1.StorageClass{{Name: "a", Default: true}, {Name: "b", Default: true}}
+	vc.Spec.StorageClasses = []v1beta1.StorageClass{{Name: "a", Default: true}, {Name: "b", Default: true}}
 	if err := api.Create(t.Context(), vc.DeepCopy()); err == nil {
 		t.Error("two default classes were accepted")
 	}
 	vc.Spec.StorageClasses[0].Default = false
 	h.create(vc)
 	vc = h.ready("state")
-	if meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused) || meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld) {
+	if meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionDeletionPaused) || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
 		t.Errorf("conditions %+v", vc.Status.Conditions)
 	}
 	syncer := &appsv1.Deployment{}
@@ -631,7 +631,7 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 	state := &corev1.ConfigMap{}
 	h.get(state, names.SystemNamespace("state"), names.StateConfigMap)
 	token := strings.Repeat("a", 64)
-	write := func(data map[string]string) *v1alpha1.VirtualCluster {
+	write := func(data map[string]string) *v1beta1.VirtualCluster {
 		state.Data = data
 		if err := api.Update(t.Context(), state); err != nil {
 			t.Fatal(err)
@@ -641,8 +641,8 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 	vc = write(map[string]string{
 		names.StatePaused: "another database\x1b[31m", names.StateAcceptToken: token, names.StateHeldCount: "2", names.StateHeld: "Pod a u1\nService b u2",
 	})
-	paused := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused)
-	held := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld)
+	paused := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionDeletionPaused)
+	held := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld)
 	if paused.Status != metav1.ConditionTrue || paused.Message != "another database?[31m; accept token "+token {
 		t.Errorf("%+v", paused)
 	}
@@ -650,8 +650,8 @@ func TestSyncerStateBecomesConditions(t *testing.T) {
 		t.Errorf("%+v", held)
 	}
 	vc = write(map[string]string{names.StatePaused: strings.Repeat("x", 100000), names.StateAcceptToken: "no token", names.StateHeldCount: "-1", names.StateHeld: "y"})
-	paused = meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionDeletionPaused)
-	if len(paused.Message) > 600 || strings.Contains(paused.Message, "token") || meta.IsStatusConditionTrue(vc.Status.Conditions, v1alpha1.ConditionHostObjectsHeld) {
+	paused = meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionDeletionPaused)
+	if len(paused.Message) > 600 || strings.Contains(paused.Message, "token") || meta.IsStatusConditionTrue(vc.Status.Conditions, v1beta1.ConditionHostObjectsHeld) {
 		t.Errorf("conditions %+v", vc.Status.Conditions)
 	}
 }
@@ -733,20 +733,20 @@ func TestDeveloperCertificateIsRenewed(t *testing.T) {
 }
 
 func TestDeletionPolicy(t *testing.T) {
-	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+	for _, policy := range []v1beta1.RetentionPolicy{v1beta1.Retain, v1beta1.Delete} {
 		t.Run(string(policy), func(t *testing.T) {
 			h := newHarness(t)
 			name := "del-" + strings.ToLower(string(policy))
 			vc := cluster(name)
 			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
-			vc.Spec.Owner, vc.Spec.Team = v1alpha1.Owner{Kind: v1alpha1.OwnerTeam, Name: "payments"}, "payments"
+			vc.Spec.Owner, vc.Spec.Team = v1beta1.Owner{Kind: v1beta1.OwnerTeam, Name: "payments"}, "payments"
 			h.create(vc)
 			h.ready(name)
 			if err := api.Delete(t.Context(), vc); err != nil {
 				t.Fatal(err)
 			}
 			system := &corev1.Namespace{}
-			if policy == v1alpha1.Delete {
+			if policy == v1beta1.Delete {
 				h.mustReconcile(name)
 				h.get(system, "", names.SystemNamespace(name))
 				if system.DeletionTimestamp.IsZero() {
@@ -775,7 +775,7 @@ func TestDeletionPolicy(t *testing.T) {
 func TestRetainAfterTheWorkloadNamespaceIsGone(t *testing.T) {
 	h := newHarness(t)
 	vc := cluster("del-late")
-	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Retain
+	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1beta1.Retain
 	h.create(vc)
 	h.ready("del-late")
 	workload := &corev1.Namespace{}

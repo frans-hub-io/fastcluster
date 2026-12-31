@@ -36,7 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
 )
@@ -95,7 +95,7 @@ var testRoot = sync.OnceValues(func() (map[string][]byte, error) { return contro
 // write puts the files of both Secrets into one directory, as the kubelet does: each file changes in one step.
 func (a *trusting) write(s controlplane.Settings, key map[string][]byte) {
 	a.Helper()
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: types.UID(a.uid)}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: types.UID(a.uid)}}
 	root, err := testRoot()
 	if err != nil {
 		a.Fatal(err)

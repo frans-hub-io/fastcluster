@@ -12,7 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 )
@@ -38,7 +38,7 @@ var BuiltinGroups = []string{
 }
 
 // SyncerService gives the syncer the address that the virtual API server uses for webhooks, keys and as every node.
-func SyncerService(vc *v1alpha1.VirtualCluster) *corev1.Service {
+func SyncerService(vc *v1beta1.VirtualCluster) *corev1.Service {
 	port := func(name string, number int32) corev1.ServicePort {
 		return corev1.ServicePort{Name: name, Protocol: corev1.ProtocolTCP, Port: number, TargetPort: intstr.FromInt32(number)}
 	}

@@ -23,7 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -71,12 +71,12 @@ type updateState struct {
 	queued time.Time
 }
 
-func (s updateState) holdsPlace(vc *v1alpha1.VirtualCluster) bool {
+func (s updateState) holdsPlace(vc *v1beta1.VirtualCluster) bool {
 	return s.Reason == updateUpdating || s.Reason == updateStalled && s.Message != notReadyBefore && vc.Annotations[names.AnnotationReleasePlace] != "true"
 }
 
-func conditionState(vc *v1alpha1.VirtualCluster) updateState {
-	if c := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent); c != nil {
+func conditionState(vc *v1beta1.VirtualCluster) updateState {
+	if c := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionControlPlaneCurrent); c != nil {
 		return updateState{Condition: *c}
 	}
 	return updateState{}
@@ -88,14 +88,14 @@ func newState(reason, message string, now time.Time) updateState {
 		status = metav1.ConditionTrue
 	}
 	return updateState{Condition: metav1.Condition{
-		Type: v1alpha1.ConditionControlPlaneCurrent, Status: status, Reason: reason, Message: message,
+		Type: v1beta1.ConditionControlPlaneCurrent, Status: status, Reason: reason, Message: message,
 		LastTransitionTime: metav1.NewTime(now.Truncate(time.Second)),
 	}}
 }
 
 // rollout writes the four workloads of a control plane, the API server first. Nothing else writes them. A change that does
 // not come from the cluster itself waits for a place. It returns when to look again.
-func (r *Reconciler) rollout(ctx context.Context, vc *v1alpha1.VirtualCluster, addresses controlplane.Addresses, workloads []client.Object) (time.Duration, error) {
+func (r *Reconciler) rollout(ctx context.Context, vc *v1beta1.VirtualCluster, addresses controlplane.Addresses, workloads []client.Object) (time.Duration, error) {
 	revision, err := templateHash(workloads)
 	if err != nil {
 		return 0, err
@@ -120,7 +120,7 @@ func (r *Reconciler) rollout(ctx context.Context, vc *v1alpha1.VirtualCluster, a
 			state = updateState{}
 		}
 	case live.Annotations[names.AnnotationRevision] == revision:
-	case state.Reason == "" && vc.Status.Phase != v1alpha1.PhaseReady:
+	case state.Reason == "" && vc.Status.Phase != v1beta1.PhaseReady:
 		// It has never been ready, so there is nothing to protect.
 	default:
 		next := newState(updateUpdating, "", now)
@@ -186,7 +186,7 @@ type places struct {
 func (p places) stopped(limit int) bool { return p.stalled >= limit }
 
 // count looks at all clusters except vc. The lock of updates must be held.
-func (r *Reconciler) count(all []v1alpha1.VirtualCluster, vc *v1alpha1.VirtualCluster) (p places) {
+func (r *Reconciler) count(all []v1beta1.VirtualCluster, vc *v1beta1.VirtualCluster) (p places) {
 	now := r.Now()
 	for i := range all {
 		other := &all[i]
@@ -217,11 +217,11 @@ func (r *Reconciler) count(all []v1alpha1.VirtualCluster, vc *v1alpha1.VirtualCl
 // are in an update or stalled after one. The queue goes by name. A cluster never gets a place when it asks for the first
 // time, because the ones before it may not have asked yet. One that holds a place keeps it. One with a change of its own
 // (own) gets one in any case, unless updates are stopped and the change could bring a new revision with it.
-func (r *Reconciler) takePlace(ctx context.Context, vc *v1alpha1.VirtualCluster, next updateState, holds, own bool) (bool, time.Duration, error) {
+func (r *Reconciler) takePlace(ctx context.Context, vc *v1beta1.VirtualCluster, next updateState, holds, own bool) (bool, time.Duration, error) {
 	u := &r.updates
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	all := &v1alpha1.VirtualClusterList{}
+	all := &v1beta1.VirtualClusterList{}
 	if err := r.List(ctx, all); err != nil {
 		return false, 0, err
 	}
@@ -264,7 +264,7 @@ func (r *Reconciler) takePlace(ctx context.Context, vc *v1alpha1.VirtualCluster,
 }
 
 func (r *Reconciler) reportUpdates(ctx context.Context) error {
-	all := &v1alpha1.VirtualClusterList{}
+	all := &v1beta1.VirtualClusterList{}
 	if err := r.List(ctx, all); err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func (u *updates) set(uid types.UID, state updateState) {
 	u.known[uid] = state
 }
 
-func (r *Reconciler) updateState(vc *v1alpha1.VirtualCluster) updateState {
+func (r *Reconciler) updateState(vc *v1beta1.VirtualCluster) updateState {
 	r.updates.mu.Lock()
 	defer r.updates.mu.Unlock()
 	if state, ok := r.updates.known[vc.UID]; ok {
@@ -311,19 +311,19 @@ func (r *Reconciler) updateState(vc *v1alpha1.VirtualCluster) updateState {
 	return conditionState(vc)
 }
 
-func (r *Reconciler) keepUpdateState(vc *v1alpha1.VirtualCluster, state updateState) {
+func (r *Reconciler) keepUpdateState(vc *v1beta1.VirtualCluster, state updateState) {
 	r.updates.mu.Lock()
 	defer r.updates.mu.Unlock()
 	r.updates.set(vc.UID, state)
 }
 
-func setUpdateState(vc *v1alpha1.VirtualCluster, state updateState) {
+func setUpdateState(vc *v1beta1.VirtualCluster, state updateState) {
 	if state.Reason == "" {
-		meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent)
+		meta.RemoveStatusCondition(&vc.Status.Conditions, v1beta1.ConditionControlPlaneCurrent)
 		return
 	}
 	state.ObservedGeneration = vc.Generation
-	if c := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionControlPlaneCurrent); c != nil {
+	if c := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionControlPlaneCurrent); c != nil {
 		*c = state.Condition
 		return
 	}
@@ -331,7 +331,7 @@ func setUpdateState(vc *v1alpha1.VirtualCluster, state updateState) {
 }
 
 // saveUpdateState writes the condition now instead of at the end of the reconcile.
-func (r *Reconciler) saveUpdateState(ctx context.Context, vc *v1alpha1.VirtualCluster, state updateState) error {
+func (r *Reconciler) saveUpdateState(ctx context.Context, vc *v1beta1.VirtualCluster, state updateState) error {
 	before := vc.DeepCopy()
 	setUpdateState(vc, state)
 	// The answer replaces the object, so it must not be the one that still collects the rest of the status.
@@ -403,7 +403,7 @@ func templateHash(workloads []client.Object) (string, error) {
 
 // ownInputs describes what the templates take from the cluster itself, as <generation>/<hash of the spec>/<hash of the
 // addresses>. Everything else comes from the operator.
-func ownInputs(vc *v1alpha1.VirtualCluster, addresses controlplane.Addresses) (string, error) {
+func ownInputs(vc *v1beta1.VirtualCluster, addresses controlplane.Addresses) (string, error) {
 	spec, err := hashJSON(templateFields(vc.Spec))
 	if err != nil {
 		return "", err
@@ -414,8 +414,8 @@ func ownInputs(vc *v1alpha1.VirtualCluster, addresses controlplane.Addresses) (s
 
 // templateFields keeps the fields that reach the workloads. A change of the owner or of the allowance for egress, for
 // example, must not start an update.
-func templateFields(s v1alpha1.VirtualClusterSpec) v1alpha1.VirtualClusterSpec {
-	return v1alpha1.VirtualClusterSpec{
+func templateFields(s v1beta1.VirtualClusterSpec) v1beta1.VirtualClusterSpec {
+	return v1beta1.VirtualClusterSpec{
 		KubernetesVersion: s.KubernetesVersion, StorageClasses: s.StorageClasses, NodeSelector: s.NodeSelector, ControlPlane: s.ControlPlane,
 		Access: s.Access, DNS: s.DNS, Routing: s.Routing,
 	}

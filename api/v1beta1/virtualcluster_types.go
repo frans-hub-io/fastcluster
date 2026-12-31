@@ -1,7 +1,7 @@
 // Copyright The FastCluster Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package v1alpha1
+package v1beta1
 
 import (
 	corev1 "k8s.io/api/core/v1"

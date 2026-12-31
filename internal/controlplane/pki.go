@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
 )
@@ -82,7 +82,7 @@ func leaf(authority, current pki.KeyPair, req pki.Request, now time.Time) (pki.K
 type Addresses struct{ API, DNS, Syncer string }
 
 // APIServerSecret returns the files of the API server, reusing valid certificates from current.
-func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func APIServerSecret(vc *v1beta1.VirtualCluster, s Settings, serviceCIDRs []string, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	dns, ips, err := servingNames(vc, s, serviceCIDRs, addresses.API)
 	if err != nil {
 		return nil, err
@@ -129,7 +129,7 @@ func APIServerSecret(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []str
 }
 
 // SyncerSecret returns the credentials of the syncer in the virtual cluster and the files of its servers.
-func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func SyncerSecret(vc *v1beta1.VirtualCluster, addresses Addresses, trust Trust, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: SyncerUser, Validity: componentCertValidity}, now)
 	if err != nil {
@@ -159,7 +159,7 @@ func SyncerSecret(vc *v1alpha1.VirtualCluster, addresses Addresses, trust Trust,
 }
 
 // ControllerManagerSecret returns the files of the controller manager.
-func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func ControllerManagerSecret(vc *v1beta1.VirtualCluster, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: "system:kube-controller-manager", Validity: componentCertValidity}, now)
 	if err != nil {
@@ -179,7 +179,7 @@ func ControllerManagerSecret(vc *v1alpha1.VirtualCluster, root, current map[stri
 }
 
 // DeveloperSecret returns the administrator kubeconfig. Nothing in it names the owner.
-func DeveloperSecret(vc *v1alpha1.VirtualCluster, s Settings, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
+func DeveloperSecret(vc *v1beta1.VirtualCluster, s Settings, root, current map[string][]byte, now time.Time) (map[string][]byte, error) {
 	pair, err := leaf(ca(root, "client-ca"), pki.KeyPair{Cert: current["client.crt"], Key: current["client.key"]},
 		pki.Request{CommonName: KubeconfigUser, Organization: []string{AdminGroup}, Validity: KubeconfigValidity}, now)
 	if err != nil {
@@ -202,7 +202,7 @@ func OperatorCert(root map[string][]byte, now time.Time) (pki.KeyPair, error) {
 }
 
 // Endpoint is the URL that developers use.
-func Endpoint(vc *v1alpha1.VirtualCluster, s Settings) string {
+func Endpoint(vc *v1beta1.VirtualCluster, s Settings) string {
 	if hostname := apiHostname(vc, s); hostname != "" {
 		return "https://" + hostname
 	}
@@ -226,7 +226,7 @@ func NextRenewal(secrets ...map[string][]byte) time.Time {
 	return next
 }
 
-func servingNames(vc *v1alpha1.VirtualCluster, s Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
+func servingNames(vc *v1beta1.VirtualCluster, s Settings, serviceCIDRs []string, apiAddress string) ([]string, []net.IP, error) {
 	ns := names.SystemNamespace(vc.Name)
 	dns := []string{
 		names.APIService,

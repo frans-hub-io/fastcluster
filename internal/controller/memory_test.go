@@ -24,7 +24,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/testenv"
@@ -45,7 +45,7 @@ const openBlock = "203.0.113.0/24"
 
 // largestPolicy returns the NetworkPolicy that takes the most memory of those that the host admits from a syncer: a list of
 // empty strings, which are three bytes each for the admission policy, and sixteen and more in a process.
-func largestPolicy(vc *v1alpha1.VirtualCluster, name string) *networkingv1.NetworkPolicy {
+func largestPolicy(vc *v1beta1.VirtualCluster, name string) *networkingv1.NetworkPolicy {
 	p := &networkingv1.NetworkPolicy{ObjectMeta: largestMetadata(vc, name, "networking.k8s.io/v1")}
 	p.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
 	p.Spec.PodSelector.MatchLabels = map[string]string{"example.com/load": "none"}
@@ -60,7 +60,7 @@ func largestPolicy(vc *v1alpha1.VirtualCluster, name string) *networkingv1.Netwo
 
 // largestRoute returns a route with as many parts as the Gateway API takes. Its values are longer as JSON than for the
 // admission policy.
-func largestRoute(vc *v1alpha1.VirtualCluster, name string, gateway controlplane.Gateway) *gatewayv1.HTTPRoute {
+func largestRoute(vc *v1beta1.VirtualCluster, name string, gateway controlplane.Gateway) *gatewayv1.HTTPRoute {
 	r := &gatewayv1.HTTPRoute{ObjectMeta: largestMetadata(vc, name, "gateway.networking.k8s.io/v1")}
 	listener := gateway.Listener
 	r.Spec.ParentRefs = []gatewayv1.ParentReference{{
@@ -83,7 +83,7 @@ func largestRoute(vc *v1alpha1.VirtualCluster, name string, gateway controlplane
 	return r
 }
 
-func largestMetadata(vc *v1alpha1.VirtualCluster, name, apiVersion string) metav1.ObjectMeta {
+func largestMetadata(vc *v1beta1.VirtualCluster, name, apiVersion string) metav1.ObjectMeta {
 	m := metav1.ObjectMeta{
 		Namespace: names.WorkloadNamespace(vc.Name), Name: name, Labels: controlplane.Labels(vc, ""), Annotations: map[string]string{translate.AnnotationUID: "u"},
 	}
@@ -197,7 +197,7 @@ func TestOperatorMemory(t *testing.T) {
 	}
 	closed := func() bool {
 		for _, name := range all {
-			vc := &v1alpha1.VirtualCluster{}
+			vc := &v1beta1.VirtualCluster{}
 			if api.Get(ctx, client.ObjectKey{Name: name}, vc) != nil || vc.Status.ObservedGeneration != vc.Generation || h.egress(name) == nil || h.egress(name).Status != metav1.ConditionTrue {
 				return false
 			}

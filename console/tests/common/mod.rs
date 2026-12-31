@@ -522,7 +522,7 @@ impl App {
     pub async fn kubectl_create_for(&self, name: &str, owner: (&str, &str), team: &str) {
         let api: Api<fastcluster_console::crd::VirtualCluster> = Api::all(self.admin.clone());
         let vc = from(json!({
-            "apiVersion": "fastcluster.franshub.io/v1alpha1",
+            "apiVersion": "fastcluster.franshub.io/v1beta1",
             "kind": "VirtualCluster",
             "metadata": {"name": name},
             "spec": {"owner": {"kind": owner.0, "name": owner.1}, "team": team,

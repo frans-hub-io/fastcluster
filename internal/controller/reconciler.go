@@ -43,7 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -72,9 +72,9 @@ type Reconciler struct {
 	// ServiceAccount of the operator, in Settings.OperatorNamespace.
 	ServiceAccount string
 	// VirtualClient connects to a virtual API server as administrator.
-	VirtualClient func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
+	VirtualClient func(vc *v1beta1.VirtualCluster, pki map[string][]byte) (kubernetes.Interface, error)
 	// VirtualDynamic is VirtualClient for kinds that Kubernetes does not have itself.
-	VirtualDynamic func(vc *v1alpha1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
+	VirtualDynamic func(vc *v1beta1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
 	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
@@ -150,7 +150,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("virtualcluster").
-		For(&v1alpha1.VirtualCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&v1beta1.VirtualCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.Concurrency}).
 		WatchesMetadata(&networkingv1.NetworkPolicy{}, toCluster)
 	for _, obj := range children() {
@@ -169,7 +169,7 @@ func (e *blockedError) Error() string { return e.message }
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	if err := r.Get(ctx, req.NamespacedName, vc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -198,12 +198,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	var blocked *blockedError
 	if errors.As(syncErr, &blocked) {
-		vc.Status.Phase = v1alpha1.PhaseBlocked
-		setCondition(vc, v1alpha1.ConditionNamespaceRetained, true, blocked.reason, blocked.message)
-		setCondition(vc, v1alpha1.ConditionReady, false, blocked.reason, blocked.message)
+		vc.Status.Phase = v1beta1.PhaseBlocked
+		setCondition(vc, v1beta1.ConditionNamespaceRetained, true, blocked.reason, blocked.message)
+		setCondition(vc, v1beta1.ConditionReady, false, blocked.reason, blocked.message)
 		result, syncErr = ctrl.Result{RequeueAfter: time.Minute}, nil
 	} else if syncErr != nil {
-		setCondition(vc, v1alpha1.ConditionReady, false, "ReconcileFailed", syncErr.Error())
+		setCondition(vc, v1beta1.ConditionReady, false, "ReconcileFailed", syncErr.Error())
 	}
 	r.announce(before, vc)
 	if syncErr == nil {
@@ -219,13 +219,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // sync creates and corrects everything on the host. It returns when to look again.
-func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now time.Time) (time.Duration, error) {
+func (r *Reconciler) sync(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) (time.Duration, error) {
 	// Isolation comes before anything that can run.
 	cidrs, err := r.isolate(ctx, vc)
 	if err != nil {
 		return 0, err
 	}
-	meta.RemoveStatusCondition(&vc.Status.Conditions, v1alpha1.ConditionNamespaceRetained)
+	meta.RemoveStatusCondition(&vc.Status.Conditions, v1beta1.ConditionNamespaceRetained)
 
 	if err := r.unbindConsole(ctx, vc); err != nil {
 		return 0, err
@@ -297,21 +297,21 @@ func (r *Reconciler) sync(ctx context.Context, vc *v1alpha1.VirtualCluster, now 
 		}
 	}
 	if ready {
-		vc.Status.Phase = v1alpha1.PhaseReady
-		setCondition(vc, v1alpha1.ConditionControlPlaneReady, true, "Available", "")
-		setCondition(vc, v1alpha1.ConditionReady, true, "Available", "")
+		vc.Status.Phase = v1beta1.PhaseReady
+		setCondition(vc, v1beta1.ConditionControlPlaneReady, true, "Available", "")
+		setCondition(vc, v1beta1.ConditionReady, true, "Available", "")
 		return min(next, max(certs.renewAt.Sub(now), retryPeriod)), nil
 	}
-	if vc.Status.Phase != v1alpha1.PhaseReady {
-		vc.Status.Phase = v1alpha1.PhaseProvisioning
+	if vc.Status.Phase != v1beta1.PhaseReady {
+		vc.Status.Phase = v1beta1.PhaseProvisioning
 	}
-	setCondition(vc, v1alpha1.ConditionControlPlaneReady, false, "NotReady", reason)
-	setCondition(vc, v1alpha1.ConditionReady, false, "ControlPlaneNotReady", reason)
+	setCondition(vc, v1beta1.ConditionControlPlaneReady, false, "NotReady", reason)
+	setCondition(vc, v1beta1.ConditionReady, false, "ControlPlaneNotReady", reason)
 	return min(next, retryPeriod*6), nil
 }
 
 // applyNamespace creates a namespace or checks that the existing one belongs to this cluster.
-func (r *Reconciler) applyNamespace(ctx context.Context, vc *v1alpha1.VirtualCluster, desired *corev1.Namespace) error {
+func (r *Reconciler) applyNamespace(ctx context.Context, vc *v1beta1.VirtualCluster, desired *corev1.Namespace) error {
 	live := &corev1.Namespace{}
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), live)
 	if apierrors.IsNotFound(err) {
@@ -333,7 +333,7 @@ func (r *Reconciler) applyNamespace(ctx context.Context, vc *v1alpha1.VirtualClu
 	return r.apply(ctx, desired)
 }
 
-func (r *Reconciler) readQuota(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) readQuota(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	quota := &corev1.ResourceQuota{}
 	key := client.ObjectKeyFromObject(controlplane.Quota(vc))
 	if err := r.Get(ctx, key, quota); err != nil && !apierrors.IsNotFound(err) {
@@ -352,7 +352,7 @@ func (r *Reconciler) readQuota(ctx context.Context, vc *v1alpha1.VirtualCluster)
 			corev1.ResourcePods:             used[corev1.ResourcePods],
 		}
 	}
-	setCondition(vc, v1alpha1.ConditionQuotaApplied, applied, reason, "")
+	setCondition(vc, v1beta1.ConditionQuotaApplied, applied, reason, "")
 	return nil
 }
 
@@ -365,7 +365,7 @@ func (r *Reconciler) serviceCIDRs(ctx context.Context) ([]string, error) {
 	return cidr.Spec.CIDRs, nil
 }
 
-func (r *Reconciler) controlPlaneReady(ctx context.Context, vc *v1alpha1.VirtualCluster) (bool, string, error) {
+func (r *Reconciler) controlPlaneReady(ctx context.Context, vc *v1beta1.VirtualCluster) (bool, string, error) {
 	ns := names.SystemNamespace(vc.Name)
 	api := &appsv1.StatefulSet{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: names.ComponentAPIServer}, api); err != nil {
@@ -378,7 +378,7 @@ func (r *Reconciler) controlPlaneReady(ctx context.Context, vc *v1alpha1.Virtual
 	return ready, "waiting for the controller manager", err
 }
 
-func (r *Reconciler) deploymentReady(ctx context.Context, vc *v1alpha1.VirtualCluster, name string) (bool, error) {
+func (r *Reconciler) deploymentReady(ctx context.Context, vc *v1beta1.VirtualCluster, name string) (bool, error) {
 	d := &appsv1.Deployment{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: name}, d); err != nil {
 		return false, client.IgnoreNotFound(err)
@@ -387,7 +387,7 @@ func (r *Reconciler) deploymentReady(ctx context.Context, vc *v1alpha1.VirtualCl
 }
 
 // bindOperator gives the operator its rights in these namespaces of the cluster and waits until the API server knows them.
-func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualCluster, namespaces ...string) error {
+func (r *Reconciler) bindOperator(ctx context.Context, vc *v1beta1.VirtualCluster, namespaces ...string) error {
 	subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.Settings.OperatorNamespace, Name: r.ServiceAccount}
 	for _, b := range controlplane.OperatorBindings(vc, subject) {
 		if !slices.Contains(namespaces, b.Namespace) {
@@ -411,7 +411,7 @@ func (r *Reconciler) bindOperator(ctx context.Context, vc *v1alpha1.VirtualClust
 }
 
 // unbindConsole takes away the right to read the kubeconfig that earlier versions gave to the console.
-func (r *Reconciler) unbindConsole(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) unbindConsole(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	key := client.ObjectKey{Namespace: names.SystemNamespace(vc.Name), Name: "console"}
 	old := &rbacv1.RoleBinding{}
 	if err := r.Get(ctx, key, old); err != nil || old.Labels[names.LabelClusterUID] != string(vc.UID) {
@@ -422,7 +422,7 @@ func (r *Reconciler) unbindConsole(ctx context.Context, vc *v1alpha1.VirtualClus
 
 // applyServices creates the Services of the control plane and returns their addresses, which almost everything else
 // contains.
-func (r *Reconciler) applyServices(ctx context.Context, vc *v1alpha1.VirtualCluster) (controlplane.Addresses, error) {
+func (r *Reconciler) applyServices(ctx context.Context, vc *v1beta1.VirtualCluster) (controlplane.Addresses, error) {
 	var addresses controlplane.Addresses
 	for _, item := range []struct {
 		service *corev1.Service
@@ -445,7 +445,7 @@ func (r *Reconciler) applyServices(ctx context.Context, vc *v1alpha1.VirtualClus
 }
 
 // applySyncerRights creates what the syncer needs before it starts.
-func (r *Reconciler) applySyncerRights(ctx context.Context, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) applySyncerRights(ctx context.Context, vc *v1beta1.VirtualCluster) error {
 	objects := []client.Object{
 		controlplane.SyncerServiceAccount(vc), controlplane.SyncerLease(vc), controlplane.SyncerState(vc), controlplane.SyncerClusterBinding(vc),
 	}
@@ -461,7 +461,7 @@ func (r *Reconciler) applySyncerRights(ctx context.Context, vc *v1alpha1.Virtual
 }
 
 // bootstrap makes the group of administrators and the syncer cluster-admin inside the virtual cluster and lets the DNS server read.
-func (r *Reconciler) bootstrap(ctx context.Context, vc *v1alpha1.VirtualCluster, root map[string][]byte) error {
+func (r *Reconciler) bootstrap(ctx context.Context, vc *v1beta1.VirtualCluster, root map[string][]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	virtual, err := r.VirtualClient(vc, root)
@@ -519,7 +519,7 @@ func knownState(data map[string]string) map[string]string {
 
 // readSyncerState copies the record of the syncer into conditions. The syncer talks to an API that a developer controls,
 // so its record is not trusted: only known keys, only the expected form, and never more than fits into a condition.
-func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCluster) (map[string]string, error) {
+func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1beta1.VirtualCluster) (map[string]string, error) {
 	state := &corev1.ConfigMap{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(controlplane.SyncerState(vc)), state); err != nil {
 		return nil, err
@@ -532,7 +532,7 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCl
 			message += "; accept token " + token
 		}
 	}
-	setCondition(vc, v1alpha1.ConditionDeletionPaused, paused, reason, message)
+	setCondition(vc, v1beta1.ConditionDeletionPaused, paused, reason, message)
 
 	held := known[names.StateHeldCount] != ""
 	reason, message = "None", ""
@@ -540,7 +540,7 @@ func (r *Reconciler) readSyncerState(ctx context.Context, vc *v1alpha1.VirtualCl
 		reason = "VirtualObjectMissing"
 		message = fmt.Sprintf("%s host objects have no virtual object: %s", known[names.StateHeldCount], known[names.StateHeld])
 	}
-	setCondition(vc, v1alpha1.ConditionHostObjectsHeld, held, reason, message)
+	setCondition(vc, v1beta1.ConditionHostObjectsHeld, held, reason, message)
 	refusals(vc, known)
 	return known, nil
 }
@@ -605,7 +605,7 @@ func bindRole(ctx context.Context, virtual kubernetes.Interface, name, role, kin
 }
 
 // ConnectVirtual connects through the in-cluster Service with a certificate that is valid for minutes.
-func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
+func ConnectVirtual(vc *v1beta1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
 	config, err := virtualConfig(vc, root)
 	if err != nil {
 		return nil, err
@@ -613,7 +613,7 @@ func ConnectVirtual(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubern
 	return virtualapi.NewClient(config, maxVirtualAnswer)
 }
 
-func virtualConfig(vc *v1alpha1.VirtualCluster, root map[string][]byte) (*rest.Config, error) {
+func virtualConfig(vc *v1beta1.VirtualCluster, root map[string][]byte) (*rest.Config, error) {
 	cert, err := controlplane.OperatorCert(root, time.Now())
 	if err != nil {
 		return nil, err
@@ -626,9 +626,9 @@ func virtualConfig(vc *v1alpha1.VirtualCluster, root map[string][]byte) (*rest.C
 }
 
 // announce records an event when the cluster becomes ready, stops being ready or gets another reason for that.
-func (r *Reconciler) announce(before, vc *v1alpha1.VirtualCluster) {
-	was := meta.FindStatusCondition(before.Status.Conditions, v1alpha1.ConditionReady)
-	is := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionReady)
+func (r *Reconciler) announce(before, vc *v1beta1.VirtualCluster) {
+	was := meta.FindStatusCondition(before.Status.Conditions, v1beta1.ConditionReady)
+	is := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionReady)
 	if is == nil || was != nil && was.Status == is.Status && was.Reason == is.Reason {
 		return
 	}
@@ -645,14 +645,14 @@ func (r *Reconciler) announce(before, vc *v1alpha1.VirtualCluster) {
 	r.Events.Eventf(vc, nil, kind, is.Reason, "Reconcile", "%s", note)
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, before, vc *v1alpha1.VirtualCluster) error {
+func (r *Reconciler) writeStatus(ctx context.Context, before, vc *v1beta1.VirtualCluster) error {
 	if equality.Semantic.DeepEqual(before.Status, vc.Status) {
 		return nil
 	}
 	return client.IgnoreNotFound(r.Status().Patch(ctx, vc, client.MergeFrom(before)))
 }
 
-func setCondition(vc *v1alpha1.VirtualCluster, kind string, ok bool, reason, message string) {
+func setCondition(vc *v1beta1.VirtualCluster, kind string, ok bool, reason, message string) {
 	status := metav1.ConditionFalse
 	if ok {
 		status = metav1.ConditionTrue

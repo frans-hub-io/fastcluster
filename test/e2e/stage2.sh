@@ -23,7 +23,7 @@ eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done
 
 vc() {
   cat <<YAML
-apiVersion: fastcluster.franshub.io/v1alpha1
+apiVersion: fastcluster.franshub.io/v1beta1
 kind: VirtualCluster
 metadata:
   name: $1

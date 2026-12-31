@@ -21,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
@@ -80,12 +80,12 @@ func crashing(t *testing.T, writes int) (h *harness, left *int) {
 
 // TestOperatorCrashAfterEveryWrite creates and deletes a cluster while the process ends after the n-th write, for every n.
 func TestOperatorCrashAfterEveryWrite(t *testing.T) {
-	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Delete, v1alpha1.Retain} {
+	for _, policy := range []v1beta1.RetentionPolicy{v1beta1.Delete, v1beta1.Retain} {
 		t.Run(string(policy), func(t *testing.T) { crashEverywhere(t, policy) })
 	}
 }
 
-func crashEverywhere(t *testing.T, policy v1alpha1.RetentionPolicy) {
+func crashEverywhere(t *testing.T, policy v1beta1.RetentionPolicy) {
 	const enough = 200
 	for n, finished := 0, false; !finished; n++ {
 		if n == enough {
@@ -109,7 +109,7 @@ func crashEverywhere(t *testing.T, policy v1alpha1.RetentionPolicy) {
 		if err := second.slowPod(api, name, "app"); err != nil {
 			t.Fatalf("write %d: %v", n, err)
 		}
-		if policy == v1alpha1.Retain {
+		if policy == v1beta1.Retain {
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
@@ -138,7 +138,7 @@ func crashEverywhere(t *testing.T, policy v1alpha1.RetentionPolicy) {
 		done := func(namespace string) bool {
 			ns := &corev1.Namespace{}
 			second.get(ns, "", namespace)
-			if policy == v1alpha1.Retain {
+			if policy == v1beta1.Retain {
 				return ns.DeletionTimestamp.IsZero() && ns.Labels[names.LabelRetained] == "true"
 			}
 			return !ns.DeletionTimestamp.IsZero()
@@ -177,7 +177,7 @@ func crashEverywhere(t *testing.T, policy v1alpha1.RetentionPolicy) {
 		if !kubelet(fourth) {
 			t.Errorf("write %d: the Pod is not stopped", n)
 		}
-		if policy == v1alpha1.Retain {
+		if policy == v1beta1.Retain {
 			if err := fourth.reconcile(name); err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestChangesWhileTheOperatorIsAway(t *testing.T) {
 	secret := &corev1.Secret{}
 	h.get(secret, system, names.PKISecret)
 
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", "away-changed")
 	vc.Spec.Budget.Pods, vc.Spec.Budget.CPU = 7, resource.MustParse("3")
 	must(api.Update(t.Context(), vc))
@@ -262,7 +262,7 @@ func TestVirtualAPIAwayForTheOperator(t *testing.T) {
 	h.create(cluster("fine"))
 	h.ready("silent")
 	connect := h.VirtualClient
-	h.VirtualClient = func(vc *v1alpha1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
+	h.VirtualClient = func(vc *v1beta1.VirtualCluster, root map[string][]byte) (kubernetes.Interface, error) {
 		if vc.Name == "silent" {
 			return nil, apierrors.NewTimeoutError("no answer", 1)
 		}
@@ -278,9 +278,9 @@ func TestVirtualAPIAwayForTheOperator(t *testing.T) {
 	if len(egress.Spec.Egress) > 0 && len(egress.Spec.Egress[0].To) > 0 && egress.Spec.Egress[0].To[0].IPBlock != nil {
 		t.Errorf("the change of spec.egress waits for the virtual API server: %+v", egress.Spec.Egress)
 	}
-	vc := &v1alpha1.VirtualCluster{}
+	vc := &v1beta1.VirtualCluster{}
 	h.get(vc, "", "silent")
-	if !vc.DeletionTimestamp.IsZero() || vc.Status.Phase == v1alpha1.PhaseBlocked {
+	if !vc.DeletionTimestamp.IsZero() || vc.Status.Phase == v1beta1.PhaseBlocked {
 		t.Errorf("status %+v", vc.Status)
 	}
 	h.ready("fine")
@@ -289,7 +289,7 @@ func TestVirtualAPIAwayForTheOperator(t *testing.T) {
 	if err := api.Delete(t.Context(), vc); err != nil {
 		t.Fatal(err)
 	}
-	h.VirtualClient = func(*v1alpha1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) {
+	h.VirtualClient = func(*v1beta1.VirtualCluster, map[string][]byte) (kubernetes.Interface, error) {
 		t.Error("the deletion asks the virtual API server")
 		return nil, errCrash
 	}

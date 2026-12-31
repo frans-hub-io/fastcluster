@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -52,7 +52,7 @@ func (w *world) useGateway(listener, pods string) {
 	w.Helper()
 	gateway, err := controlplane.ParseGateway(listener, routeDomain, pods)
 	w.must(err)
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name}, Spec: v1alpha1.VirtualClusterSpec{Routing: v1alpha1.Routing{Gateway: v1alpha1.RoutingShared}}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name}, Spec: v1beta1.VirtualClusterSpec{Routing: v1beta1.Routing{Gateway: v1beta1.RoutingShared}}}
 	settings := controlplane.Settings{AppGateway: gateway}
 	for _, ns := range controlplane.Namespaces(vc, settings, w.Egress) {
 		if ns.Name == w.workload() {

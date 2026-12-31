@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -62,7 +62,7 @@ var disabledControllers = []string{
 }
 
 // Labels returns the ownership labels, plus the component label when it is set.
-func Labels(vc *v1alpha1.VirtualCluster, component string) map[string]string {
+func Labels(vc *v1beta1.VirtualCluster, component string) map[string]string {
 	labels := map[string]string{
 		names.LabelCluster:    vc.Name,
 		names.LabelClusterUID: string(vc.UID),
@@ -73,13 +73,13 @@ func Labels(vc *v1alpha1.VirtualCluster, component string) map[string]string {
 	return labels
 }
 
-func meta(vc *v1alpha1.VirtualCluster, namespace, name, component string) metav1.ObjectMeta {
+func meta(vc *v1beta1.VirtualCluster, namespace, name, component string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: Labels(vc, component)}
 }
 
 // Namespaces returns the system and the workload namespace. The host admission policies read the annotations.
-func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allowance) []*corev1.Namespace {
-	build := func(name string, level v1alpha1.PodSecurityLevel) *corev1.Namespace {
+func Namespaces(vc *v1beta1.VirtualCluster, s Settings, egress []translate.Allowance) []*corev1.Namespace {
+	build := func(name string, level v1beta1.PodSecurityLevel) *corev1.Namespace {
 		labels := Labels(vc, "")
 		for _, mode := range []string{"enforce", "warn", "audit"} {
 			labels["pod-security.kubernetes.io/"+mode] = string(level)
@@ -97,7 +97,7 @@ func Namespaces(vc *v1alpha1.VirtualCluster, s Settings, egress []translate.Allo
 }
 
 // Secret returns a labelled Secret in the system namespace.
-func Secret(vc *v1alpha1.VirtualCluster, name string, data map[string][]byte) *corev1.Secret {
+func Secret(vc *v1beta1.VirtualCluster, name string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), name, ""),
 		Type:       corev1.SecretTypeOpaque,
@@ -111,7 +111,7 @@ func SecretNames() (apiServer, controllerManager string) {
 }
 
 // WorkloadServiceAccount is the identity of developer Pods on the host. It has no permissions and no token.
-func WorkloadServiceAccount(vc *v1alpha1.VirtualCluster) *corev1.ServiceAccount {
+func WorkloadServiceAccount(vc *v1beta1.VirtualCluster) *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
 		ObjectMeta:                   meta(vc, names.WorkloadNamespace(vc.Name), names.WorkloadServiceAccount, ""),
 		AutomountServiceAccountToken: new(false),
@@ -119,7 +119,7 @@ func WorkloadServiceAccount(vc *v1alpha1.VirtualCluster) *corev1.ServiceAccount 
 }
 
 // StateVolume is the volume of the virtual cluster database.
-func StateVolume(vc *v1alpha1.VirtualCluster) *corev1.PersistentVolumeClaim {
+func StateVolume(vc *v1beta1.VirtualCluster) *corev1.PersistentVolumeClaim {
 	size := resource.MustParse("5Gi")
 	var class *string
 	if storage := vc.Spec.ControlPlane.Storage; storage != nil {
@@ -139,7 +139,7 @@ func StateVolume(vc *v1alpha1.VirtualCluster) *corev1.PersistentVolumeClaim {
 }
 
 // APIService exposes the virtual API server inside the host cluster.
-func APIService(vc *v1alpha1.VirtualCluster) *corev1.Service {
+func APIService(vc *v1beta1.VirtualCluster) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: meta(vc, names.SystemNamespace(vc.Name), names.APIService, names.ComponentAPIServer),
 		Spec: corev1.ServiceSpec{
@@ -153,7 +153,7 @@ func APIService(vc *v1alpha1.VirtualCluster) *corev1.Service {
 }
 
 // APIServer runs kube-apiserver with kine and SQLite.
-func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string, pkiHash string) *appsv1.StatefulSet {
+func APIServer(vc *v1beta1.VirtualCluster, images Images, serviceCIDRs []string, pkiHash string) *appsv1.StatefulSet {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentAPIServer)
 	socket := corev1.VolumeMount{Name: "kine", MountPath: "/run/kine"}
@@ -262,7 +262,7 @@ func APIServer(vc *v1alpha1.VirtualCluster, images Images, serviceCIDRs []string
 }
 
 // ControllerManager runs kube-controller-manager without the controllers whose work the host does.
-func ControllerManager(vc *v1alpha1.VirtualCluster, images Images, pkiHash string) *appsv1.Deployment {
+func ControllerManager(vc *v1beta1.VirtualCluster, images Images, pkiHash string) *appsv1.Deployment {
 	const pkiDir = "/etc/fastcluster/pki"
 	labels := Labels(vc, names.ComponentControllerManager)
 	controllers := "*"

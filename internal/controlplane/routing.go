@@ -16,18 +16,18 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
 
 // Routed reports whether applications of this cluster can get an address.
-func Routed(vc *v1alpha1.VirtualCluster, s Settings) bool {
-	return s.AppGateway.Enabled() && vc.Spec.Routing.Gateway == v1alpha1.RoutingShared
+func Routed(vc *v1beta1.VirtualCluster, s Settings) bool {
+	return s.AppGateway.Enabled() && vc.Spec.Routing.Gateway == v1beta1.RoutingShared
 }
 
 // GatewayPeer returns the Pods of the shared Gateway as a source of traffic, or nil when the cluster has no addresses for
 // applications.
-func GatewayPeer(vc *v1alpha1.VirtualCluster, s Settings) *networkingv1.NetworkPolicyPeer {
+func GatewayPeer(vc *v1beta1.VirtualCluster, s Settings) *networkingv1.NetworkPolicyPeer {
 	if !Routed(vc, s) {
 		return nil
 	}
@@ -36,7 +36,7 @@ func GatewayPeer(vc *v1alpha1.VirtualCluster, s Settings) *networkingv1.NetworkP
 
 // routingAnnotations tell the host admission policies the domain, the Gateway and its Pods. They are empty when the
 // cluster has no addresses for applications, and the host refuses new routes and sources then.
-func routingAnnotations(vc *v1alpha1.VirtualCluster, s Settings) map[string]string {
+func routingAnnotations(vc *v1beta1.VirtualCluster, s Settings) map[string]string {
 	out := map[string]string{names.AnnotationRouteDomain: "", names.AnnotationRouteParent: "", names.AnnotationRoutePods: ""}
 	if peer := GatewayPeer(vc, s); peer != nil {
 		out[names.AnnotationRouteDomain], out[names.AnnotationRouteParent] = s.AppGateway.Domain, s.AppGateway.Listener.String()
@@ -59,7 +59,7 @@ func podsText(namespace string, pods *metav1.LabelSelector) string {
 }
 
 // routingArgs pass the Gateway to the syncer. Without them it handles no routes.
-func routingArgs(vc *v1alpha1.VirtualCluster, s Settings) []string {
+func routingArgs(vc *v1beta1.VirtualCluster, s Settings) []string {
 	peer := GatewayPeer(vc, s)
 	if peer == nil {
 		return nil

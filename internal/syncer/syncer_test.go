@@ -40,7 +40,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/pki"
@@ -140,7 +140,7 @@ func freeAddress(first int) string {
 
 // writeFiles writes what the operator would mount into the virtual API server and the syncer.
 func writeFiles(dir string) error {
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
 	now := time.Now()
 	root, err := controlplane.NewPKI(now)
 	if err != nil {
@@ -209,7 +209,7 @@ type world struct {
 
 // internet is what a cluster without spec.egress gets.
 func internet() []translate.Allowance {
-	allowed, _ := controlplane.Egress(&v1alpha1.VirtualCluster{}, controlplane.Settings{}, nil)
+	allowed, _ := controlplane.Egress(&v1beta1.VirtualCluster{}, controlplane.Settings{}, nil)
 	return allowed
 }
 
@@ -222,9 +222,9 @@ func newWorld(t *testing.T) *world {
 	w.budget.Store(-1)
 	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local",
 		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast", Egress: internet()}
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	vc.Spec.Isolation.PodSecurity = "baseline"
-	vc.Spec.Budget = v1alpha1.Budget{CPU: resource.MustParse("100"), Memory: resource.MustParse("100Gi"), Storage: resource.MustParse("10Gi"), EphemeralStorage: resource.MustParse("200Gi"), Pods: 100}
+	vc.Spec.Budget = v1beta1.Budget{CPU: resource.MustParse("100"), Memory: resource.MustParse("100Gi"), Storage: resource.MustParse("10Gi"), EphemeralStorage: resource.MustParse("200Gi"), Pods: 100}
 	var objects []client.Object
 	for _, ns := range controlplane.Namespaces(vc, controlplane.Settings{}, w.Egress) {
 		objects = append(objects, ns)

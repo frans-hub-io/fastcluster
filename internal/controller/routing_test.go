@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -45,16 +45,16 @@ func appGateway(t *testing.T) controlplane.Gateway {
 	return gateway
 }
 
-func (h *harness) routed(name string) *v1alpha1.VirtualCluster {
+func (h *harness) routed(name string) *v1beta1.VirtualCluster {
 	h.t.Helper()
 	h.Settings.AppGateway = appGateway(h.t)
 	vc := cluster(name)
-	vc.Spec.Routing.Gateway = v1alpha1.RoutingShared
+	vc.Spec.Routing.Gateway = v1beta1.RoutingShared
 	return h.create(vc)
 }
 
-func routingReady(vc *v1alpha1.VirtualCluster) string {
-	c := meta.FindStatusCondition(vc.Status.Conditions, v1alpha1.ConditionRoutingReady)
+func routingReady(vc *v1beta1.VirtualCluster) string {
+	c := meta.FindStatusCondition(vc.Status.Conditions, v1beta1.ConditionRoutingReady)
 	if c == nil {
 		return ""
 	}
@@ -62,7 +62,7 @@ func routingReady(vc *v1alpha1.VirtualCluster) string {
 }
 
 // route creates a host route as the syncer does, with the answer of the Gateway.
-func (h *harness) route(vc *v1alpha1.VirtualCluster, name string, accepted bool, hostnames ...gatewayv1.Hostname) {
+func (h *harness) route(vc *v1beta1.VirtualCluster, name string, accepted bool, hostnames ...gatewayv1.Hostname) {
 	h.t.Helper()
 	parent := gatewayv1.ParentReference{Namespace: new(gatewayv1.Namespace("gateways")), Name: "shared", SectionName: new(gatewayv1.SectionName("https"))}
 	r := &gatewayv1.HTTPRoute{
@@ -132,7 +132,7 @@ func TestRouting(t *testing.T) {
 	h.settled("routes")
 
 	before := vc.DeepCopy()
-	vc.Spec.Routing.Gateway = v1alpha1.RoutingNone
+	vc.Spec.Routing.Gateway = v1beta1.RoutingNone
 	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestTheOperatorClosesTheWayFromTheGateway(t *testing.T) {
 	openAll()
 	h = h.restarted()
 	before := vc.DeepCopy()
-	vc.Spec.Routing.Gateway = v1alpha1.RoutingNone
+	vc.Spec.Routing.Gateway = v1beta1.RoutingNone
 	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestRoutesFollowTheSettings(t *testing.T) {
 	}
 	eventuallyCreate(t, bare.DeepCopy())
 	before := vc.DeepCopy()
-	vc.Spec.Routing.Gateway = v1alpha1.RoutingNone
+	vc.Spec.Routing.Gateway = v1beta1.RoutingNone
 	if err := api.Patch(t.Context(), vc, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestVirtualRouteDefinition(t *testing.T) {
 			t.Fatal(err)
 		}
 		vc := h.mustReconcile("route-kind")
-		if got := routingReady(vc); got != want || vc.Status.Phase != v1alpha1.PhaseReady {
+		if got := routingReady(vc); got != want || vc.Status.Phase != v1beta1.PhaseReady {
 			t.Errorf("%s: %s, phase %s", value, got, vc.Status.Phase)
 		}
 	}
@@ -465,6 +465,6 @@ func TestOperatorRightsForRoutes(t *testing.T) {
 	}
 }
 
-func (h *harness) connectDynamic(*v1alpha1.VirtualCluster, map[string][]byte) (dynamic.Interface, error) {
+func (h *harness) connectDynamic(*v1beta1.VirtualCluster, map[string][]byte) (dynamic.Interface, error) {
 	return h.dynamic, nil
 }

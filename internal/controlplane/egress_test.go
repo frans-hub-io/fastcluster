@@ -13,7 +13,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
 )
@@ -37,36 +37,36 @@ func reaches(rules []networkingv1.NetworkPolicyEgressRule, address string) bool 
 // address range, so a test in a cluster would pass without the rule.
 func TestEgressLeavesTheHostOut(t *testing.T) {
 	type list = []string
-	allow := func(cidrs ...string) (out []v1alpha1.EgressRange) {
+	allow := func(cidrs ...string) (out []v1beta1.EgressRange) {
 		for _, c := range cidrs {
-			out = append(out, v1alpha1.EgressRange{CIDR: c})
+			out = append(out, v1beta1.EgressRange{CIDR: c})
 		}
 		return out
 	}
 	never := list{"0.1.2.3", "127.0.0.1", "169.254.169.254", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "ff02::1"}
 	node, pod, service, public := "10.1.0.5", "192.0.2.9", "10.96.0.1", "203.0.113.7"
 	for name, c := range map[string]struct {
-		egress         v1alpha1.Egress
+		egress         v1beta1.Egress
 		settings       Settings
 		open, closed   list
 		problems       list
 		allowanceCount int
 	}{
-		"default":           {v1alpha1.Egress{}, testHost, list{public, "2001:db8::1"}, list{node, pod, service, "10.2.0.1", "169.254.169.254", "fd00::1", "fe80::1"}, nil, 2},
-		"never":             {v1alpha1.Egress{Internet: new(true), Allow: allow("0.0.0.0/1", "128.0.0.0/1", "::/1", "f000::/4")}, testHost, list{public, "10.2.0.1", "fd12::1"}, never, nil, 6},
-		"never by itself":   {v1alpha1.Egress{Internet: new(false), Allow: allow("169.254.169.254/32", "240.0.0.0/8")}, testHost, nil, never, list{"allow[0] 169.254.169.254/32 is inside a range that is never opened", "allow[1] 240.0.0.0/8 is inside a range that is never opened"}, 0},
-		"no flag":           {v1alpha1.Egress{Internet: new(true)}, Settings{}, list{public, pod}, list{node, service, "169.254.169.254"}, nil, 2},
-		"nothing":           {v1alpha1.Egress{Internet: new(false)}, testHost, nil, list{public, node, service, "2001:db8::1"}, nil, 0},
-		"private range":     {v1alpha1.Egress{Internet: new(false), Allow: allow("10.0.0.0/8")}, testHost, list{"10.2.0.1", "10.200.0.1"}, list{node, service, public}, nil, 1},
-		"private IPv6":      {v1alpha1.Egress{Internet: new(false), Allow: allow("fd00::/8")}, testHost, list{"fd12::1"}, list{"fd00:1::5", "fd00:96::1"}, nil, 1},
-		"with the internet": {v1alpha1.Egress{Internet: new(true), Allow: allow("10.0.0.0/8")}, testHost, list{public, "10.2.0.1"}, list{node, pod, service, "192.168.0.1"}, nil, 3},
-		"a node":            {v1alpha1.Egress{Internet: new(false), Allow: allow("10.1.0.5/32", "198.51.100.0/24")}, testHost, list{"198.51.100.1"}, list{node}, list{"allow[0] 10.1.0.5/32 is inside a range of the host"}, 1},
-		"all nodes":         {v1alpha1.Egress{Internet: new(false), Allow: allow("10.1.0.0/16")}, testHost, nil, list{node}, list{"allow[0] 10.1.0.0/16 is inside a range of the host"}, 0},
-		"a Service":         {v1alpha1.Egress{Internet: new(false), Allow: allow("10.96.0.0/16")}, testHost, nil, list{service}, list{"allow[0] 10.96.0.0/16 is inside a range of the host"}, 0},
-		"unknown host":      {v1alpha1.Egress{Internet: new(false), Allow: allow("10.0.0.0/8")}, Settings{}, nil, list{node, service, "10.2.0.1"}, list{"allow[0] 10.0.0.0/8 needs the operator flag --host-cidrs"}, 0},
+		"default":           {v1beta1.Egress{}, testHost, list{public, "2001:db8::1"}, list{node, pod, service, "10.2.0.1", "169.254.169.254", "fd00::1", "fe80::1"}, nil, 2},
+		"never":             {v1beta1.Egress{Internet: new(true), Allow: allow("0.0.0.0/1", "128.0.0.0/1", "::/1", "f000::/4")}, testHost, list{public, "10.2.0.1", "fd12::1"}, never, nil, 6},
+		"never by itself":   {v1beta1.Egress{Internet: new(false), Allow: allow("169.254.169.254/32", "240.0.0.0/8")}, testHost, nil, never, list{"allow[0] 169.254.169.254/32 is inside a range that is never opened", "allow[1] 240.0.0.0/8 is inside a range that is never opened"}, 0},
+		"no flag":           {v1beta1.Egress{Internet: new(true)}, Settings{}, list{public, pod}, list{node, service, "169.254.169.254"}, nil, 2},
+		"nothing":           {v1beta1.Egress{Internet: new(false)}, testHost, nil, list{public, node, service, "2001:db8::1"}, nil, 0},
+		"private range":     {v1beta1.Egress{Internet: new(false), Allow: allow("10.0.0.0/8")}, testHost, list{"10.2.0.1", "10.200.0.1"}, list{node, service, public}, nil, 1},
+		"private IPv6":      {v1beta1.Egress{Internet: new(false), Allow: allow("fd00::/8")}, testHost, list{"fd12::1"}, list{"fd00:1::5", "fd00:96::1"}, nil, 1},
+		"with the internet": {v1beta1.Egress{Internet: new(true), Allow: allow("10.0.0.0/8")}, testHost, list{public, "10.2.0.1"}, list{node, pod, service, "192.168.0.1"}, nil, 3},
+		"a node":            {v1beta1.Egress{Internet: new(false), Allow: allow("10.1.0.5/32", "198.51.100.0/24")}, testHost, list{"198.51.100.1"}, list{node}, list{"allow[0] 10.1.0.5/32 is inside a range of the host"}, 1},
+		"all nodes":         {v1beta1.Egress{Internet: new(false), Allow: allow("10.1.0.0/16")}, testHost, nil, list{node}, list{"allow[0] 10.1.0.0/16 is inside a range of the host"}, 0},
+		"a Service":         {v1beta1.Egress{Internet: new(false), Allow: allow("10.96.0.0/16")}, testHost, nil, list{service}, list{"allow[0] 10.96.0.0/16 is inside a range of the host"}, 0},
+		"unknown host":      {v1beta1.Egress{Internet: new(false), Allow: allow("10.0.0.0/8")}, Settings{}, nil, list{node, service, "10.2.0.1"}, list{"allow[0] 10.0.0.0/8 needs the operator flag --host-cidrs"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "u"}}
+			vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "u"}}
 			vc.Spec.Egress = c.egress
 			allowed, problems := Egress(vc, c.settings, testServices)
 			if !slices.Equal(problems, c.problems) || len(allowed) != c.allowanceCount {
@@ -99,9 +99,9 @@ func TestEgressLeavesTheHostOut(t *testing.T) {
 }
 
 func TestEgressIsPassedOnWhole(t *testing.T) {
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "u"}}
-	vc.Spec.Egress = v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{
-		{CIDR: "10.0.0.0/8", Ports: []v1alpha1.EgressPort{{Protocol: corev1.ProtocolTCP, Port: 5432}, {Protocol: corev1.ProtocolUDP, Port: 8000, EndPort: new(int32(8099))}}},
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "u"}}
+	vc.Spec.Egress = v1beta1.Egress{Internet: new(false), Allow: []v1beta1.EgressRange{
+		{CIDR: "10.0.0.0/8", Ports: []v1beta1.EgressPort{{Protocol: corev1.ProtocolTCP, Port: 5432}, {Protocol: corev1.ProtocolUDP, Port: 8000, EndPort: new(int32(8099))}}},
 		{CIDR: "198.51.100.0/24"},
 	}}
 	allowed, _ := Egress(vc, Settings{HostCIDRs: []string{"10.1.0.0/16"}}, []string{"10.96.0.0/12"})

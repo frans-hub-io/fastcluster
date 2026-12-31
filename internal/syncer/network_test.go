@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/frans-hub-io/fastcluster/api/v1alpha1"
+	"github.com/frans-hub-io/fastcluster/api/v1beta1"
 	"github.com/frans-hub-io/fastcluster/internal/controlplane"
 	"github.com/frans-hub-io/fastcluster/internal/names"
 	"github.com/frans-hub-io/fastcluster/internal/translate"
@@ -268,9 +268,9 @@ func TestHostPolicyForTheGateway(t *testing.T) {
 func TestHostPolicyFollowsEgress(t *testing.T) {
 	w := newWorld(t)
 	syncer := mustClient(asHostSyncer(w))
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	settings := controlplane.Settings{HostCIDRs: []string{"10.1.0.0/16", "2001:db8:1::/48"}}
-	allow := func(egress v1alpha1.Egress) []translate.Allowance {
+	allow := func(egress v1beta1.Egress) []translate.Allowance {
 		t.Helper()
 		vc.Spec.Egress = egress
 		return w.allow(vc, settings)
@@ -298,8 +298,8 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 	type ports = []networkingv1.NetworkPolicyPort
 	sql := ports{tcp(5432, 0)}
 
-	allow(v1alpha1.Egress{Internet: new(false), Allow: []v1alpha1.EgressRange{
-		{CIDR: "10.0.0.0/8", Ports: []v1alpha1.EgressPort{{Protocol: "TCP", Port: 5432}, {Protocol: "TCP", Port: 8000, EndPort: new(int32(8099))}}},
+	allow(v1beta1.Egress{Internet: new(false), Allow: []v1beta1.EgressRange{
+		{CIDR: "10.0.0.0/8", Ports: []v1beta1.EgressPort{{Protocol: "TCP", Port: 5432}, {Protocol: "TCP", Port: 8000, EndPort: new(int32(8099))}}},
 		{CIDR: "198.51.100.0/24"},
 		{CIDR: "2001:db8::/32"},
 	}})
@@ -357,14 +357,14 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 	for i := range 16 {
 		settings.HostCIDRs = append(settings.HostCIDRs, fmt.Sprintf("10.%d.0.0/16", i))
 	}
-	full := v1alpha1.Egress{Internet: new(true)}
+	full := v1beta1.Egress{Internet: new(true)}
 	for i := range 32 {
-		entry := v1alpha1.EgressRange{CIDR: fmt.Sprintf("%d.0.0.0/8", 20+i)}
+		entry := v1beta1.EgressRange{CIDR: fmt.Sprintf("%d.0.0.0/8", 20+i)}
 		if i == 0 {
 			entry.CIDR = "10.0.0.0/8"
 		}
 		for j := range int32(8) {
-			entry.Ports = append(entry.Ports, v1alpha1.EgressPort{Protocol: "TCP", Port: 1000 * (j + 1), EndPort: new(1000*(j+1) + 99)})
+			entry.Ports = append(entry.Ports, v1beta1.EgressPort{Protocol: "TCP", Port: 1000 * (j + 1), EndPort: new(1000*(j+1) + 99)})
 		}
 		full.Allow = append(full.Allow, entry)
 	}
@@ -390,7 +390,7 @@ func TestHostPolicyFollowsEgress(t *testing.T) {
 }
 
 // allow does what the operator does for spec.egress on the host, without cutting translated policies.
-func (w *world) allow(vc *v1alpha1.VirtualCluster, settings controlplane.Settings) []translate.Allowance {
+func (w *world) allow(vc *v1beta1.VirtualCluster, settings controlplane.Settings) []translate.Allowance {
 	w.Helper()
 	allowed, problems := controlplane.Egress(vc, settings, []string{"10.96.0.0/12"})
 	if len(problems) > 0 {
@@ -411,10 +411,10 @@ func (w *world) allow(vc *v1alpha1.VirtualCluster, settings controlplane.Setting
 	return allowed
 }
 
-func (w *world) cluster(allow ...string) (*v1alpha1.VirtualCluster, controlplane.Settings) {
-	vc := &v1alpha1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
+func (w *world) cluster(allow ...string) (*v1beta1.VirtualCluster, controlplane.Settings) {
+	vc := &v1beta1.VirtualCluster{ObjectMeta: metav1.ObjectMeta{Name: w.Name, UID: types.UID(w.UID)}}
 	for _, cidr := range allow {
-		vc.Spec.Egress.Allow = append(vc.Spec.Egress.Allow, v1alpha1.EgressRange{CIDR: cidr})
+		vc.Spec.Egress.Allow = append(vc.Spec.Egress.Allow, v1beta1.EgressRange{CIDR: cidr})
 	}
 	return vc, controlplane.Settings{HostCIDRs: []string{"10.244.0.0/16"}}
 }
