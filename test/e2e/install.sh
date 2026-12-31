@@ -63,7 +63,8 @@ check "a developer signs in" value_is "$CONSOLE/" sign_in ann "$PASSWORD"
 echo "== the first cluster"
 check "the program has a version and a commit" as ann sh -c "fastcluster version | grep -E '^fastcluster ${VERSION%%-*} \(commit [0-9a-f]{40}\)\$'"
 check "the program signs in" login ann
-check "it creates a cluster" as ann fastcluster create "$NAME" --wait
+check "it creates a cluster for the team" as ann fastcluster create "$NAME" --team payments --wait
+[[ "$FAILED" == 0 ]] || exit 1
 first() { as ann fastcluster kubeconfig "$NAME" && as ann kubectl get nodes; }
 check "kubectl connects" eventually first
 condition() { value_is True kubectl get virtualcluster "$NAME" -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}"; }
