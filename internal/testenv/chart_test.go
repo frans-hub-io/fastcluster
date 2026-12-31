@@ -12,6 +12,15 @@ import (
 
 func consoleTemplate(t *testing.T, set ...string) string {
 	t.Helper()
+	out, err := renderConsole(t, set...)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	return out
+}
+
+func renderConsole(t *testing.T, set ...string) (string, error) {
+	t.Helper()
 	// go test caches a result by the files that the test itself opens, not by those of helm.
 	for _, name := range []string{"values.yaml", "values.schema.json", "templates/console.yaml", "templates/_helpers.tpl"} {
 		if _, err := os.ReadFile("../../charts/fastcluster/" + name); err != nil {
@@ -30,10 +39,7 @@ func consoleTemplate(t *testing.T, set ...string) string {
 		args = append(args, "--set", s)
 	}
 	out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, out)
-	}
-	return string(out)
+	return string(out), err
 }
 
 func TestConsoleTrustsAPrivateCAOfTheIdentityProvider(t *testing.T) {
@@ -108,5 +114,26 @@ func TestConsoleKnowsTheDomainOfApplications(t *testing.T) {
 	}
 	if out := consoleTemplate(t, "appGateway.listener=gateways/shared/apps", "appGateway.domain=apps.example.com", "appGateway.pods=gateways/app=proxy"); !strings.Contains(out, want) {
 		t.Errorf("the configuration has no %q", want)
+	}
+}
+
+func TestChartRefusesAProfileThatTheInstallationCannotServe(t *testing.T) {
+	const gateway = "appGateway.listener=gateways/shared/apps,appGateway.domain=apps.example.com,appGateway.pods=gateways/app=proxy"
+	const profile = "console.profiles[0].name=p,console.profiles[0].maxAge=1d,console.profiles[0].egress.internet=true,console.profiles[0].budget.cpu=1,console.profiles[0].budget.memory=1Gi,console.profiles[0].budget.pods=1,console.profiles[0].budget.storage=1Gi,console.profiles[0].storageClasses[0].name=standard"
+	const shared, allow = "console.profiles[0].routing.gateway=Shared", "console.profiles[0].egress.allow[0].cidr=198.51.100.0/24"
+	for _, c := range []struct {
+		reason string // Empty means accepted.
+		set    []string
+	}{
+		{"which needs appGateway", []string{shared}},
+		{"", []string{shared, gateway}},
+		{"which needs hostCIDRs", []string{allow}},
+		{"", []string{allow, "hostCIDRs[0]=203.0.113.0/24"}},
+		{"which needs hostCIDRs", []string{shared, gateway, allow}},
+	} {
+		out, err := renderConsole(t, append([]string{profile}, c.set...)...)
+		if (err == nil) != (c.reason == "") || !strings.Contains(out, c.reason) {
+			t.Errorf("%v: %v\n%.300s", c.set, err, out)
+		}
 	}
 }

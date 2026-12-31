@@ -2,6 +2,14 @@
 {{- $name := include "fastcluster.console.name" . }}
 {{- $config := include "fastcluster.console.config" . }}
 {{- $access := toYaml (dict "bindings" .Values.console.access) }}
+{{- range .Values.console.profiles }}
+{{- if and (eq (dig "routing" "gateway" "None" .) "Shared") (not $.Values.appGateway.listener) }}
+{{- fail (printf "the profile %s has routing.gateway: Shared, which needs appGateway" .name) }}
+{{- end }}
+{{- if and (dig "egress" "allow" list .) (not $.Values.hostCIDRs) }}
+{{- fail (printf "the profile %s has egress.allow, which needs hostCIDRs: without the ranges of the Pods and nodes no entry is applied" .name) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

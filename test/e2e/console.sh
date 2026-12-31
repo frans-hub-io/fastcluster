@@ -238,6 +238,8 @@ check "the identity provider runs" kubectl -n "$NS" rollout status deploy/idp --
 echo "== chart"
 cat > "$WORK/values.yaml" <<YAML
 image: {repository: $IMAGE_REPOSITORY, tag: "$IMAGE_TAG"}
+hostCIDRs: [10.244.0.0/16]
+appGateway: {listener: gateway/shared/apps, domain: apps.example.com, pods: gateway/app.kubernetes.io/name=traefik}
 console:
   enabled: true
   image: {repository: $CONSOLE_REPOSITORY, tag: "$CONSOLE_TAG"}
