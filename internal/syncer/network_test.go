@@ -1043,8 +1043,7 @@ func TestAddressesAreRemovedWhilePaused(t *testing.T) {
 	w := newWorld(t)
 	w.serve()
 	w.copied()
-	// The developer can delete the record at any time.
-	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.forgetDatabase()
 	w.stop()
 	w.start()
 	state := &corev1.ConfigMap{}

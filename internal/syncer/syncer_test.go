@@ -213,6 +213,13 @@ func internet() []translate.Allowance {
 	return allowed
 }
 
+// forgetDatabase deletes the record of the database, so that the syncer finds one that it does not know.
+func (w *world) forgetDatabase() {
+	w.Helper()
+	record := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}
+	w.must(client.IgnoreNotFound(mustClient(asSyncer(virtualConfig)).Delete(w.Context(), record)))
+}
+
 func newWorld(t *testing.T) *world {
 	if !haveServers {
 		t.Skip("needs API servers")
@@ -256,7 +263,7 @@ func newWorld(t *testing.T) *world {
 	w.must(hostAPI.Status().Update(t.Context(), quota))
 
 	// All worlds share one virtual API server. Each starts with an unknown database.
-	w.must(client.IgnoreNotFound(virtualAPI.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}})))
+	w.forgetDatabase()
 	w.must(virtualAPI.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: w.namespace}}))
 	w.must(virtualAPI.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: w.namespace, Name: "default"}}))
 	t.Cleanup(func() {
@@ -764,7 +771,7 @@ func TestUnknownDatabaseStopsAllHostWrites(t *testing.T) {
 	w.pod("kept", nil)
 	w.run("kept")
 	w.stop()
-	w.must(w.virtual.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: storeName}}))
+	w.forgetDatabase()
 	w.must(w.virtual.Delete(t.Context(), w.virtualPod("web")))
 	w.pod("other", nil)
 	kept := w.hostPod("kept")

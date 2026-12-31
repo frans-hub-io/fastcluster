@@ -42,7 +42,9 @@ Values files of development builds need these changes:
 
 **What a backup does not do.** Version 1 cannot continue a cluster from a restored database. The syncer knows its database, and with
 another one, an older copy of the same one included, it pauses: the running Pods go on, and nothing is created or deleted. The
-cluster stays so until the known database is back or you delete the cluster. So:
+cluster stays so until the known database is back or you delete the cluster. The pause protects against an accident with the
+database. It is no barrier against the administrator of that cluster, so it does not replace deleting a cluster that you want to
+stop. So:
 
 - keep what a cluster needs outside of it: manifests in Git, data in a backup;
 - after the loss of a control plane volume, save the data in the volumes of `vc-<name>`, delete the cluster, create it again
