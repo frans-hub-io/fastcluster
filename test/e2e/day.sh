@@ -208,6 +208,7 @@ check "kubectl connects at the address of the cluster" eventually use ann "$SHOP
 check "as ann" value_is fastcluster:user:ann@example.com whoami ann "$SHOP"
 check "ann deploys an application" deploy ann "$SHOP"
 check "and opens it with the link of the page" browser ann open "$SHOP" "web--$SHOP.$APPS" "hello from $SHOP"
+grep -m1 reloads "$WORK/out" || true
 check "at both names, with the certificate of the Gateway" eventually value_is "hello from $SHOP" page "$SHOP.$APPS"
 check "ann hands the cluster to the team" browser ann hand-over "$SHOP" payments
 check "and works in the other one" long_wait use ann "$NOTES"
@@ -276,13 +277,12 @@ check "the page warns of the end" browser cleo ends-soon "$SHOP" "Nobody uses th
 listed() { field_is "true Idle" ".items[] | select(.name == \"$1\") | \"\(.expiring) \(.expiryReason)\"" cleo GET /api/v1/clusters; }
 check "cleo signs in over REST" value_is "$CONSOLE/" sign_in cleo "$PASSWORD"
 check "so does the interface data of the other one" long_wait listed "$REVIEW"
-check "the webhook warns of $BUILD" long_wait value_is true message "$BUILD" cluster.expiring MaxAge '"1h"'
-check "and of $SHOP" long_wait value_is true message "$SHOP" cluster.expiring Idle '"1h"'
+check "the webhook warns of $SHOP" long_wait value_is true message "$SHOP" cluster.expiring Idle '"1h"'
 check "and of $REVIEW" long_wait value_is true message "$REVIEW" cluster.expiring Idle '"1h"'
-for name in "$SHOP" "$REVIEW" "$BUILD"; do
-  no_namespaces() { ! kubectl get ns "vc-$name" && ! kubectl get ns "vc-$name-system"; }
-  check "$name is gone" long_wait no_namespaces
-done
+check "$SHOP is gone" long_wait no_namespaces "$SHOP"
+check "$REVIEW is gone" long_wait no_namespaces "$REVIEW"
+check "the webhook warns of $BUILD" long_wait value_is true message "$BUILD" cluster.expiring MaxAge '"1h"'
+check "$BUILD is gone" long_wait no_namespaces "$BUILD"
 check "the page says so" browser cleo gone "$SHOP"
 no_volumes() { local volume; for volume in $VOLUMES; do ! kubectl get pv "$volume" || return 1; done; }
 check "their volumes are gone" long_wait no_volumes

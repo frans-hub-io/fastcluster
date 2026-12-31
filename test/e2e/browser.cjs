@@ -59,8 +59,18 @@ const steps = {
     await page.goto(`${CONSOLE}/clusters/${name}`);
     const link = page.getByTestId('application').getByRole('link', { name: hostname });
     const [application] = await Promise.all([page.waitForEvent('popup', { timeout: 180_000 }), link.click({ timeout: 180_000 })]);
-    await has(application.locator('body'), text);
-    console.log(application.url());
+    const shown = async () => (await application.locator('body').innerText().catch((e) => e.message)).trim().slice(0, 200);
+    const first = await shown();
+    let last = first;
+    let reloads = 0;
+    // The Gateway may need a moment for a new address. A person loads the page again.
+    for (; !last.includes(text) && reloads < 30; reloads += 1) {
+      await application.waitForTimeout(1000);
+      await application.reload().catch(() => {});
+      last = await shown();
+    }
+    console.log(`${application.url()} after ${reloads} reloads, at first: ${first}`);
+    if (!last.includes(text)) throw new Error(`the application shows: ${last}`);
   },
   async 'hand-over'(page, name, team) {
     await page.goto(`${CONSOLE}/clusters/${name}`);
