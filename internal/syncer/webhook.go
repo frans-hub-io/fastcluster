@@ -200,6 +200,16 @@ func (w *ServiceWebhook) failed(ctx context.Context, err error) admission.Respon
 	return deny(http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, "the cluster cannot create Services at the moment")
 }
 
+// busy tells the client when to come back. The Service keeps its turn until then.
+func busy(ctx context.Context, err error) admission.Response {
+	wait, _ := later(ctx, err)
+	seconds := int32(wait/time.Second) + 1
+	response := deny(http.StatusTooManyRequests, metav1.StatusReasonTooManyRequests,
+		"this cluster writes to the host faster than the host takes it (%d KiB per second); try again in %d seconds", writeRate>>10, seconds)
+	response.Result.Details = &metav1.StatusDetails{RetryAfterSeconds: seconds}
+	return response
+}
+
 func alreadyExists(name string) admission.Response {
 	return deny(http.StatusConflict, metav1.StatusReasonAlreadyExists, "services %q already exists", name)
 }
@@ -250,6 +260,8 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 			created := desired.DeepCopy()
 			err := w.Host.Create(ctx, created)
 			switch {
+			case isDelayed(err):
+				return refuse(busy(ctx, err))
 			case err == nil:
 				return created, nil
 			case apierrors.IsAlreadyExists(err):
@@ -303,6 +315,9 @@ func (w *ServiceWebhook) reserve(ctx context.Context, virtual *corev1.Service, u
 		err = w.Host.Patch(ctx, updated, client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{}))
 		if err == nil {
 			return updated, nil
+		}
+		if isDelayed(err) {
+			return refuse(busy(ctx, err))
 		}
 		if !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
 			return refuse(w.failed(ctx, err))

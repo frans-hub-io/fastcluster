@@ -35,7 +35,11 @@ var (
 		Name: "fastcluster_syncer_pod_refusals_total", Help: "Refused attempts to run a virtual Pod on the host, one for each refused field.",
 	}, []string{"reason", "field"})
 	delayedMetric = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "fastcluster_syncer_copy_delays_total", Help: "Times that a copy had to wait because of the limit on what copies write to the host.",
+		Name: "fastcluster_syncer_copy_delays_total", Help: "Times that a write to the host had to wait because of the limit for this cluster.",
+	}, []string{"kind"})
+	writeMetric = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "fastcluster_syncer_host_write_bytes", Help: "Size of the objects that the syncer writes to the host. The host stores the whole object each time.",
+		Buckets: prometheus.ExponentialBuckets(4<<10, 4, 5),
 	}, []string{"kind"})
 	webhookMetric = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "fastcluster_syncer_webhook_duration_seconds", Help: "Time to answer an admission request for a Service.",
@@ -50,7 +54,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(pausedMetric, epochMetric, epochTimeMetric, heldMetric, rejectedMetric, delayedMetric, webhookMetric, syncState)
+	metrics.Registry.MustRegister(pausedMetric, epochMetric, epochTimeMetric, heldMetric, rejectedMetric, delayedMetric, writeMetric, webhookMetric, syncState)
 }
 
 var brackets = regexp.MustCompile(`\[[^\]]*\]`)
@@ -128,6 +132,7 @@ func markUnsynced(ctx context.Context) {
 
 // tracked records which objects of a kind are not in step with the host.
 func tracked(kind string, inner reconcile.Reconciler) reconcile.Reconciler {
+	inner = paced(inner)
 	syncState.mu.Lock()
 	syncState.unsynced[kind] = map[types.NamespacedName]time.Time{}
 	syncState.mu.Unlock()

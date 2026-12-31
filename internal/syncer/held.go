@@ -118,10 +118,10 @@ func (g *Guard) report(ctx context.Context) error {
 		log.FromContext(ctx).Info("Holding host objects without a virtual object", "count", len(held))
 	}
 	r.host.Data = data
-	return errors.Join(refusedErr, g.Host.Update(ctx, r.host))
+	return errors.Join(refusedErr, g.Host.Update(urgent(ctx), r.host))
 }
 
-// Sweeper removes copies of Secrets and ConfigMaps that no host Pod uses. It looks only at the host: a copy in use stays,
+// Sweeper removes copies of Secrets and ConfigMaps that no host Pod uses and no virtual Pod waits for. A copy in use stays,
 // even when its virtual source is gone.
 type Sweeper struct{ Pods *PodReconciler }
 
@@ -154,6 +154,9 @@ func (s *Sweeper) Sweep(ctx context.Context, now time.Time) error {
 	for i := range pods.Items {
 		addReferences(used, &pods.Items[i])
 	}
+	if err := r.addWaiting(ctx, used, pods.Items); err != nil {
+		return err
+	}
 	for _, kind := range []string{"Secret", "ConfigMap"} {
 		list := &metav1.PartialObjectMetadataList{}
 		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind + "List"))
@@ -173,6 +176,31 @@ func (s *Sweeper) Sweep(ctx context.Context, now time.Time) error {
 			if client.IgnoreNotFound(err) != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// addWaiting adds what virtual Pods need that are not on the host yet. They can wait longer than sweepAge, and some of their
+// copies are there already.
+func (r *PodReconciler) addWaiting(ctx context.Context, used map[string]bool, hosts []corev1.Pod) error {
+	there := map[string]bool{}
+	for i := range hosts {
+		there[hosts[i].Name] = true
+	}
+	list := &corev1.PodList{}
+	if err := r.Virtual.List(ctx, list); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		virtual := &list.Items[i]
+		if there[translate.HostName(virtual.Namespace, virtual.Name)] || terminal(virtual) || !virtual.DeletionTimestamp.IsZero() {
+			continue
+		}
+		options := r.Cluster.options()
+		options.ServiceLinks = translate.ServiceLinksName(virtual.Namespace)
+		if pod, problems := translate.TranslatePod(virtual, options); len(problems) == 0 {
+			addReferences(used, pod.Host)
 		}
 	}
 	return nil

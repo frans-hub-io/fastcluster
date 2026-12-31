@@ -128,8 +128,9 @@ func (r *RouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	live, err := r.write(ctx, desired, host, found)
 	if err != nil {
+		waits := isDelayed(err)
 		result, err := refusedObject(ctx, r.Events, virtual, err)
-		if err != nil {
+		if err != nil || waits {
 			return result, err
 		}
 		return result, r.report(ctx, virtual, []metav1.Condition{

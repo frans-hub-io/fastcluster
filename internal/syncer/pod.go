@@ -55,7 +55,7 @@ type PodReconciler struct {
 	Now           func() time.Time
 
 	copies  copies
-	budget  *copyBudget
+	budget  *Budget
 	notices notices
 	open    notices
 	late    notices
@@ -101,8 +101,9 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if host != nil && r.Cluster.matches(host, virtual) && !terminal(host) {
 		host, open = r.relabel(ctx, virtual, host)
 	}
+	labels, open := r.delayed(ctx, virtual, open)
 	result, err := r.step(ctx, virtual, host)
-	return result, errors.Join(open, err)
+	return sooner(result, ctrl.Result{RequeueAfter: labels}), errors.Join(open, err)
 }
 
 func (r *PodReconciler) forget(key types.NamespacedName) {
@@ -184,8 +185,9 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 
 	r.copying.RLock()
 	defer r.copying.RUnlock()
-	links, err := r.serviceLinks(ctx, virtual.Namespace)
-	if err != nil {
+	var waiting waits
+	links, err := r.serviceLinks(ctx, virtual.Namespace, virtual.CreationTimestamp)
+	if err := waiting.add(err); err != nil {
 		return r.hostRefusal(ctx, virtual, err)
 	}
 	options := r.Cluster.options()
@@ -193,6 +195,9 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 	pod, problems := translate.TranslatePod(virtual, options)
 	if len(problems) > 0 {
 		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problems.ToAggregate().Error(), problems...)
+	}
+	if problem := pod.TooLarge(); problem != nil {
+		return ctrl.Result{}, r.refuse(ctx, virtual, reasonRejected, problem.Error(), problem)
 	}
 	ingress, egress, err := r.isolation(ctx, virtual)
 	if err != nil {
@@ -212,10 +217,13 @@ func (r *PodReconciler) create(ctx context.Context, virtual *corev1.Pod) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	next, err := r.writeTokens(ctx, virtual, pod, nil)
-	if err != nil {
+	if err := waiting.add(err); err != nil {
 		return r.hostRefusal(ctx, virtual, err)
 	}
-	if err := r.syncCopies(ctx, virtual.Namespace, pod, &virtual.CreationTimestamp); err != nil {
+	if err := waiting.add(r.syncCopies(ctx, virtual.Namespace, pod, &virtual.CreationTimestamp)); err != nil {
+		return r.hostRefusal(ctx, virtual, err)
+	}
+	if err := waiting.err(); err != nil {
 		return r.hostRefusal(ctx, virtual, err)
 	}
 	if err := r.Host.Create(ctx, pod.Host); apierrors.IsAlreadyExists(err) {
@@ -285,15 +293,20 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if copied > 0 && (next == 0 || copied < next) {
-		next = copied
-	}
 	if len(refused) > 0 {
 		if note := strings.Join(refused, "; "); r.notices.first(virtual, note, r.Now()) {
 			r.event(virtual, corev1.EventTypeWarning, reasonDebug, note)
 		}
 	}
-	if err := r.update(ctx, virtual, host, pod); apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+	changed, err := r.delayed(ctx, virtual, r.update(ctx, virtual, host, pod))
+	result := sooner(ctrl.Result{RequeueAfter: next}, sooner(ctrl.Result{RequeueAfter: copied}, ctrl.Result{RequeueAfter: changed}))
+	if errors.Is(err, errGrows) {
+		markUnsynced(ctx)
+		if note := err.Error(); r.notices.first(virtual, note, r.Now()) {
+			r.event(virtual, corev1.EventTypeWarning, reasonRejected, note)
+		}
+		return result, nil
+	} else if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
 		reason, message := refusal(err)
 		log.FromContext(ctx).Info("The host refused a change of a Pod", "error", shorten(err.Error(), 1000))
 		r.event(virtual, corev1.EventTypeWarning, reason, message)
@@ -301,7 +314,7 @@ func (r *PodReconciler) follow(ctx context.Context, virtual, host *corev1.Pod) (
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: next}, nil
+	return result, nil
 }
 
 // isolation reports in which directions virtual NetworkPolicies select a Pod.
@@ -314,10 +327,11 @@ func (r *PodReconciler) isolation(ctx context.Context, virtual *corev1.Pod) (ing
 	return ingress, egress, nil
 }
 
-// relabel writes the labels that host policies select by, and returns the host Pod as it is after that. The isolation
-// goes alone and first. The labels of the developer follow, because policies select peers by them.
+// relabel writes the labels that host policies select by, and returns the host Pod as it is after that. A Pod is closed first
+// and at once. Opening it waits for its turn together with the labels of the developer, by which policies select peers. So
+// nobody can close a Pod again and again without waiting in between.
 func (r *PodReconciler) relabel(ctx context.Context, virtual, host *corev1.Pod) (*corev1.Pod, error) {
-	write := func(updated *corev1.Pod) error {
+	write := func(ctx context.Context, updated *corev1.Pod) error {
 		if equality.Semantic.DeepEqual(host.Labels, updated.Labels) {
 			return nil
 		}
@@ -328,17 +342,40 @@ func (r *PodReconciler) relabel(ctx context.Context, virtual, host *corev1.Pod) 
 		return nil
 	}
 	ingress, egress, err := r.isolation(ctx, virtual)
-	if err == nil {
-		isolated := host.DeepCopy()
-		translate.Isolate(isolated, ingress, egress)
-		err = write(isolated)
+	open := func() bool {
+		return ingress && host.Labels[translate.LabelIsolatedIngress] == "" || egress && host.Labels[translate.LabelIsolatedEgress] == ""
+	}
+	if err == nil && open() {
+		// The cache may not know yet that the Pod is closed, and nothing should pay for that twice.
+		current, found := &corev1.Pod{}, false
+		if found, err = live(ctx, r.Host.Live, host.Namespace, host.Name, current); err == nil && (!found || !r.Cluster.matches(current, virtual)) {
+			return host, nil
+		} else if err == nil {
+			host = current
+		}
+	}
+	if err == nil && open() {
+		closed := host.DeepCopy()
+		translate.Isolate(closed, ingress || host.Labels[translate.LabelIsolatedIngress] != "", egress || host.Labels[translate.LabelIsolatedEgress] != "")
+		err = write(urgent(ctx), closed)
 	}
 	if err == nil {
-		err = write(translate.Relabel(host, virtual, r.Cluster.options()))
+		updated := translate.Relabel(host, virtual, r.Cluster.options())
+		large := translate.Grows(host, updated)
+		if large {
+			updated = host.DeepCopy()
+		}
+		translate.Isolate(updated, ingress, egress)
+		if err = write(part(ctx, "labels"), updated); err == nil && large {
+			err = errGrows
+		}
 	}
 	if err == nil {
 		r.open.forget(client.ObjectKeyFromObject(virtual))
 		return host, nil
+	}
+	if isDelayed(err) {
+		return host, err
 	}
 	const note = "the labels of this Pod or the NetworkPolicies that select it are not in effect yet; the syncer tries again"
 	if ctx.Err() == nil && r.open.first(virtual, note, r.Now()) {
@@ -346,6 +383,9 @@ func (r *PodReconciler) relabel(ctx context.Context, virtual, host *corev1.Pod) 
 	}
 	return host, fmt.Errorf("labels of the host Pod: %w", err)
 }
+
+// errGrows says that a change would make a running Pod larger than a new one may be.
+var errGrows = fmt.Errorf("this change is not on the host: with it the Pod would be larger than %d KiB there; put long texts into a ConfigMap", translate.MaxPodSize>>10)
 
 // update sends the other changes of a running Pod to the host. Debug containers go last and one by one, so that a refused
 // one holds nothing back. The generation annotation says that the host has everything it will get.
@@ -360,6 +400,9 @@ func (r *PodReconciler) update(ctx context.Context, virtual, host *corev1.Pod, p
 		updated := translate.Follow(host, pod.Host)
 		if equality.Semantic.DeepEqual(host, updated) {
 			return nil
+		}
+		if translate.Grows(host, updated) {
+			return errGrows
 		}
 		if err := r.Host.Patch(ctx, updated, client.StrategicMergeFrom(host)); err != nil {
 			return err
@@ -376,6 +419,11 @@ func (r *PodReconciler) update(ctx context.Context, virtual, host *corev1.Pod, p
 	for _, c := range added {
 		updated := host.DeepCopy()
 		updated.Spec.EphemeralContainers = append(updated.Spec.EphemeralContainers, c)
+		if translate.Grows(host, updated) {
+			r.debug.add(virtual, c.Name)
+			r.event(virtual, corev1.EventTypeWarning, reasonDebug, fmt.Sprintf("ephemeral container %q: %v", c.Name, errGrows))
+			continue
+		}
 		err := r.Host.SubResource("ephemeralcontainers").Patch(ctx, updated, client.StrategicMergeFrom(host))
 		if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
 			// Nobody can change a debug container, so the answer stays the same.

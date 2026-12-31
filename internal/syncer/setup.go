@@ -108,17 +108,19 @@ func requests(ctx context.Context, reader client.Reader, list client.ObjectList,
 	return out
 }
 
-// Setup registers everything on the manager of the virtual cluster. wrap lets tests watch and break requests.
-func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, wrap func(host, virtual Side) (Side, Side)) (*Sweeper, error) {
+// Setup registers everything on the manager of the virtual cluster. budget is that of the process, and
+// wrap lets tests watch and break requests.
+func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, budget *Budget, wrap func(host, virtual Side) (Side, Side)) (*Sweeper, error) {
 	hostSide := Side{Client: host.GetClient(), Live: host.GetAPIReader()}
 	virtualSide := Side{Client: mgr.GetClient(), Live: mgr.GetAPIReader()}
 	if wrap != nil {
 		hostSide, virtualSide = wrap(hostSide, virtualSide)
 	}
+	hostSide.Client = writer{hostSide.Client, budget}
 	guard := &Guard{Cluster: c, Host: hostSide, Virtual: virtualSide}
 	pods := &PodReconciler{
 		Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard,
-		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now, budget: newCopyBudget(copyRate, copyBurst),
+		Events: textRecorder{mgr.GetEventRecorder("fastcluster")}, Now: time.Now, budget: budget,
 	}
 	syncState.watchTokens(&pods.renew)
 	nodes := &NodeReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}
@@ -211,7 +213,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			func(_ context.Context, class *storagev1.StorageClass) []reconcile.Request {
 				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(class)}}
 			}))).
-		Complete(classes); err != nil {
+		Complete(paced(classes)); err != nil {
 		return nil, err
 	}
 
@@ -291,7 +293,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 			func(_ context.Context, event *corev1.Event) []reconcile.Request {
 				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(event)}}
 			}))).
-		Complete(&EventReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard}); err != nil {
+		Complete(paced(&EventReconciler{Cluster: c, Host: hostSide, Virtual: virtualSide, Guard: guard})); err != nil {
 		return nil, err
 	}
 
@@ -302,7 +304,7 @@ func Setup(mgr ctrl.Manager, host cluster.Cluster, c Cluster, servers Servers, w
 		For(&corev1.Node{}, builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		WatchesRawSource(source.Kind(host.GetCache(), &corev1.Node{}, sameName)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
-		Complete(nodes)
+		Complete(paced(nodes))
 	return sweeper, err
 }
 

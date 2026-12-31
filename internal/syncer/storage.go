@@ -190,6 +190,9 @@ func (r *ClaimReconciler) event(ctx context.Context, virtual *corev1.PersistentV
 
 // refused reports a refusal of the host and returns every other error.
 func (r *ClaimReconciler) refused(ctx context.Context, virtual *corev1.PersistentVolumeClaim, err error) error {
+	if isDelayed(err) {
+		r.event(ctx, virtual, reasonDelayed, noteDelayed)
+	}
 	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
 		return err
 	}

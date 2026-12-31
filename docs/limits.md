@@ -20,6 +20,8 @@ upstream Kubernetes tests.
 | Rules for egress by DNS name | Address ranges in the profile, set by the administrator |
 | Another version of Kubernetes than 1.37 | |
 
+A Pod takes at most 128 KiB on the host. Put long texts into a ConfigMap or a Secret instead of variables, arguments or labels.
+
 A cluster holds the Pods of its budget and 500 more that have ended, 1000 Secrets, 1000 ConfigMaps, 200 Services, 200 NetworkPolicies, 100
 claims and 50 routes.
 

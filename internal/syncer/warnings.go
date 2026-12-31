@@ -58,29 +58,29 @@ func (c Cluster) inspect(object runtime.Object) review {
 	r := review{object: object}
 	switch o := object.(type) {
 	case *corev1.Pod:
-		c.inspectPod(&r, "spec", o.Namespace, o.Spec)
+		c.inspectPod(&r, "spec", o.Namespace, o.ObjectMeta, o.Spec)
 	case *corev1.PodTemplate:
-		c.inspectPod(&r, "template.spec", o.Namespace, o.Template.Spec)
+		c.inspectPod(&r, "template.spec", o.Namespace, o.Template.ObjectMeta, o.Template.Spec)
 	case *corev1.ReplicationController:
 		if o.Spec.Template != nil {
-			c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+			c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 		}
 	case *appsv1.Deployment:
-		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 	case *appsv1.ReplicaSet:
-		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 	case *appsv1.StatefulSet:
-		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 		for i := range o.Spec.VolumeClaimTemplates {
 			_, problems := c.hostClaim(&o.Spec.VolumeClaimTemplates[i])
 			r.claims = append(r.claims, findings(fmt.Sprintf("spec.volumeClaimTemplates[%d].spec", i), problems, noVolume)...)
 		}
 	case *appsv1.DaemonSet:
-		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 	case *batchv1.Job:
-		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.template.spec", o.Namespace, o.Spec.Template.ObjectMeta, o.Spec.Template.Spec)
 	case *batchv1.CronJob:
-		c.inspectPod(&r, "spec.jobTemplate.spec.template.spec", o.Namespace, o.Spec.JobTemplate.Spec.Template.Spec)
+		c.inspectPod(&r, "spec.jobTemplate.spec.template.spec", o.Namespace, o.Spec.JobTemplate.Spec.Template.ObjectMeta, o.Spec.JobTemplate.Spec.Template.Spec)
 	case *corev1.PersistentVolumeClaim:
 		_, problems := c.hostClaim(o)
 		r.refused = findings("spec", problems, noVolume)
@@ -101,13 +101,13 @@ func (c Cluster) inspect(object runtime.Object) review {
 	return r
 }
 
-func (c Cluster) inspectPod(r *review, path, namespace string, spec corev1.PodSpec) {
+func (c Cluster) inspectPod(r *review, path, namespace string, from metav1.ObjectMeta, spec corev1.PodSpec) {
 	// The syncer translates a Pod after its last gate is gone, and debug containers on their own.
 	spec.SchedulingGates, spec.EphemeralContainers = nil, nil
 	if prebound(spec) {
 		r.refused = append(r.refused, finding{path + ".nodeName", "only the scheduler sets it; the Pod will not start"})
 	}
-	pod, problems := translate.TranslatePod(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}, Spec: spec}, c.options())
+	pod, problems := translate.TranslatePod(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Labels: from.Labels, Annotations: from.Annotations}, Spec: spec}, c.options())
 	r.refused = append(r.refused, findings(path, problems, "the Pod will not start")...)
 	for i, v := range spec.Volumes {
 		if v.Ephemeral != nil && v.Ephemeral.VolumeClaimTemplate != nil {
@@ -116,6 +116,10 @@ func (c Cluster) inspectPod(r *review, path, namespace string, spec corev1.PodSp
 		}
 	}
 	if pod != nil {
+		if problem := pod.TooLarge(); problem != nil {
+			at := strings.TrimSuffix(path, "spec") + problem.Field
+			r.refused = append(r.refused, finding{at, problem.Detail + "; the Pod will not start"})
+		}
 		for _, ignored := range pod.Ignored {
 			r.ignored = append(r.ignored, path+strings.TrimPrefix(ignored, "spec"))
 		}

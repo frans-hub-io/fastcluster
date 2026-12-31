@@ -5,6 +5,7 @@ package syncer
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -123,11 +124,15 @@ func TestAuditEventsOfTheVirtualAPIServer(t *testing.T) {
 	}
 	_, err = as("system:kube-controller-manager").CoreV1().ServiceAccounts(namespace).CreateToken(ctx, "robot", &authenticationv1.TokenRequest{}, create)
 	must(err)
-	lease, err := developer.CoordinationV1().Leases(namespace).Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "leader"}}, create)
-	must(err)
-	lease.Annotations = map[string]string{"renewed": "1"}
-	_, err = developer.CoordinationV1().Leases(namespace).Update(ctx, lease, metav1.UpdateOptions{})
-	must(err)
+	for in, name := range map[string]string{namespace: "leader", metav1.NamespaceSystem: namespace + "-component"} {
+		leases := developer.CoordinationV1().Leases(in)
+		lease, err := leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}}, create)
+		must(err)
+		lease.Annotations = map[string]string{"renewed": "1"}
+		_, err = leases.Update(ctx, lease, metav1.UpdateOptions{})
+		must(err)
+		t.Cleanup(func() { _ = leases.Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	}
 
 	// The name of a component does not hide anybody, and what a component changes is recorded.
 	dressed := virtualConfigAs(t, "dana", controlplane.SyncerUser)
@@ -163,7 +168,7 @@ func TestAuditEventsOfTheVirtualAPIServer(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"dana: create secrets", "dana: create serviceaccounts/token", "dana: create rolebindings", "dana: create leases",
+		"dana: create secrets", "dana: create serviceaccounts/token", "dana: create rolebindings", "dana: create leases", "dana: update leases",
 		"system:serviceaccount:" + namespace + ":robot: get secrets",
 		"dana as " + controlplane.SyncerUser + ": get secrets",
 		controlplane.SyncerUser + ": create configmaps",
@@ -179,8 +184,10 @@ func TestAuditEventsOfTheVirtualAPIServer(t *testing.T) {
 			}
 		}
 	}
-	if found["dana: update leases"] > 0 {
-		t.Error("the renewal of a Lease is recorded")
+	for _, e := range events {
+		if e.ObjectRef.Resource == "leases" && e.Verb == "update" && e.ObjectRef.Namespace == metav1.NamespaceSystem {
+			t.Error("the renewal of a Lease of a component is recorded")
+		}
 	}
 }
 

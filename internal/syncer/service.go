@@ -171,7 +171,7 @@ func (r *ServiceReconciler) confirm(ctx context.Context, virtual, host *corev1.S
 	updated := host.DeepCopy()
 	updated.Annotations[translate.AnnotationUID] = string(virtual.UID)
 	delete(updated.Annotations, AnnotationPending)
-	if err := r.Host.Patch(ctx, updated, client.MergeFromWithOptions(host, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := r.Host.Patch(urgent(ctx), updated, client.MergeFromWithOptions(host, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
 	if _, ignored := translate.Service(virtual, r.Cluster.options()); len(ignored) > 0 {
@@ -264,15 +264,25 @@ func (r *ServiceReconciler) event(ctx context.Context, virtual *corev1.Service, 
 	r.Events.Eventf(virtual, nil, corev1.EventTypeWarning, reason, "Sync", "%s", note)
 }
 
-// serviceLinks writes the service link variables of a namespace before a Pod reads them.
-func (r *PodReconciler) serviceLinks(ctx context.Context, namespace string) (string, error) {
+// serviceLinks writes the service link variables of a namespace before a Pod reads them. Variables that were read after
+// the creation of the Pod are new enough, as in syncCopies.
+func (r *PodReconciler) serviceLinks(ctx context.Context, namespace string, since metav1.Time) (string, error) {
+	name, key := translate.ServiceLinksName(namespace), copyKey("ConfigMap", client.ObjectKey{Namespace: namespace})
+	if last, ok := r.copies.Load(key); ok && last.(copied).newer(since) {
+		return name, nil
+	}
+	read := r.Now()
 	services := &corev1.ServiceList{}
 	if err := r.Virtual.List(ctx, services, client.InNamespace(namespace)); err != nil {
 		return "", err
 	}
 	links := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: r.Cluster.workload(), Name: translate.ServiceLinksName(namespace), Labels: r.Cluster.labels(), Annotations: map[string]string{translate.AnnotationNamespace: namespace}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: r.Cluster.workload(), Name: name, Labels: r.Cluster.labels(), Annotations: map[string]string{translate.AnnotationNamespace: namespace}},
 		Data:       translate.ServiceLinks(services.Items),
 	}
-	return links.Name, r.applyData(ctx, links, false)
+	err := r.applyData(ctx, links)
+	if err == nil {
+		r.copies.Store(key, copied{read: read})
+	}
+	return name, err
 }

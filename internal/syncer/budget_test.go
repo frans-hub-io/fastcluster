@@ -24,7 +24,7 @@ import (
 )
 
 // writeAll plays objects that are copied as often as they may be, and returns the bytes that reached the host.
-func writeAll(b *copyBudget, sizes map[string]int, start time.Time, long time.Duration) map[string]int {
+func writeAll(b *Budget, sizes map[string]int, start time.Time, long time.Duration) map[string]int {
 	written := map[string]int{}
 	for now := start; now.Before(start.Add(long)); now = now.Add(100 * time.Millisecond) {
 		for key, size := range sizes {
@@ -36,21 +36,21 @@ func writeAll(b *copyBudget, sizes map[string]int, start time.Time, long time.Du
 	return written
 }
 
-func TestCopyBudget(t *testing.T) {
+func TestBudget(t *testing.T) {
 	const mib = 1 << 20
 	start := time.Now()
 
 	// Ten minutes are the longest time between two compactions of the host.
 	sizes := map[string]int{"small": 10}
 	for i := range 8 {
-		sizes[fmt.Sprintf("big-%d", i)] = mib - copyUnit
+		sizes[fmt.Sprintf("big-%d", i)] = mib - writeUnit
 	}
 	total := 0
-	written := writeAll(newCopyBudget(copyRate, copyBurst), sizes, start, 10*time.Minute)
+	written := writeAll(NewBudget(), sizes, start, 10*time.Minute)
 	for _, n := range written {
 		total += n
 	}
-	if most := copyBurst + 600*copyRate; total > most || total < most/2 {
+	if most := writeBurst + 600*writeRate; total > most || total < most/2 {
 		t.Errorf("%d MiB in ten minutes, want at most %d and not much less", total/mib, most/mib)
 	}
 	for key := range sizes {
@@ -63,14 +63,14 @@ func TestCopyBudget(t *testing.T) {
 	}
 
 	// Everything that a cluster has at its start goes at once.
-	b := newCopyBudget(copyRate, copyBurst)
+	b := NewBudget()
 	for i := range 1500 {
 		if wait := b.wait(fmt.Sprint(i), 15<<10, start); wait > 0 {
 			t.Fatalf("Secret %d waits %s", i, wait)
 		}
 	}
 
-	b = newCopyBudget(1000*copyUnit, mib)
+	b = newBudget(1000*writeUnit, mib)
 	if b.wait("first", mib-1, start) != 0 {
 		t.Fatal("the burst is not there")
 	}
@@ -96,13 +96,44 @@ func TestCopyBudget(t *testing.T) {
 		t.Error("two Pods write with one turn")
 	}
 	b.failed("y", 1, due)
-	if b.wait("y", 500*copyUnit, due) <= 0 {
+	if b.wait("y", 500*writeUnit, due) <= 0 {
 		t.Error("a small version pays for a large one")
 	}
-	b = newCopyBudget(copyRate, copyBurst)
+	b = NewBudget()
 	if b.wait("shared", 1, start) != 0 || b.wait("shared", 1, start.Add(-time.Millisecond)) != 0 {
 		t.Error("two Pods at the same moment meet the limit")
 	}
+
+	// A write that does not wait pays each time. A turn that is given out stays, and the next ones are later by the debt.
+	b = newBudget(writeUnit, writeUnit)
+	b.wait("first", 1, start)
+	turn = b.wait("x", 1, start)
+	for range 10 {
+		b.charge(writeUnit, start)
+	}
+	if b.left("x", start) != turn {
+		t.Error("a debt moves a turn that is given out")
+	}
+	if wait := b.wait("y", 1, start); wait != turn+11*time.Second {
+		t.Errorf("behind ten urgent writes the next turn is in %s", wait)
+	}
+	b = newBudget(writeUnit, writeUnit)
+	b.wait("first", 1, start)
+	for range 100 {
+		b.wait("late", 1, start.Add(time.Second))
+		b.charge(1, start)
+	}
+	if wait := b.wait("next", 1, start.Add(time.Second)); wait <= time.Second {
+		t.Error("a write that was slow gives the time back")
+	}
+	for i := range maxTurns + 10 {
+		b.wait(fmt.Sprint(i), 1, start)
+	}
+	if len(b.turns) > maxTurns {
+		t.Errorf("%d turns are remembered", len(b.turns))
+	}
+
+	b = NewBudget()
 	b.failed("x", 1, start)
 	b.wait("late", 1, start.Add(time.Hour))
 	if _, kept := b.turns["x"]; kept {
@@ -113,7 +144,7 @@ func TestCopyBudget(t *testing.T) {
 // TestTokensOfARunningPodDoNotWait: a Pod keeps valid tokens while other copies wait.
 func TestTokensOfARunningPodDoNotWait(t *testing.T) {
 	w := newWorld(t)
-	w.copyBudget = newCopyBudget(1<<10, 1<<20)
+	w.limit = newBudget(1<<10, 1<<20)
 	w.start()
 	w.pod("web", func(p *corev1.Pod) {
 		p.Spec.ServiceAccountName = "default"
@@ -188,7 +219,7 @@ func (w *world) countCopies() *atomic.Int64 {
 func TestBusySecretsAreCopiedAtALimitedRate(t *testing.T) {
 	w := newWorld(t)
 	const perSecond, burst, size = 200 << 10, 1 << 20, 100 << 10
-	w.copyBudget = newCopyBudget(perSecond, burst)
+	w.limit = newBudget(perSecond, burst)
 	written := w.countCopies()
 	w.start()
 	began := time.Now()
@@ -216,7 +247,7 @@ func TestBusySecretsAreCopiedAtALimitedRate(t *testing.T) {
 			}
 		})
 	}
-	w.eventually("an Event about the delay", func() bool { return w.hasEvent(reasonDelayed, "copied later") })
+	w.eventually("an Event about the delay", func() bool { return w.hasEvent(reasonDelayed, "written later") })
 	w.secret("quiet", []byte("quiet"))
 	w.secretPod("quiet", "quiet", "busy-0", "busy-1", "busy-2")
 	w.eventually("the copy of another Secret", func() bool { return string(w.hostSecret("quiet")) == "quiet" })

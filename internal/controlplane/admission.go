@@ -244,6 +244,7 @@ rules:
     resourceNames: [%[5]q]
 - level: None
   verbs: [get, update, patch]
+  namespaces: [kube-system, kube-node-lease]
   resources:
   - group: coordination.k8s.io
     resources: [leases]

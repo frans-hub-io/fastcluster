@@ -33,7 +33,7 @@ type Trimmer struct {
 
 // NewTrimmer returns a manager of its own, because the manager of the virtual cluster starts only when the virtual API
 // server answers.
-func NewTrimmer(hostConfig *rest.Config, scheme *runtime.Scheme, c Cluster) (ctrl.Manager, error) {
+func NewTrimmer(hostConfig *rest.Config, scheme *runtime.Scheme, c Cluster, budget *Budget) (ctrl.Manager, error) {
 	all := HostCache(c).ByObject
 	byObject := map[client.Object]cache.ByObject{}
 	for obj, options := range all {
@@ -63,7 +63,7 @@ func NewTrimmer(hostConfig *rest.Config, scheme *runtime.Scheme, c Cluster) (ctr
 			}
 			return out
 		})).
-		Complete(&Trimmer{Cluster: c, Host: Side{Client: mgr.GetClient(), Live: mgr.GetAPIReader()}})
+		Complete(&Trimmer{Cluster: c, Host: Side{Client: writer{mgr.GetClient(), budget}, Live: mgr.GetAPIReader()}})
 	return mgr, err
 }
 
@@ -85,7 +85,7 @@ func (t *Trimmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 	if changed, err := t.trim(ctx, t.Host.Live, slice); err != nil || !changed {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, client.IgnoreNotFound(t.Host.Patch(ctx, slice, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+	return ctrl.Result{}, client.IgnoreNotFound(t.Host.Patch(urgent(ctx), slice, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 }
 
 // trim leaves only addresses that a running Pod of this cluster has.

@@ -203,7 +203,7 @@ func (g *Guard) writeHost(ctx context.Context, r *record, epoch, next string) er
 	}
 	maps.Copy(r.host.Data, map[string]string{keySystem: r.system, keyEpoch: epoch, keyNext: next})
 	delete(r.host.Data, keyPaused)
-	return g.Host.Update(ctx, r.host)
+	return g.Host.Update(urgent(ctx), r.host)
 }
 
 func (g *Guard) pause(ctx context.Context, r *record) {
@@ -218,7 +218,7 @@ func (g *Guard) pause(ctx context.Context, r *record) {
 		r.host.Data = map[string]string{}
 	}
 	r.host.Data[keyPaused] = r.mismatch
-	if err := g.Host.Update(ctx, r.host); err != nil {
+	if err := g.Host.Update(urgent(ctx), r.host); err != nil {
 		log.FromContext(ctx).Error(err, "Cannot record the pause")
 	}
 }

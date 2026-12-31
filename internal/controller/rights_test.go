@@ -216,6 +216,91 @@ func TestOperatorKeepsPodSecurityAndMakesNoTokens(t *testing.T) {
 	}
 }
 
+// TestOperatorLeavesVolumesAndAddressesToTheHost: the rules for Services, claims and workloads in the namespaces of a cluster.
+func TestOperatorLeavesVolumesAndAddressesToTheHost(t *testing.T) {
+	h := newHarness(t)
+	h.create(cluster("volumes"))
+	h.ready("volumes")
+	ctx := t.Context()
+	system := names.SystemNamespace("volumes")
+	meta := metav1.ObjectMeta{Namespace: system, Name: "extra"}
+
+	service := func(change func(*corev1.ServiceSpec)) *corev1.Service {
+		s := &corev1.Service{ObjectMeta: *meta.DeepCopy(), Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443}}}}
+		change(&s.Spec)
+		return s
+	}
+	claim := func(volume string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: *meta.DeepCopy(), Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, VolumeName: volume,
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		}}
+	}
+	labels := map[string]string{"app": "extra"}
+	template := func(volumes ...corev1.Volume) corev1.PodTemplateSpec {
+		return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "c", Image: "example.com/x"}}, Volumes: volumes,
+		}}
+	}
+	set := func(claims ...corev1.PersistentVolumeClaim) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{ObjectMeta: *meta.DeepCopy(), Spec: appsv1.StatefulSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(), VolumeClaimTemplates: claims}}
+	}
+	ephemeral := corev1.Volume{Name: "v", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: claim("").Spec}}}}
+	deployment := func(volumes ...corev1.Volume) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: *meta.DeepCopy(), Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(volumes...)}}
+	}
+
+	for name, obj := range map[string]client.Object{
+		"a Service": service(func(*corev1.ServiceSpec) {}), "a claim": claim(""), "a StatefulSet": set(),
+		"a Deployment": deployment(corev1.Volume{Name: "v", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
+	} {
+		if err := asOperator.Create(ctx, obj, client.DryRunAll); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	const address, volume, own = "only Services of the type ClusterIP", "the host chooses the volume", "no claims of their own"
+	withEphemeral := set()
+	withEphemeral.Spec.Template = template(ephemeral)
+	for _, c := range []struct {
+		name, reason string
+		obj          client.Object
+	}{
+		{"an external address", address, service(func(s *corev1.ServiceSpec) { s.ExternalIPs = []string{"203.0.113.10"} })},
+		{"a LoadBalancer", address, service(func(s *corev1.ServiceSpec) { s.Type = corev1.ServiceTypeLoadBalancer })},
+		{"a NodePort", address, service(func(s *corev1.ServiceSpec) { s.Type = corev1.ServiceTypeNodePort })},
+		{"an external name", address, service(func(s *corev1.ServiceSpec) { s.Type, s.ExternalName = corev1.ServiceTypeExternalName, "example.com" })},
+		{"a claim for one volume", volume, claim("some-volume")},
+		{"a StatefulSet with claims", own, set(*claim("some-volume"))},
+		{"a StatefulSet with an ephemeral volume", own, withEphemeral},
+		{"a Deployment with an ephemeral volume", own, deployment(ephemeral)},
+	} {
+		refused(t, c.name, c.reason, asOperator.Create(ctx, c.obj, client.DryRunAll))
+	}
+
+	// The same for changes. A claim that the host has bound can still be changed.
+	existing := &corev1.Service{}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: system, Name: "kube-apiserver"}, existing); err != nil {
+		t.Fatal(err)
+	}
+	existing.Spec.ExternalIPs = []string{"203.0.113.10"}
+	refused(t, "an external address later", address, asOperator.Update(ctx, existing, client.DryRunAll))
+	state := &corev1.PersistentVolumeClaim{}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: system, Name: names.StatePVC}, state); err != nil {
+		t.Fatal(err)
+	}
+	named := state.DeepCopy()
+	named.Spec.VolumeName = "some-volume"
+	refused(t, "a volume later", volume, asOperator.Update(ctx, named, client.DryRunAll))
+	if err := api.Update(ctx, named); err != nil {
+		t.Fatal(err)
+	}
+	named.Labels = map[string]string{"example.com/mark": "x"}
+	if err := asOperator.Update(ctx, named, client.DryRunAll); err != nil {
+		t.Errorf("a bound claim: %v", err)
+	}
+	h.mustReconcile("volumes")
+}
+
 // TestHostPolicies plays a syncer with a bug: an administrator who sends what the translator would never send.
 func TestHostPolicies(t *testing.T) {
 	h := newHarness(t)

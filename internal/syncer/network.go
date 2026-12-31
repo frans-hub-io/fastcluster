@@ -221,16 +221,16 @@ func (r *NetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		r.refused.forget(req.NamespacedName)
 		return result, nil
 	}
-	if refusedByHost(err) && found && len(host.Spec.Ingress)+len(host.Spec.Egress) > 0 {
+	if (refusedByHost(err) || isDelayed(err)) && found && len(host.Spec.Ingress)+len(host.Spec.Egress) > 0 {
 		// The admission policy can learn a new allowance a moment after the syncer.
-		if r.refused.first(virtual, "", r.Now()) {
+		if !isDelayed(err) && r.refused.first(virtual, "", r.Now()) {
 			markUnsynced(ctx)
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		// The old rules must not outlive the policy that they came from.
 		closed := host.DeepCopy()
 		closed.Spec.Ingress, closed.Spec.Egress = nil, nil
-		if err := r.Host.Patch(ctx, closed, client.MergeFrom(host)); err != nil {
+		if err := r.Host.Patch(urgent(ctx), closed, client.MergeFrom(host)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -264,8 +264,12 @@ func tooLarge(err error) bool {
 	return apierrors.IsRequestEntityTooLargeError(err) || strings.Contains(err.Error(), "request is too large") || strings.Contains(err.Error(), "message larger than max")
 }
 
-// refusedObject reports a refusal of the host and returns every other error.
+// refusedObject reports a refusal of the host or a write that waits for its turn, and returns every other error.
 func refusedObject(ctx context.Context, recorder events.EventRecorder, virtual client.Object, err error) (ctrl.Result, error) {
+	if wait, ok := later(ctx, err); ok {
+		recorder.Eventf(virtual, nil, corev1.EventTypeWarning, reasonDelayed, "Sync", "%s", noteDelayed)
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
 	if err == nil || !refusedByHost(err) {
 		return ctrl.Result{}, err
 	}

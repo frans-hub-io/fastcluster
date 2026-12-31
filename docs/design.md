@@ -450,7 +450,8 @@ the chart, each one only to the ServiceAccount and in the namespace that need it
 and the other kinds it manages there, so it cannot read Secrets anywhere else, except the one Secret with the signing
 key in its own namespace (section 19). A `ValidatingAdmissionPolicy` limits its writes to its own namespace, where that
 key is the only Secret it can create, and to namespaces with a cluster UID label. These enforce the Pod Security level
-`baseline` or `restricted`. It makes no token Secrets for ServiceAccounts. The right on the key exists only when
+`baseline` or `restricted`. It makes no token Secrets for ServiceAccounts, only Services of the type `ClusterIP` without external
+addresses, and claims that name no volume; its workloads have no claim templates and no ephemeral volumes. The right on the key exists only when
 the chart installs a console.
 
 **Host admission policies.** Two more policies hold for every user in workload namespaces, and others for the syncers: Pods need the `workload`
@@ -580,21 +581,32 @@ with the host and the age of the oldest, refused Pods by field, the remaining li
 first, and the duration of the Service webhook. No label has a name from the virtual cluster as its value.
 
 **Unused copies.** Copies of Secrets and ConfigMaps are not deleted with their source, because a running Pod needs them for a
-restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to.
+restart. Every five minutes the syncer deletes those older than ten minutes that no host Pod refers to and no
+virtual Pod waits for.
 
-**The rate of copies.** The API server of the host keeps every version of an object until the next compaction, up to ten minutes
-later. So the copies of one cluster may write 32 MiB at once, and 128 KiB per second after that; the 32 MiB are there again after
-about four minutes. Only writes count, not a restart of the syncer or a Secret that no Pod uses. Above the limit each
-object waits for a turn of its own, so one that changes all the time does not hold up the others, and arrives in its latest
-version. The Pods that use it get the Event `CopyDelayed`, and a new Pod starts when each of its copies is
-at least as new as the Pod. ServiceAccount
-tokens of running Pods never wait. The metric `fastcluster_syncer_copy_delays_total` counts the delays by kind.
+**The rate of writes.** The API server of the host keeps every version of an object until the next compaction, up to ten minutes
+later. So the syncer of one cluster may write 32 MiB at once, and 128 KiB per second after that; the 32 MiB are there again after
+about four minutes. Everything that it writes counts, with the size of the whole object as the host stores it, and at least 4 KiB. An
+ordinary new Pod with its tokens counts 10 to 20 KiB. A restart of the syncer writes nothing again.
+
+Above the limit, new objects and changes by developers wait. Each object waits for a turn of its own, so one that changes all the
+time does not hold up the others, and arrives in its latest version. A Pod gets the Event `CopyDelayed`, and so do claims,
+NetworkPolicies, EndpointSlices, HTTPRoutes and changed Services. A new Pod starts when each of its copies is at least as new
+as the Pod. The API answers a new Service with the status 429 and a time, after which `kubectl` tries again by itself.
+
+Some writes count, but never wait: deletions, closing a Pod that a NetworkPolicy selects, the ServiceAccount tokens of running
+Pods and the record of the database. They make the others wait longer. When a changed NetworkPolicy has to wait, the host closes what the
+old one allowed until the new one is there. Opening a Pod again waits, so closing cannot be repeated without a turn. The metric
+`fastcluster_syncer_copy_delays_total` counts the delays by kind, and `fastcluster_syncer_host_write_bytes` has the size of all
+writes.
+
+**The size of a Pod.** A new Pod takes at most 128 KiB on the host, with the list of field names that the API server keeps with it and
+4 KiB for each ServiceAccount token. A larger one is refused like a field that is not supported, and the message names its largest part. A
+running Pod cannot grow beyond this by labels, annotations or debug containers. Pods that version 0.1.0 has created larger go on and stay in step.
 
 **Audit log.** The virtual API server writes audit events of the level `Metadata` to its standard output: who, what, when, from
 where, and the id of the credential, never the content of an object. The address of a request is part of an event, so the
-arguments of a `kubectl exec` are in the log. Left out are health checks and discovery, the requests of the API server to
-itself, reads by the controller manager, the syncer, the DNS and the operator, the tokens that the controller manager
-requests, the minutely record of the syncer, and reads and renewals of Leases.
+arguments of a `kubectl exec` are in the log. Routine requests of the components are left out.
 
 **Backup.** There is no way yet to accept a restored database, so a backup of a virtual cluster is a source to read data from
 and not a way to continue it. [The operation guide](operations.md) says what an administrator backs up.

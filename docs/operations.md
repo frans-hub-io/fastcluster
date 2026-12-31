@@ -106,7 +106,7 @@ confirmation is too old, at the latest an hour after it.
 
 | When | What ends |
 |---|---|
-| At that refusal | Sign-ins and tokens of the person. The audit event `auth.unconfirmed` names the tokens that the person made for robots, and until when they go on |
+| At that refusal | Sign-ins and tokens of the person. The audit event `auth.unconfirmed` names the tokens that the person made for robots, and `robotTokensUntil` says until when they go on; it is null when no period runs |
 | 72 hours later, within the hour | Those tokens for robots, with the audit event `access.expired`. A sign-in of the person before that keeps them |
 | Not by itself | The clusters of the person, apart from their lifetime, and what the person made inside clusters |
 

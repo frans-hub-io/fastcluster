@@ -122,7 +122,8 @@ func run() error {
 	if err := syncer.WaitHost(ctx, hostConfig); err != nil {
 		return err
 	}
-	trimmer, err := syncer.NewTrimmer(hostConfig, scheme, c)
+	budget := syncer.NewBudget()
+	trimmer, err := syncer.NewTrimmer(hostConfig, scheme, c, budget)
 	if err != nil {
 		return err
 	}
@@ -162,7 +163,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err := syncer.Setup(mgr, host, c, servers, nil); err != nil {
+	if _, err := syncer.Setup(mgr, host, c, servers, budget, nil); err != nil {
 		return err
 	}
 	go func() {

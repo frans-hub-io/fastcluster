@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -208,8 +209,10 @@ type world struct {
 	// transport changes the answers of the virtual API server to the syncer.
 	transport   func(http.RoundTripper) http.RoundTripper
 	syncTimeout time.Duration
-	// copyBudget replaces the limit on what copies write.
-	copyBudget *copyBudget
+	// limit replaces the limit on what the syncer writes.
+	limit *Budget
+	// sent counts the requests that change the host, below every client.
+	sent atomic.Int64
 }
 
 // internet is what a cluster without spec.egress gets.
@@ -230,7 +233,7 @@ func newWorld(t *testing.T) *world {
 		t.Skip("needs API servers")
 	}
 	n := clusters.Add(1)
-	w := &world{T: t, host: hostAPI, virtual: virtualAPI, namespace: fmt.Sprintf("shop-%d", n), stop: func() {}}
+	w := &world{T: t, limit: NewBudget(), host: hostAPI, virtual: virtualAPI, namespace: fmt.Sprintf("shop-%d", n), stop: func() {}}
 	w.budget.Store(-1)
 	w.Cluster = Cluster{Name: fmt.Sprintf("w%d", n), UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), APIAddress: "198.51.100.1", DNSAddress: "198.51.100.2", Domain: "cluster.local",
 		NodeAddress: "127.0.0.1", StorageClasses: []string{"fast", "absent"}, DefaultStorageClass: "fast", Egress: internet()}
@@ -315,8 +318,9 @@ func (w *world) must(err error) {
 // start runs a syncer process with its real host rights.
 func (w *world) start() {
 	w.Helper()
+	paid := writes(w)
 	ctx, cancel := context.WithCancel(context.Background())
-	host, err := cluster.New(testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer), func(o *cluster.Options) {
+	host, err := cluster.New(w.hostConfig(), func(o *cluster.Options) {
 		o.Scheme = scheme
 		o.Cache = HostCache(w.Cluster)
 	})
@@ -330,13 +334,10 @@ func (w *world) start() {
 		Controller: config.Controller{SkipNameValidation: new(true), CacheSyncTimeout: w.syncTimeout},
 	})
 	w.must(err)
-	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress, KeysAddress: keysAddress}, func(h, v Side) (Side, Side) {
+	w.sweeper, err = Setup(mgr, host, w.Cluster, Servers{Dir: serverDir, WebhookAddress: webhookAddress, StreamingAddress: streamingAddress, KeysAddress: keysAddress}, w.limit, func(h, v Side) (Side, Side) {
 		return Side{Client: w.wrap(h.Client, true), Live: h.Live}, Side{Client: w.wrap(v.Client, false), Live: v.Live}
 	})
 	w.must(err)
-	if w.copyBudget != nil {
-		w.sweeper.Pods.budget = w.copyBudget
-	}
 	trimmed := w.trim(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -350,13 +351,48 @@ func (w *world) start() {
 		<-done
 		<-trimmed
 		w.stop = func() {}
+		if sent, paid := w.sent.Swap(0), writes(w)-paid; sent > paid {
+			w.Errorf("the syncer changed the host with %d requests and paid for %d", sent, paid)
+		}
 	}
+}
+
+// hostConfig is the user of the syncer on the host, and counts what it changes there.
+func (w *world) hostConfig() *rest.Config {
+	config := testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTripper(func(r *http.Request) (*http.Response, error) {
+			answer, err := next.RoundTrip(r)
+			stream := strings.HasSuffix(r.URL.Path, "/exec") || strings.HasSuffix(r.URL.Path, "/attach") || strings.HasSuffix(r.URL.Path, "/portforward")
+			if err == nil && r.Method != http.MethodGet && !stream && answer.StatusCode < 300 {
+				w.sent.Add(1)
+			}
+			return answer, err
+		})
+	})
+	return config
+}
+
+// writes returns how many writes to the host were paid for.
+func writes(w *world) int64 {
+	w.Helper()
+	families, err := metrics.Registry.Gather()
+	w.must(err)
+	var count uint64
+	for _, family := range families {
+		if family.GetName() == "fastcluster_syncer_host_write_bytes" {
+			for _, m := range family.Metric {
+				count += m.Histogram.GetSampleCount()
+			}
+		}
+	}
+	return int64(count)
 }
 
 // trim runs the part of the syncer that starts before the virtual API server answers.
 func (w *world) trim(ctx context.Context) (done chan struct{}) {
 	w.Helper()
-	mgr, err := NewTrimmer(testenv.As(hostConfig, names.SystemNamespace(w.Name), names.ComponentSyncer), scheme, w.Cluster)
+	mgr, err := NewTrimmer(w.hostConfig(), scheme, w.Cluster, w.limit)
 	w.must(err)
 	done = make(chan struct{})
 	go func() {

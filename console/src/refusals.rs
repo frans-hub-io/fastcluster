@@ -11,6 +11,7 @@ const MAX_FIELD: usize = 253;
 const PRIVILEGE: &str = "Remove it, or use the default. A Pod gets no further rights on the host.";
 const NODE_LABEL: &str =
     "Use only labels that the nodes of this cluster have: kubectl get nodes --show-labels.";
+const LONG: &str = "Put long texts into a ConfigMap. The whole Pod takes at most 128 KiB.";
 const SERVICE: &str =
     "Name a Service in the namespace of the route, with a port, that selects its Pods.";
 
@@ -99,7 +100,13 @@ const ADVICE: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The parts of a Pod that are refused as a whole only for their length.
+const LENGTHY: &[&str] = &[".env", ".args", ".command", "metadata.labels", "metadata.annotations"];
+
 fn advice(kind: &str, field: &str) -> &'static str {
+    if kind == "Pod" && LENGTHY.iter().any(|end| field.ends_with(end)) {
+        return LONG;
+    }
     let found = ADVICE
         .iter()
         .find(|(k, part, _)| *k == kind && field.contains(part));
@@ -173,6 +180,8 @@ mod tests {
 
     #[test]
     fn the_advice_fits_the_field() {
+        assert_eq!(advice("Pod", "spec.containers[*].env"), LONG);
+        assert_ne!(advice("Pod", "spec.containers[*].env[*].valueFrom"), LONG);
         for (kind, field, word) in [
             ("Pod", "spec.hostNetwork", "network"),
             ("Pod", "spec.volumes[*].hostPath", "emptyDir"),
