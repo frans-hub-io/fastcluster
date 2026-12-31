@@ -1,7 +1,6 @@
-import { ApiError, apiErrorFrom, apiFetch, LOGOUT_PATH, ProductName, ThemeToggle } from '@franshub/ui-shell';
+import { ApiError, apiErrorFrom, apiFetch, LOGOUT_PATH, ProductMark, ProductName, ThemeToggle } from '@franshub/ui-shell';
 import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useState } from 'react';
-import { ClusterMark } from '../components/ClusterMark';
 import { Loading } from '../components/QueryState';
 import { DOCS_URL } from '../lib/links';
 
@@ -41,7 +40,7 @@ export default function SignInPage({ loginHref, errorCode }: { loginHref: string
       <Stack gap="lg" className="fc-standalone-body">
         <Group justify="space-between" wrap="nowrap">
           <Group gap="sm" wrap="nowrap">
-            <ClusterMark size={28} />
+            <ProductMark name="FastCluster" size={28} />
             <Text fw={700} size="lg">
               <ProductName name="FastCluster" />
             </Text>

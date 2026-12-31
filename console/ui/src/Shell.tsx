@@ -4,7 +4,6 @@ import { IconChartBar, IconGauge, IconInfoCircle, IconKey, IconListSearch, IconR
 import { useMemo, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useInfo } from './api/hooks';
-import { ClusterMark } from './components/ClusterMark';
 import { anywhere, managesNames, managesPeople, managesRobots } from './lib/access';
 import { DOCS_URL } from './lib/links';
 
@@ -59,7 +58,7 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <AppShellLayout productName="FastCluster" logo={<ClusterMark />} navItems={navItems} commands={commands} onNavigate={(href) => void navigate(href)}>
+    <AppShellLayout productName="FastCluster" navItems={navItems} commands={commands} onNavigate={(href) => void navigate(href)}>
       <Rehearsal />
       {children}
       <Footer />
