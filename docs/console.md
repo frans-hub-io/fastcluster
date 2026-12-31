@@ -313,6 +313,7 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 | `keep NAME` | Records that the cluster is still in use, and says when it ends now |
 | `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
 | `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
+| `version` | Prints the version and the commit that the program was built from |
 
 Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
 the sign-in, for pipelines and agents. Such a token goes only to the console in `FC_CONSOLE`, whatever `--console` or a
