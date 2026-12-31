@@ -28,8 +28,8 @@ first release.
 
 -   :material-kubernetes:{ .fc-card__icon } **A whole cluster**
 
-    Pods, Services, volumes, custom resources, webhooks and operators, with a control plane of its own. Ready in about a minute, and
-    `kubectl` works as with any cluster.
+    Pods, Services, volumes, custom resources, webhooks and operators, with a control plane of its own, and `kubectl` works as with any
+    cluster.
 
 -   :material-gauge:{ .fc-card__icon } **A fixed budget**
 
@@ -93,6 +93,22 @@ first release.
 -   :material-tune-variant:{ .fc-card__icon } **[Settings of the console](console-settings.md)**
 
     Access, profiles, limits, tokens and notifications.
+
+-   :material-stethoscope:{ .fc-card__icon } **[Conditions](conditions.md)**
+
+    What a cluster says about itself, what to do and who acts.
+
+-   :material-ruler-square:{ .fc-card__icon } **[Sizing](sizing.md)**
+
+    What clusters request outside their budgets, and volumes per node.
+
+-   :material-list-status:{ .fc-card__icon } **[Tested with](tested.md)** and **[versions](versions.md)**
+
+    What the tests run on, and which versions get fixes.
+
+-   :material-code-braces:{ .fc-card__icon } **[Chart values](values.md)**
+
+    Every value of the Helm chart with its default.
 
 </div>
 

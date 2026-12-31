@@ -1,4 +1,4 @@
-import type { AuditRecord, Cluster, Info, Me, Profile, ReservedName, Robot, Token, Totals } from '../api/types';
+import type { AuditRecord, Cluster, Condition, Info, Me, Profile, ReservedName, Robot, Token, Totals } from '../api/types';
 
 const APP_DOMAIN = 'apps.example.com';
 
@@ -33,16 +33,28 @@ export const SCOPES: Record<MockRole, Record<string, string[]>> = {
   developer: { payments: DEVELOPER },
   viewer: {},
   auditor: {},
-  lead: { payments: [...DEVELOPER, ...LEAD] },
+  lead: { payments: [...new Set([...DEVELOPER, ...LEAD])] },
 };
 
+const GROUPS: Record<MockRole, string[]> = {
+  admin: ['staff', 'platform-admins'],
+  developer: ['staff', 'payments-developers'],
+  viewer: ['staff'],
+  auditor: ['staff', 'platform-auditors'],
+  lead: ['staff', 'payments-developers', 'payments-leads'],
+};
+const TEAM_ROLES: Record<MockRole, Record<string, string[]>> = { admin: {}, developer: { payments: ['developer'] }, viewer: {}, auditor: {}, lead: { payments: ['developer', 'lead'] } };
+
 export function meFor(role: MockRole): Me {
-  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], robot: null, ownerSupported: true, roles: [role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
+  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], robot: null, ownerSupported: true, roles: [role], groups: GROUPS[role], globalRoles: [role === 'lead' ? 'developer' : role], teamRoles: TEAM_ROLES[role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
 }
+
+export const SUPPORT = { text: 'Platform team, chat channel #platform', url: 'https://help.example.com/fastcluster' };
 
 export function infoFor(role: MockRole): Info {
   return {
     version: '0.1.0',
+    support: SUPPORT,
     features: { oidc: true, mcp: true },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
@@ -76,7 +88,10 @@ export const TEAMS: Record<string, { limit: Totals; configured: boolean }> = {
 const HOUR = 3_600_000;
 const iso = (offset: number) => new Date(Date.now() + offset).toISOString();
 
-export type StoredCluster = Omit<Cluster, 'actions' | 'own'> & { readyAt?: number; goneAt?: number; idleDays?: number };
+export type StoredCluster = Omit<Cluster, 'actions' | 'own' | 'health'> & { readyAt?: number; goneAt?: number; idleDays?: number };
+
+/** A condition with a reason that the operator writes. */
+export const condition = (type: string, status: Condition['status'], reason: string, message = '', at = iso(0)): Condition => ({ type, status, reason, message, lastTransitionTime: at });
 
 export function makeCluster(name: string, owner: string, profile: Profile, ageHours: number, createdAgo = 0, team: string | null = null): StoredCluster {
   return {
@@ -104,7 +119,7 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     egressApplied: false,
     applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0, domain: APP_DOMAIN } : null,
     refused: [],
-    conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
+    conditions: [condition('Ready', 'False', 'ControlPlaneNotReady', 'the control plane is not ready', iso(-createdAgo))],
   };
 }
 
@@ -121,7 +136,7 @@ export function markUsed(c: StoredCluster): void {
   c.conditions = c.conditions.filter((x) => x.type !== 'Expiring');
 }
 
-export function ready(c: StoredCluster): StoredCluster {
+export function ready(c: StoredCluster, at = iso(0)): StoredCluster {
   return {
     ...c,
     phase: 'Ready',
@@ -129,12 +144,18 @@ export function ready(c: StoredCluster): StoredCluster {
     endpoint: `https://${c.name}.clusters.example.com:6443`,
     used: { cpu: '750m', memory: '1536Mi', storage: '2Gi', ephemeralStorage: '1Gi', pods: '9' },
     conditions: [
-      { type: 'Ready', status: 'True', reason: 'Ready', message: 'The cluster is ready', lastTransitionTime: iso(0) },
-      { type: 'ControlPlaneReady', status: 'True', reason: 'Running', message: 'The API server answers', lastTransitionTime: iso(0) },
-      { type: 'QuotaApplied', status: 'True', reason: 'Applied', message: 'The budget is enforced', lastTransitionTime: iso(0) },
+      condition('Ready', 'True', 'Available', '', at),
+      condition('ControlPlaneReady', 'True', 'Available', '', at),
+      condition('QuotaApplied', 'True', 'Applied', '', at),
+      condition('EgressApplied', 'True', 'Applied', '', at),
+      condition('ControlPlaneCurrent', 'True', 'Current', '', c.createdAt ?? iso(0)),
+      ...(c.applications ? [condition('RoutingReady', 'True', 'Available', '', at)] : []),
     ],
   };
 }
+
+/** Ready since a minute after its creation. */
+const made = (c: StoredCluster) => ready(c, new Date(Date.parse(c.createdAt ?? '') + 70_000).toISOString());
 
 export function initialClusters(): StoredCluster[] {
   const [small, large] = PROFILES as [Profile, Profile];
@@ -142,18 +163,61 @@ export function initialClusters(): StoredCluster[] {
     ...makeCluster('payments-integration-environment-eu', 'sam@example.com', large, 336, 26 * HOUR, 'payments'),
     phase: 'Blocked',
     volumes: 'Retain',
-    conditions: [{ type: 'Ready', status: 'False', reason: 'QuotaExceeded', message: 'The host cluster has no room for the control plane. <b>Text stays text.</b>', lastTransitionTime: iso(-HOUR) }],
+    conditions: [
+      condition('Ready', 'False', 'NamespaceRetained', '', iso(-HOUR)),
+      condition('NamespaceConflict', 'True', 'NamespaceRetained', 'the namespace holds volumes of a deleted virtual cluster. <b>Text stays text.</b>', iso(-HOUR)),
+    ],
   };
-  const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
+  const idle = { ...made(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
   idle.used = { cpu: '0', memory: '0', storage: '6Gi', ephemeralStorage: '0', pods: '0' };
-  const demo: StoredCluster = { ...ready(makeCluster('demo', NAMES.admin, small, 24, 19 * HOUR)), expiryReason: 'Idle', expiring: true };
+  const demo: StoredCluster = { ...made(makeCluster('demo', NAMES.admin, small, 24, 19 * HOUR)), expiryReason: 'Idle', expiring: true };
   demo.applications = { hostnames: ['demo.apps.example.com', 'web--demo.apps.example.com', 'payments-integration-environment-preview--demo.apps.example.com'], count: 23, domain: APP_DOMAIN };
   demo.refused = [
     { kind: 'Pod', field: 'spec.containers[*].ports[*].hostPort', count: 3, advice: 'Remove it. Reach the Pod through a Service, or through an HTTPRoute when the cluster has application addresses.' },
     { kind: 'HTTPRoute', field: 'spec.hostnames[*]', count: 1, advice: 'Give 1 to 16 names. Each is the name of the cluster, or a label, two dashes and that name, directly below the domain for applications.' },
   ];
-  demo.conditions.push({ type: 'Expiring', status: 'True', reason: 'Idle', message: 'Nobody uses the cluster', lastTransitionTime: iso(-7 * HOUR) });
-  return [demo, blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
+  demo.conditions.push(condition('Expiring', 'True', 'Idle', 'the virtual cluster is not used', iso(-0.6 * HOUR)));
+  return [demo, blocked, idle, made(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
+}
+
+/** A larger installation, for `?mockScene=fleet`: every state that a person can meet. */
+export function fleetClusters(): StoredCluster[] {
+  const [small, large] = PROFILES as [Profile, Profile];
+  const put = (c: StoredCluster, ...changed: Condition[]) => {
+    c.conditions = [...changed, ...c.conditions.filter((x) => !changed.some((n) => n.type === x.type))];
+    return c;
+  };
+  const used = (c: StoredCluster, cpu: string, memory: string, storage: string) => {
+    c.used = { cpu, memory, storage, ephemeralStorage: '1Gi', pods: '12' };
+    return c;
+  };
+  return [
+    ...initialClusters(),
+    put(made(makeCluster('orders-api', NAMES.admin, small, 120, 50 * HOUR, 'payments')), condition('ControlPlaneCurrent', 'False', 'Updating', '', iso(-60_000)), condition('Ready', 'False', 'ControlPlaneNotReady', '', iso(-40_000))),
+    used(made(makeCluster('load-test', NAMES.admin, small, 144, 70 * HOUR)), '1900m', '3900Mi', '4Gi'),
+    put(used(made(makeCluster('billing-migration', 'ira@example.com', large, 400, 300 * HOUR)), '3', '6Gi', '31Gi'), condition('SyncPaused', 'True', 'DatabaseUnknown', 'the database of the control plane is not the known one', iso(-3 * HOUR))),
+    put(used(made(makeCluster('search-index', 'kim@example.com', large, 500, 200 * HOUR, 'search')), '1', '3Gi', '12Gi'), condition('EgressApplied', 'False', 'EntryNotApplied', '198.51.100.0/24 lies inside a range of the host', iso(-20 * HOUR))),
+    used(made(makeCluster('relevance-lab', 'noa@example.com', large, 600, 90 * HOUR)), '250m', '1Gi', '5Gi'),
+    makeCluster('preview-2087', 'noa@example.com', small, 168, 40_000, 'search'),
+  ];
+}
+
+/** A team at work, for the pictures of the documentation: `?mockRole=developer&mockScene=docs`. */
+export function docsClusters(): StoredCluster[] {
+  const [small] = PROFILES as [Profile];
+  const put = (name: string, ageHours: number, createdAgo: number, usedAgo: number, used: [string, string, string], rest: Partial<StoredCluster> = {}): StoredCluster => ({
+    ...made(makeCluster(name, NAMES.developer, small, ageHours, createdAgo * HOUR, 'payments')),
+    used: { cpu: used[0], memory: used[1], storage: used[2], ephemeralStorage: '1Gi', pods: '6' },
+    expiryReason: 'Idle',
+    lastActivity: iso(-usedAgo * HOUR),
+    ...rest,
+  });
+  return [
+    put('demo', 65, 42, 0.4, ['800m', '1Gi', '3Gi'], { applications: { hostnames: ['demo.apps.example.com', 'web--demo.apps.example.com'], count: 2, domain: APP_DOMAIN } }),
+    put('notes', 105, 100, 19, ['200m', '256Mi', '1Gi'], { expiring: true }),
+    put('shop-ci', 34, 23, 1, ['400m', '512Mi', '0'], { owner: 'ci', ownerKind: 'Robot', expiryReason: 'MaxAge' }),
+    put('shop-review', 100, 77, 1, ['1200m', '2560Mi', '4Gi'], { owner: 'payments', ownerKind: 'Team' }),
+  ];
 }
 
 export function initialNames(): ReservedName[] {

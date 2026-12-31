@@ -1,12 +1,13 @@
 # Console: web UI, MCP server, sign-in and audit
 
 The console is where people, pipelines and agents get their clusters. The engine (operator and syncers) works without it, and
-stopping the console stops no virtual cluster.
+stopping the console stops no virtual cluster and none of its Pods. But `fastcluster` then gets no new credentials, so the `kubectl`
+of developers stops working within ten minutes.
 
 ## A day with the console
 
 **A person.** Ann opens the console, signs in with the account of the organisation and chooses **New cluster**: a team, a
-profile and a name. The page of the cluster says `Ready` after about a minute. **Connect** shows the commands: Ann runs
+profile and a name. The page of the cluster says `Ready` when it can be used. **Connect** shows the commands: Ann runs
 `fastcluster login` once a day, enters the code that it shows on the page `/login`, and `fastcluster kubeconfig shop` once for
 each cluster. From then on `kubectl` works as with any cluster, and Ann is its administrator. An `HTTPRoute` for
 `shop.apps.example.com` or `web--shop.apps.example.com` gives an application an address, and the page of the cluster has the
@@ -17,8 +18,8 @@ Gateway knows a new address a moment before it knows the Pods behind it.
 team. Ann cannot take it back; an administrator can give it to a person again.
 
 **A pipeline.** A lead makes a robot on the page **Robots** and a token for it. The pipeline sets `FC_CONSOLE` and `FC_TOKEN` and
-runs `fastcluster create shop-ci --team payments --profile small --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
-`fastcluster delete shop-ci --yes`. It uses the same names again and again, because the name of a deleted cluster stays
+runs `fastcluster create shop-ci --team payments --profile small --reuse --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
+at the end, also after a failure, `fastcluster delete shop-ci --yes --wait`; [the recipe](pipelines-and-agents.md#a-pipeline) has the details. It uses the same names again and again, because the name of a deleted cluster stays
 reserved for seven days, and a robot can hold only `limits.reservedNamesPerOwner` of them.
 
 **An agent.** Ann makes a token on the page **Tokens** and copies the configuration for the MCP client from there. The agent creates a
@@ -308,12 +309,34 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 |---|---|
 | `login --console https://console.example.com` | Shows a code to enter on the page `/login`. The sign-in lasts 12 hours. A new one replaces the old one |
 | `logout` | Revokes the token and deletes it with the credentials |
-| `kubeconfig NAME` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output |
+| `list` | Shows the clusters that you may see, with state and end |
+| `get NAME` | Shows one cluster: state, owner, addresses, end, and the conditions that need attention |
+| `kubeconfig NAME [--wait]` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output. With `--wait` it first waits until the cluster is ready |
 | `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
 | `keep NAME` | Records that the cluster is still in use, and says when it ends now |
-| `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
-| `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
+| `create NAME [--profile P] [--team T] [--reuse] [--wait]` | Creates a cluster. `--profile` is needed when there are several, `--team` when the administrator wants one; without them the command ends and names the choices. With `--reuse` it takes your cluster of this name if there is one with the same profile and team. With `--wait` it waits until the cluster is ready |
+| `delete NAME [--yes] [--wait]` | Asks for the name again. Without a terminal it needs `--yes`. With `--wait` it waits until the cluster is gone |
 | `version` | Prints the version and the commit that the program was built from |
+
+`--wait` lasts at most 600 seconds, or `--timeout SECONDS`; after that the exit code is 6. While your old cluster of the name is
+still being deleted, `create --wait` waits for its end first, and without `--wait` the exit code is 6. `create` compares the
+profile by its name: a cluster that is used again keeps the settings that the profile had when it was created. A cluster that is
+`Blocked` ends the wait with exit code 7 and the reason, when it stays so for ten seconds: a new cluster can be blocked for a
+moment by the rest of the old one, and then goes on by itself.
+
+Results are on standard output and messages on standard error. `list` and `get` take `--output json`. `get` prints one object
+and `list` prints `{"items": […], "staleSince": null}`; `staleSince` is a time when the console has lost sight of the clusters.
+New versions can add fields but do not change or remove these:
+
+| Field | Meaning |
+|---|---|
+| `name`, `owner`, `ownerKind`, `own` | `ownerKind` is `User`, `Team` or `Robot`; `own` says whether the cluster is yours |
+| `team`, `profile` | `null` when there is none |
+| `phase`, `deleting` | `Provisioning`, `Ready`, `Blocked` or `Deleting`; `null` until the operator has seen the cluster. The phase stays `Ready` when a cluster fails later, so look at the condition `Ready` too |
+| `endpoint` | The address of the API server, `null` until it is known |
+| `applications` | `domain`, `hostnames` (at most 20) and their `count`. `null` when applications get no address |
+| `createdAt`, `expiresAt`, `expiryReason` | Times in UTC. The reason is `MaxAge` or `Idle` |
+| `conditions` | `type`, `status`, `reason`, `message` and `lastTransitionTime` of `Ready`, `NamespaceConflict`, `Expiring`, `SyncPaused`, `HostObjectsHeld`, `EgressApplied` and `RoutingReady`, as far as they are known |
 
 Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
 the sign-in, for pipelines and agents. Such a token goes only to the console in `FC_CONSOLE`, whatever `--console` or a
@@ -336,8 +359,12 @@ machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
 | 2 | Wrong usage, also a variable without a token |
 | 3 | Sign in: no sign-in, one that has ended, or `sign_in_again` |
 | 4 | The person or token may not do this |
-| 5 | No such cluster |
-| 6 | Try again later: too many requests, a busy console, no network, not ready in time |
+| 5 | No such cluster, or you may not see it |
+| 6 | Try again later: too many requests, a busy console, no network, not ready in time, an old cluster of the name that is still being deleted |
+| 7 | Refused because of a limit or the name: a limit is reached, the name is taken, `--reuse` found a cluster with another profile or team, or the cluster is `Blocked`. The same command fails again until somebody makes room or you choose another name |
+
+Exit code 7 is new in 0.1.1. The program 0.1.0 ends with 1 in these cases, and also when a kubeconfig is not ready yet, which is
+6 now, and when `--team` is missing, which is 2 now.
 
 ## 5. Tokens
 
@@ -405,12 +432,15 @@ own access.
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (no secret inside) | no | `clusters:connect` |
 
+A refusal is a result of the tool with `isError` and the same `code`, `message` and `details` as in REST. Only a call that fits no tool
+or has wrong arguments is an error of the protocol.
+
 An agent works inside the cluster with `kubectl`, the kubeconfig, a token in `FC_TOKEN` and the console in `FC_CONSOLE`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
 virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create
+- **Console events**: sign-in with the `sub`, a refusal with the groups that arrived, the first use of a user name by an account, cluster create
   (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
   that was not delivered, token create and revoke, robot create and delete, end of access,
   release of a user name, a freed cluster name, a person whom the provider refuses, a confirmed or refused sign-in of the
@@ -425,23 +455,67 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, refused fields, addresses of
-applications, budget use, conditions, events, how to connect, change of owner, delete),
-New cluster, Tokens, Sign in a program, Robots, People, Reserved names, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
-takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
-Playwright and axe.
+Pages: Clusters, Cluster, New cluster, Tokens, Sign in a program, Robots, People, Reserved names, Usage, Overview, Audit,
+About. Long lists have pages of 25. On phones a cluster takes two lines of the list. Dark by default with a remembered light
+theme, usable from 360 px width, checked with Playwright and axe.
+
+- **Clusters** starts with what needs attention, the worst first: a cluster that does not work, one that ends soon, refused
+  objects, a budget that is used from 90 %, an update. Then comes what is left for the person and for each team where they
+  may create clusters, then the list. The address of the page keeps search, filters and sorting, so a link shows the same
+  list. The menu of a row copies the command for `kubectl` and the endpoint, keeps the cluster, and creates another one with
+  the same settings. Several clusters are never deleted at once.
+- **Cluster** answers four questions first: is it healthy, how to use it, how full is it, when does it end. Below are the
+  refused fields, what has happened, the network and the settings. The conditions and events of the host are under **Raw
+  details**.
+- **Connect** has the commands for a computer (macOS, Linux, Windows), for a pipeline, and the settings of an MCP client.
+- **Overview** counts the clusters of the installation by state, team and profile, and lists those that are not in order,
+  end soon, are idle, or have the largest unused budget now.
+
+### Health
+
+The console explains the conditions of a cluster in fixed words: what is wrong, what helps, and who acts, the person or an
+administrator. REST and MCP give the same in `health`. `health.state` is `Ok`, `Starting`, `Updating`, `Attention`, `Broken`
+or `Deleting`, the worst of its notes. A condition that the console does not know adds no note and stays visible under
+**Raw details**. The message of the host is shown beside a note, as text.
+
+### What has happened
+
+The page of a cluster, and `GET /api/v1/clusters/{name}/timeline`, join the audit log of the console with the events of the
+host: created, kept, owner changed, credentials, a request to delete it, an update of the control plane, warnings. Only
+records with the UID of this cluster count, so an earlier cluster of the same name does not appear. Credentials and **Keep**
+are one line for each day and person. The host keeps its events for about an hour, and the audit log ends with
+`audit.retentionDays`.
+
+| Reader | Sees |
+|---|---|
+| Whoever may read the cluster | What happened and when, "you" or "somebody else", their own credentials, the team that received it |
+| With `audit:read` | Also who did it, the credentials of everybody, and the name of every new owner |
+
+Addresses, names of tokens and refused attempts are only on the page **Audit**.
+
+### Whom to ask
+
+`support.text` and `support.url` of the configuration (`console.support` in the chart) name the people who help: up to 200
+characters in one line, and an `https` or `mailto` address. The interface shows them wherever it says to ask an administrator,
+in the footer, and on the sign-in page. Everybody who can open the sign-in page can read them.
+
+When a person signs in and no access rule fits, the page shows them the user name and the groups that the identity provider
+sent, so that they can tell an administrator what is missing. Only that browser can see them, for ten minutes. The audit log
+keeps them with `auth.login_failed`. **About** shows a signed-in person the same, with their roles and those in each team.
 
 ## 9. REST API
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/info`, `GET /api/v1/me` | Version, features, the caller |
+| `GET /api/v1/info`, `GET /api/v1/me` | Version, features, whom to ask; the caller with groups, and roles everywhere and in each team |
+| `GET /api/v1/sign-in-help` | Whom to ask, and what this browser's refused sign-in brought. Without authentication |
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
 | `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use. Moves an end for `Idle` |
 | `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, with a name when the cluster has no team, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
-| `GET /api/v1/clusters/{name}/events` | History |
+| `GET /api/v1/clusters/{name}/events` | Events of the host |
+| `GET /api/v1/clusters/{name}/timeline` | What has happened, section 8 |
 | `GET /api/v1/clusters/{name}/kubeconfig` | The kubeconfig, without a secret |
 | `POST /api/v1/clusters/{name}/credential` | A credential for ten minutes. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
@@ -524,12 +598,12 @@ administrators; a request for a team goes to administrators only. Nobody approve
 
 | Place | Content |
 |---|---|
-| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share, which names its resource; end and "no Pod since" of each cluster; what the schedulable nodes can allocate, shared with other workloads of the host; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
+| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share, which names its resource, or by CPU, memory or storage; used of granted for each resource; end and "no Pod since" of each cluster; what the schedulable nodes can allocate, shared with other workloads of the host; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
 | **Usage**, history (deferred) | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
 | **Usage**, a person or team | Their clusters, the limit and its origin. Deferred: requests |
-| **Clusters** | Columns team and used share, search by name, filters by team, owner and state, sorting |
+| **Clusters** | What is left for the person and each team; columns team and used share, search by name, filters by team, owner, profile and state, sorting |
 | **New cluster** | What is left for the person and the team before and after, and which limit refuses |
-| **Overview** for administrators and auditors | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %; ten of each and a link to all. Deferred: open requests |
+| **Overview** for administrators and auditors | Clusters by state, not in order, expiring in 24 hours, idle (no Pod for 7 days), quotas from 80 %, ten of each and a link to all; budgets against the nodes; sums by team and profile; the five largest unused budgets. Deferred: open requests |
 
 Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
 adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and

@@ -36,9 +36,10 @@ Kubernetes v1.37.4, on kind with Cilium in GitHub Actions, 2026-12-31:
 | `parallel` | 433 | 376 | 57 |
 | `serial` | 29 | 19 | 10 |
 
+The test that makes 200 Services at once ran in `parallel` then, so that run has 433 tests there, one more than the table above.
 Of the 67 failures 66 are in the list of known ones. The other one, "should be able to convert a non homogeneous list of
 CRs", could not create its Service, because the cluster had reached its limit of 200 Services at that moment: six tests share one
-virtual cluster. It passed in the run before. The test that makes 200 Services at once ran in `parallel` then; it now runs in
+virtual cluster. It passed in the run before. The test that makes 200 Services at once now runs in
 `serial`. Two tests of the list passed this time.
 
 The host of these runs has Kubernetes 1.37. A later run on the same day, `parallel` and `serial`, had no failure outside the list.

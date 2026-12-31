@@ -5,12 +5,14 @@ import { useMemo, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useInfo } from './api/hooks';
 import { anywhere, managesNames, managesPeople, managesRobots } from './lib/access';
+import { Contact } from './components/Support';
 import { DOCS_URL } from './lib/links';
 
 function Footer() {
   const info = useInfo();
   return (
     <footer className="fc-footer">
+      <Contact support={info.data?.support} size="xs" />
       {info.data ? `FastCluster ${info.data.version} · ` : ''}
       <Anchor href={DOCS_URL} target="_blank" rel="noopener noreferrer" size="xs" underline="always" className="fc-touch-link">
         Documentation

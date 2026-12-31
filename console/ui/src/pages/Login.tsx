@@ -4,6 +4,7 @@ import { useState, type SyntheticEvent } from 'react';
 import { ApiError, errorMessage } from '../api/client';
 import { useDecideLogin, useFindLogin } from '../api/hooks';
 import type { PendingLogin } from '../api/types';
+import { AskAdministrator } from '../components/Support';
 import { PageHeader } from '../components/PageHeader';
 import { useAnywhere } from '../lib/access';
 import { formatDateTime } from '../lib/format';
@@ -66,7 +67,10 @@ export default function LoginPage() {
     <>
       <PageHeader title="Sign in a program" subtitle="For the command fastcluster login, which shows a code in your terminal." />
       {!allowed ? (
-        <EmptyState title="You cannot sign in a program" description="It needs a role that can create tokens. Ask an administrator." />
+        <>
+          <EmptyState title="You cannot sign in a program" description="It needs a role that can create tokens." />
+          <AskAdministrator />
+        </>
       ) : (
         <Card withBorder padding="lg" maw={560}>
           {decide.isSuccess ? (

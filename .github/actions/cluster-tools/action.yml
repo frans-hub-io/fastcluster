@@ -1,0 +1,14 @@
+name: Cluster tools
+description: Installs the pinned helm and kind
+runs:
+  using: composite
+  steps:
+    - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+      with:
+        version: v3.22.1
+    - name: Install kind
+      shell: bash
+      run: |
+        .github/scripts/fetch.sh sha256 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$RUNNER_TEMP/kind" \
+          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+        sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind

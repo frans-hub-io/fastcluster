@@ -1,6 +1,6 @@
 # What is not supported
 
-What version 1 does not do, so that you find it here and not by surprise. [The conformance page](conformance.md) has the results of the
+What FastCluster 0.1 does not do, so that you find it here and not by surprise. [The conformance page](conformance.md) has the results of the
 upstream Kubernetes tests.
 
 ## For developers

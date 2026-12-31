@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/context.sh"
 
 A=e2e-egress
 B=e2e-egress-b

@@ -30,7 +30,7 @@ use crate::error::{ErrorCode, error, not_found, unavailable};
 use crate::lifetime::ending;
 use crate::limits::{self, Amount, belongs, total};
 use crate::model::{self, LimitKind, VolumePolicy, bounded};
-use crate::{names, refusals, usage};
+use crate::{health, names, refusals, usage};
 
 const DEFAULT_LIST: u32 = 100;
 const MAX_LIST: u32 = 500;
@@ -104,9 +104,15 @@ pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
-fn profile_of<'a>(s: &'a AppState, vc: &VirtualCluster) -> Option<&'a Profile> {
+pub fn profile_of<'a>(s: &'a AppState, vc: &VirtualCluster) -> Option<&'a Profile> {
     let name = vc.metadata.annotations.as_ref()?.get(ANNOTATION_PROFILE)?;
     s.cfg.profiles.iter().find(|p| p.name == *name)
+}
+
+pub fn health_of(vc: &VirtualCluster) -> model::Health {
+    let refused = vc.status.as_ref().and_then(|s| s.refused.clone());
+    let refused = refusals::view(refused.unwrap_or_default());
+    health::of(vc, refused.len(), Utc::now())
 }
 
 /// The API keeps volumes when the field is unset.
@@ -206,6 +212,7 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
             .any(|c| c.r#type == "EgressApplied" && c.status == "True"),
         applications: applications(vc, s.cfg.applications.domain.as_deref()),
         refused: refusals::view(status.refused.unwrap_or_default()),
+        health: health_of(vc),
         conditions: status
             .conditions
             .unwrap_or_default()
@@ -258,7 +265,7 @@ pub fn list(
     })
 }
 
-async fn live(
+pub async fn live(
     s: &AppState,
     caller: &Caller,
     action: Action,
@@ -288,9 +295,14 @@ pub async fn events(
     name: &str,
 ) -> Result<model::EventList, ApiError> {
     let vc = live(s, caller, Action::Read, name).await?;
+    let items = events_of(s, &vc).await?;
+    Ok(model::EventList { items })
+}
+
+pub async fn events_of(s: &AppState, vc: &VirtualCluster) -> Result<Vec<model::Event>, ApiError> {
     let mut items: Vec<model::Event> = s
         .clusters
-        .events(uid_of(&vc))
+        .events(uid_of(vc))
         .await?
         .into_iter()
         .map(|e| {
@@ -313,7 +325,7 @@ pub async fn events(
         .collect();
     items.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
     items.truncate(MAX_EVENTS);
-    Ok(model::EventList { items })
+    Ok(items)
 }
 
 pub fn profiles(s: &AppState, caller: &Caller) -> Result<model::ProfileList, ApiError> {

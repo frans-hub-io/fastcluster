@@ -159,6 +159,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clusters/{name}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What has happened to the cluster since its creation, newest first, from the audit log and the events that the host still has. Credentials and keeping are one entry for each day and principal. Without audit:read you see your own credentials only, other people have no name, and a new owner has one only when it is a team. Messages are untrusted text. Needs clusters:read. */
+        get: operations["cluster_timeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/info": {
         parameters: {
             query?: never;
@@ -415,6 +432,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sign-in-help": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else. */
+        get: operations["sign_in_help"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/teams": {
         parameters: {
             query?: never;
@@ -556,6 +590,7 @@ export interface components {
             expiresAt?: string | null;
             expiring: boolean;
             expiryReason?: components["schemas"]["ExpiryReason"] | null;
+            health: components["schemas"]["Health"];
             idleTimeout?: string | null;
             kubernetesVersion?: string | null;
             /** Format: date-time */
@@ -594,13 +629,17 @@ export interface components {
         ClusterUsage: {
             /** Format: date-time */
             expiresAt?: string | null;
+            expiring: boolean;
             granted: components["schemas"]["Resources"];
+            /** @description The state only; the notes are with the cluster. */
+            health: components["schemas"]["HealthState"];
             /** Format: date-time */
             idleSince?: string | null;
             name: string;
             open: boolean;
             owner: string;
             ownerKind: components["schemas"]["OwnerKind"];
+            profile?: string | null;
             /** Format: double */
             share: number;
             shareOf?: components["schemas"]["LimitedResource"] | null;
@@ -703,6 +742,29 @@ export interface components {
             mcp: boolean;
             oidc: boolean;
         };
+        /** @description What the conditions and the refused fields mean. state is that of the worst note, which comes first. */
+        Health: {
+            notes: components["schemas"]["HealthNote"][];
+            state: components["schemas"]["HealthState"];
+        };
+        /**
+         * @description One thing that is not as it should be, in fixed words. condition is the type of the condition behind it, whose message
+         *     has the details; null for refused fields.
+         */
+        HealthNote: {
+            advice: string;
+            condition?: string | null;
+            /** Format: date-time */
+            since?: string | null;
+            state: components["schemas"]["HealthState"];
+            summary: string;
+            who: components["schemas"]["WhoActs"];
+        };
+        /**
+         * @description From good to bad. Ok can still have notes that need nothing. Deleting is a cluster that goes away.
+         * @enum {string}
+         */
+        HealthState: "Ok" | "Starting" | "Updating" | "Attention" | "Broken" | "Deleting";
         /** @description Allocatable resources of the nodes that take ordinary Pods. Other workloads of the host share them. */
         HostCapacity: {
             cpu: string;
@@ -720,6 +782,7 @@ export interface components {
              */
             lifetimeHourMinutes: number;
             mcpUrl: string;
+            support: components["schemas"]["SupportContact"];
             tokens: components["schemas"]["TokenSettings"];
             version: string;
         };
@@ -742,6 +805,10 @@ export interface components {
         };
         Me: {
             authMethod: components["schemas"]["AuthKind"];
+            /** @description The roles that count everywhere. */
+            globalRoles: string[];
+            /** @description The groups that the identity provider gave. Empty for every kind of token. */
+            groups: string[];
             kind: components["schemas"]["CallerKind"];
             name: string;
             owner?: string | null;
@@ -749,6 +816,10 @@ export interface components {
             permissions: components["schemas"]["MePermissions"];
             robot?: components["schemas"]["RobotRef"] | null;
             roles: string[];
+            /** @description The roles in each team, for a person. A token has only permissions there. */
+            teamRoles: {
+                [key: string]: string[];
+            };
         };
         /**
          * @description The shape every FransHub console answers with. A scope is a team. A binding of every scope appears under each known
@@ -874,6 +945,15 @@ export interface components {
             field: string;
             kind: string;
         };
+        /**
+         * @description The name and the groups that the identity provider gave for a person whom no binding fits. groupCount is how many
+         *     groups there were, because groups is bounded.
+         */
+        RefusedSignIn: {
+            groupCount: number;
+            groups: string[];
+            name: string;
+        };
         /** @description The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released. */
         ReservedName: {
             /**
@@ -937,6 +1017,11 @@ export interface components {
          * @enum {string}
          */
         RoutingGateway: "None" | "Shared";
+        /** @description What the page before the sign-in shows. */
+        SignInHelp: {
+            refused?: components["schemas"]["RefusedSignIn"] | null;
+            support: components["schemas"]["SupportContact"];
+        };
         StartLogin: {
             /** @description The name of the machine, for the person who confirms. */
             client?: string | null;
@@ -965,6 +1050,11 @@ export interface components {
             name: string;
             quota: components["schemas"]["Quota"];
         };
+        /** @description Who helps the users of this installation. Both can be missing. url is an https or a mailto address. */
+        SupportContact: {
+            text?: string | null;
+            url?: string | null;
+        };
         /** @description create, usage and lead say what the caller may do in the team: create clusters, see the members, lead it. */
         Team: {
             create: boolean;
@@ -977,6 +1067,39 @@ export interface components {
         TeamList: {
             items: components["schemas"]["Team"][];
         };
+        /** @description more says that older entries are left out. eventsMissing says that the host did not give its events. */
+        Timeline: {
+            eventsMissing: boolean;
+            items: components["schemas"]["TimelineEntry"][];
+            more: boolean;
+        };
+        /**
+         * @description at is the last time, firstAt the first one of count equal ones in the same day. you says that the caller did it. by is
+         *     the name of whoever did it, only with audit:read. toKind and toName are the new owner; toName is a team, or with
+         *     audit:read any owner. warning, reason and message belong to Event; the message is untrusted text. reason of Other is
+         *     the action.
+         */
+        TimelineEntry: {
+            /** Format: date-time */
+            at: string;
+            by?: string | null;
+            /** Format: int64 */
+            count: number;
+            /** Format: date-time */
+            firstAt?: string | null;
+            kind: components["schemas"]["TimelineKind"];
+            message?: string | null;
+            reason?: string | null;
+            toKind?: components["schemas"]["OwnerKind"] | null;
+            toName?: string | null;
+            warning: boolean;
+            you: boolean;
+        };
+        /**
+         * @description What happened. The first ones come from the audit log of the console, Event from the host.
+         * @enum {string}
+         */
+        TimelineKind: "Created" | "Kept" | "OwnerChanged" | "CredentialIssued" | "DeletionRequested" | "ControlPlaneCurrent" | "Event" | "Other";
         Token: {
             /** Format: date-time */
             createdAt: string;
@@ -1044,6 +1167,11 @@ export interface components {
          * @enum {string}
          */
         VolumePolicy: "Delete" | "Retain";
+        /**
+         * @description Who can do something about a note.
+         * @enum {string}
+         */
+        WhoActs: "You" | "Administrator" | "Nobody";
     };
     responses: never;
     parameters: never;
@@ -1699,6 +1827,59 @@ export interface operations {
             };
             /** @description limit_exceeded, conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cluster_timeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Timeline"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2568,6 +2749,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    sign_in_help: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInHelp"];
                 };
             };
         };

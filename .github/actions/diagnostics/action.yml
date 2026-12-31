@@ -1,0 +1,23 @@
+name: Diagnostics
+description: Prints the state of the cluster of a failed job
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set +e
+        source test/e2e/context.sh
+        kubectl version
+        kubectl get vc -o wide
+        kubectl get pods,events -A
+        kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200
+        kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console --prefix --tail=200
+        kubectl get pods -A -l app=idp -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | while read -r namespace; do
+          kubectl -n "$namespace" logs deploy/idp --tail=100 < /dev/null
+        done
+        kubectl get gateways.gateway.networking.k8s.io -A -o yaml
+        kubectl get pods -A -l app.kubernetes.io/component=syncer -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u | while read -r namespace; do
+          echo "== $namespace"
+          kubectl -n "$namespace" logs deploy/syncer --tail=100 < /dev/null
+        done
+        exit 0

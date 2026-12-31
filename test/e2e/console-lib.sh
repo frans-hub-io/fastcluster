@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-CLUSTER=${CLUSTER:-fastcluster-dev}
-CONTEXT=${KUBE_CONTEXT:-kind-$CLUSTER}
+source "$(dirname "${BASH_SOURCE[0]}")/context.sh"
 IMAGE_REPOSITORY=${IMAGE_REPOSITORY:-franshub/fastcluster}
 IMAGE_TAG=${IMAGE_TAG:-dev}
 CONSOLE_REPOSITORY=${CONSOLE_REPOSITORY:-franshub/fastcluster-console}
@@ -44,7 +43,6 @@ absent() { local out; if out=$("$@" 2>&1); then echo "  still there: $out"; retu
 denied() { local answer; answer=$(kubectl auth can-i "$@" 2> /dev/null) || true; echo "  answer: $answer"; [[ "$answer" == no* ]]; }
 fails_with() { local want=$1 out; shift; if out=$("$@" 2>&1); then echo "  it worked: $out"; return 1; fi; echo "  $out"; [[ "$out" == *"$want"* ]]; }
 value_is() { local want=$1 got; shift; got=$("$@") || [[ -n "$want" && "$want" != 0 ]] || { echo "  the command failed"; return 1; }; echo "  got '$got', want '$want'"; [[ "$got" == "$want" ]]; }
-kubectl() { command kubectl --context "$CONTEXT" "$@"; }
 no_namespaces() { local left; left=$(kubectl get ns "vc-$1" "vc-$1-system" --ignore-not-found -o name) || return 1; echo "  left: $left"; [[ -z "$left" ]]; }
 forward() {
   local name=$1 namespace=$2 service=$3 port=$4
@@ -172,7 +170,7 @@ gateway:
       mode: Passthrough
       namespacePolicy: {from: Selector, selector: {matchLabels: {fastcluster.franshub.io/system: "true"}}}
 YAML
-  helm --kube-context "$CONTEXT" upgrade --install gateway traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART" -n gateway \
+  helm upgrade --install gateway traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART" -n gateway \
     --skip-crds -f "$WORK/traefik.yaml" --wait --timeout 4m > /dev/null
 }
 

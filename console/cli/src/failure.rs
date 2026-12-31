@@ -7,6 +7,8 @@ pub const FORBIDDEN: u8 = 4;
 pub const NOT_FOUND: u8 = 5;
 /// The same command may work a moment later.
 pub const TRY_LATER: u8 = 6;
+/// A limit or the name is in the way. The same command does not work until somebody changes something.
+pub const REFUSED: u8 = 7;
 
 #[derive(Debug)]
 pub struct Failure {
@@ -23,10 +25,13 @@ pub fn fail<T>(code: u8, message: impl Into<String>) -> Result<T> {
     })
 }
 
-/// Text from the network for a terminal: no control characters, and not too much of it.
-pub fn clean(text: &str) -> String {
+/// Text from the network without control characters.
+pub fn plain(text: &str) -> impl Iterator<Item = char> {
     text.chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .take(300)
-        .collect()
+}
+
+/// The same for a terminal, and not too much of it.
+pub fn clean(text: &str) -> String {
+    plain(text).take(300).collect()
 }

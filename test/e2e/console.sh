@@ -97,7 +97,7 @@ unnamed() { { helm template fastcluster "$ROOT/charts/fastcluster" --kube-versio
 check "a profile without egress is refused by name" unnamed "$WORK/incomplete.yaml"
 renders() { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" > /dev/null; }
 check "but not the one with it" renders "$WORK/values.yaml"
-check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
+check "the chart installs with the console" helm upgrade --install fastcluster "$ROOT/charts/fastcluster" \
   -n fastcluster -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl -n fastcluster get pods
 kubectl -n "$NS" scale deploy/proxy --replicas=1 > /dev/null
@@ -246,15 +246,15 @@ check "it opens MCP" initialize
 tools() { rpc token tools/list '{}' > /dev/null; value_is 10 jq -r '.result.tools | length' "$WORK/body"; }
 check "MCP lists the tools" tools
 check "MCP reads the cluster" tool_is Ready .result.structuredContent.cluster.phase get_cluster "{\"name\":\"$A\"}"
-check "MCP gives no kubeconfig" tool_is forbidden .error.data.code get_kubeconfig "{\"name\":\"$A\"}"
+check "MCP gives no kubeconfig" tool_is forbidden .result.structuredContent.code get_kubeconfig "{\"name\":\"$A\"}"
 check "MCP creates the second cluster" tool_is "$B ann@example.com" '.result.structuredContent | "\(.name) \(.owner)"' create_cluster "$(new_cluster "$B" payments)"
 
 echo "== limit"
 check "the third cluster is refused" refused 409 limit_exceeded ann POST /api/v1/clusters "$(new_cluster e2e-third payments)"
 check "the refusal names the limit" value_is "clusters owner:ann@example.com" jq -r '"\(.details.limit) \(.details.of)"' "$WORK/body"
-check "over MCP too" tool_is limit_exceeded .error.data.code create_cluster "$(new_cluster e2e-third payments)"
+check "over MCP too" tool_is limit_exceeded .result.structuredContent.code create_cluster "$(new_cluster e2e-third payments)"
 check "no cluster was created" absent kubectl get vc e2e-third
-check "MCP deletes only with the name repeated" tool_is confirmation_mismatch .error.data.code delete_cluster "{\"name\":\"$B\",\"confirm\":\"$A\"}"
+check "MCP deletes only with the name repeated" tool_is confirmation_mismatch .result.structuredContent.code delete_cluster "{\"name\":\"$B\",\"confirm\":\"$A\"}"
 check "MCP deletes the second cluster" tool_is true .result.structuredContent.deleting delete_cluster "{\"name\":\"$B\",\"confirm\":\"$B\"}"
 
 echo "== revoke"
@@ -281,7 +281,7 @@ check "the administrator creates its token" answers 201 ada POST /api/v1/robots/
 TOKEN=$(jq -r .token "$WORK/body")
 rm -f "$WORK/body"
 check "the robot does not see the cluster of its team" refused 404 not_found token GET "/api/v1/clusters/$A"
-check "nor over MCP" tool_is not_found .error.data.code get_cluster "{\"name\":\"$A\"}"
+check "nor over MCP" tool_is not_found .result.structuredContent.code get_cluster "{\"name\":\"$A\"}"
 check "nor delete it" refused 404 not_found token DELETE "/api/v1/clusters/$A"
 check "the lead gives it a cluster" owner_is "Robot ci payments" lea PUT "/api/v1/clusters/$C/owner" '{"kind":"Robot","name":"ci"}'
 check "the robot gets a credential for it" answers 200 token POST "/api/v1/clusters/$C/credential"

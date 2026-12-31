@@ -45,6 +45,7 @@ impl Modify for Security {
     paths(
         api::info,
         api::me,
+        api::sign_in_help,
         api::profiles,
         api::list_clusters,
         api::create_cluster,
@@ -53,6 +54,7 @@ impl Modify for Security {
         api::change_owner,
         api::delete_cluster,
         api::cluster_events,
+        api::cluster_timeline,
         api::kubeconfig,
         api::issue_credential,
         api::list_tokens,

@@ -21,7 +21,12 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
     let doc: Value = serde_json::from_str(&fastcluster_console::openapi::json()).unwrap();
     let mut seen = 0;
     // A program without a token starts here. tests/cli.rs checks what these two refuse.
-    let open = ["/api/v1/logins", "/api/v1/logins/token"];
+    // The page before a sign-in needs the help; tests/view.rs checks that it tells nothing about anybody else.
+    let open = [
+        "/api/v1/logins",
+        "/api/v1/logins/token",
+        "/api/v1/sign-in-help",
+    ];
     for (path, item) in doc["paths"].as_object().unwrap() {
         if open.contains(&path.as_str()) {
             continue;
@@ -45,7 +50,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 31);
+    assert_eq!(seen, 32);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -97,7 +102,11 @@ async fn a_second_user_cannot_tell_a_foreign_cluster_from_a_missing_one() {
     for tool in ["get_cluster", "get_kubeconfig"] {
         let a = app.mcp(&bob, tool, json!({"name": name})).await;
         let b = app.mcp(&bob, tool, json!({"name": missing})).await;
-        assert_eq!(a.body["error"]["data"]["code"], "not_found", "{}", a.text);
+        assert_eq!(
+            a.body["result"]["structuredContent"]["code"], "not_found",
+            "{}",
+            a.text
+        );
         assert_eq!(a.body, b.body);
     }
     let a = app
@@ -107,7 +116,11 @@ async fn a_second_user_cannot_tell_a_foreign_cluster_from_a_missing_one() {
             json!({"name": name, "confirm": name}),
         )
         .await;
-    assert_eq!(a.body["error"]["data"]["code"], "not_found", "{}", a.text);
+    assert_eq!(
+        a.body["result"]["structuredContent"]["code"], "not_found",
+        "{}",
+        a.text
+    );
     let list = app.get("/api/v1/clusters?limit=500", &bob).await;
     assert_eq!(list.body["items"], json!([]));
     assert_eq!(
@@ -161,7 +174,11 @@ async fn an_administrator_sees_and_deletes_but_gets_no_foreign_kubeconfig() {
     let r = app
         .mcp(&admin, "get_kubeconfig", json!({"name": name}))
         .await;
-    assert_eq!(r.body["error"]["data"]["code"], "forbidden", "{}", r.text);
+    assert_eq!(
+        r.body["result"]["structuredContent"]["code"], "forbidden",
+        "{}",
+        r.text
+    );
     let (agent, _) = app
         .api_token(&admin, &["clusters:read", "clusters:connect"])
         .await;
@@ -280,7 +297,11 @@ async fn tokens_are_a_subset_of_their_owner_and_follow_it() {
     let r = app
         .mcp(&plain, "get_kubeconfig", json!({"name": name}))
         .await;
-    assert_eq!(r.body["error"]["data"]["code"], "forbidden", "{}", r.text);
+    assert_eq!(
+        r.body["result"]["structuredContent"]["code"], "forbidden",
+        "{}",
+        r.text
+    );
     let r = app
         .call(
             Method::DELETE,
@@ -687,7 +708,7 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
         )
         .await;
     assert_eq!(
-        r.body["error"]["data"]["code"], "confirmation_mismatch",
+        r.body["result"]["structuredContent"]["code"], "confirmation_mismatch",
         "{}",
         r.text
     );

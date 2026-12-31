@@ -55,6 +55,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
 | `lifetimeHourMinutes` | `60` | How many minutes an hour of a lifetime lasts, 1 to 60, to rehearse the end of clusters. Set it with `testing.lifetimeHourMinutes` and `testing.deletesClustersEarly` of the chart, because the operator needs the same value |
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
+| `support.text`, `support.url` | none | Whom the users ask: one line of at most 200 characters, and an `https` or `mailto` address. Shown wherever the console sends somebody to an administrator, also on the page before the sign-in, so write nothing there that only signed-in people may know. In the chart `console.support` |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account
 (`sub`) that signs in with a user name keeps it, and every use of a session or a token of a person needs a confirmation by the

@@ -4,8 +4,7 @@ From an empty host cluster to the first virtual cluster, for the administrator o
 certificates and the identity provider. [The operation guide](operations.md) is for the time after that.
 
 This guide installs version 0.1.0 from the published chart. [Releases](releases.md) says how to check its signature. The nodes load images
-from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, copy the six images that `helm show values` names to a registry
-of your own, with their digests, and set `image.repository`, `console.image.repository` and `controlPlane.images`.
+from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, see [private registries](#private-registries).
 
 ## 1. What you need
 
@@ -13,7 +12,7 @@ of your own, with their digests, and set `image.repository`, `console.image.repo
 |---|---|
 | Kubernetes 1.36 or 1.37 with Cilium 1.20 | Everything. The [host requirements](host-requirements.md) are the full list with a check for each point. Go through its first four sections before you install |
 | A StorageClass with durable volumes | One volume of 5 GiB for the database of each cluster, and the volumes of the developers |
-| A Gateway of Gateway API 1.5 or newer whose proxies run as Pods on the Pod network | The addresses of the clusters, the applications and the console |
+| A Gateway of Gateway API 1.5 or newer, standard channel, whose proxies run as Pods on the Pod network. The [tests](tested.md) use 1.7.0 with Traefik | The addresses of the clusters, the applications and the console |
 | Two domains for nothing else, here `api.example.com` and `apps.example.com`, and a host name for the console outside both, here `console.example.com` | The same. A console inside one of the two domains is refused |
 | PostgreSQL | The console |
 | An identity provider with OIDC | Sign-in |
@@ -159,6 +158,8 @@ console:
     totalPerTeam: {cpu: "20", memory: 40Gi, storage: 100Gi}
 ```
 
+[Chart values](values.md) lists every value.
+
 What people get wrong most often:
 
 - **`hostCIDRs`** has the Pod range, the node range and every other address of the platform. Developers' Pods never reach them. A
@@ -221,3 +222,36 @@ kubectl get nodes
 `vc` as well, `kubectl` takes one of the two, so write `virtualclusters.fastcluster.franshub.io` in scripts.
 
 To see a cluster end without waiting for days, rehearse it, see [the operation guide](operations.md).
+
+## Private registries
+
+An installation uses six images: the operator, which is also the syncer, the console, kube-apiserver, kube-controller-manager,
+kine and CoreDNS. `helm show values oci://ghcr.io/frans-hub-io/charts/fastcluster --version <version>` names them with their digests.
+
+**The nodes must be able to pull the control plane images and the syncer without a pull secret on the Pod.** `imagePullSecrets` of
+the chart reaches the operator and console Pods only; the Pods of virtual clusters get none. The syncer runs the image of the
+operator. So use a registry that your nodes may pull from anonymously, or give the nodes the credentials, in the container runtime
+or with a credential provider of the kubelet. The tests do not cover private registries.
+
+1. Copy the six images with a tool that keeps the digest of a multi-architecture image, for example
+   `crane copy <source> <target>`.
+2. Set the new places in your values. The released chart keeps the tags and digests of `image` and `console.image`:
+
+    ```yaml
+    image: {repository: registry.example.com/franshub/fastcluster}
+    console:
+      image: {repository: registry.example.com/franshub/fastcluster-console}
+    controlPlane:
+      images:
+        apiServer: registry.example.com/kube-apiserver:<tag>@<digest>
+        controllerManager: registry.example.com/kube-controller-manager:<tag>@<digest>
+        kine: registry.example.com/kine:<tag>@<digest>
+        dns: registry.example.com/coredns:<tag>@<digest>
+    ```
+
+3. Before every upgrade copy the images of the new version and change `controlPlane.images`: a value of yours stays, so without
+   this the control planes would keep the old images.
+
+The chart itself can be copied too: `helm pull` it and `helm push` it to your registry.
+
+Images of developers are a matter of their clusters. A developer adds a pull secret inside the virtual cluster, as in any cluster.

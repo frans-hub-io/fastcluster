@@ -11,7 +11,7 @@ web address. The example below needs one with storage and web addresses.
 
 ![FastCluster new cluster: team, who uses it, what is left of the limits, and the profiles](assets/screens/new-cluster.webp)
 
-After about a minute the page of the cluster says `Ready`.
+The control plane of the cluster starts. When it runs, the page of the cluster says `Ready`.
 
 ## 2. Connect
 
@@ -55,7 +55,7 @@ kubectl rollout status deploy/web
 
 The page of the cluster shows the addresses, a minute or two later:
 
-![FastCluster cluster page: who can connect, end of the cluster, API endpoint and application addresses](assets/screens/cluster.webp)
+![FastCluster cluster page: health, how to connect, how much of the budget is in use, and when the cluster ends](assets/screens/cluster.webp)
 
 `https://demo.apps.example.com` and `https://web--demo.apps.example.com` answer with "hello from demo". A host name is always the
 name of the cluster, or a label, two dashes and that name. If the first page says that no server is available, load it again after a

@@ -29,11 +29,19 @@ struct Served {
 }
 
 async fn served(env: &Env) -> Served {
+    served_with(env, |_| {}).await
+}
+
+async fn served_with(
+    env: &Env,
+    change: impl FnOnce(&mut fastcluster_console::config::Config),
+) -> Served {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let edit = |c: &mut fastcluster_console::config::Config| {
         c.server.public_url = origin.parse().unwrap();
         c.server.allowed_hosts = vec![HOST.into()];
+        change(c);
     };
     let app = env.app_with(edit, Faults::default()).await;
     let service = app.router.clone();
@@ -882,4 +890,251 @@ preferences: {}
     let text = String::from_utf8_lossy(&done.stdout);
     let errors = String::from_utf8_lossy(&done.stderr);
     assert!(text.contains("--- PASS: TestKubeconfigs"), "{text}{errors}");
+}
+
+/// Does what the operator does with one name, so that a cluster takes a moment to start and to go.
+async fn operate(app: App, name: String) {
+    type Api = kube::api::Api<fastcluster_console::crd::VirtualCluster>;
+    let api: Api = kube::api::Api::all(app.admin.clone());
+    let patch = async |v: Value| {
+        let patch = kube::api::Patch::Merge(v);
+        let _ = api.patch(&name, &Default::default(), &patch).await;
+    };
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let Ok(Some(vc)) = api.get_opt(&name).await else {
+            continue;
+        };
+        if vc.metadata.deletion_timestamp.is_some() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            patch(json!({"metadata": {"finalizers": null}})).await;
+        } else if vc.metadata.finalizers.is_none() {
+            patch(json!({"metadata": {"finalizers": ["example.com/test"]}})).await;
+            app.operator(&name).await;
+            let status = json!({"status": {"phase": "Ready"}});
+            let patch = kube::api::Patch::Merge(status);
+            let _ = api.patch_status(&name, &Default::default(), &patch).await;
+        }
+    }
+}
+
+/// The commands of docs/pipelines-and-agents.md, with kubectl and curl that only write down what they are asked.
+#[tokio::test]
+async fn the_documented_pipeline_runs_again_and_again() {
+    let env = env_or_skip!();
+    let s = served(&env).await;
+    let app = &s.app;
+    let lead = app.idp.jwt(&unique("lea"), &["pay", "pay-lead"]);
+    app.robot(&lead, &app.pay, "ci").await;
+    let guide = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/pipelines-and-agents.md"
+    );
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let can: Vec<&str> = [
+        "clusters:read",
+        "clusters:create",
+        "clusters:connect",
+        "clusters:delete",
+    ]
+    .into_iter()
+    .filter(|p| guide.contains(&format!("`{p}`")))
+    .collect();
+    let token = app.robot_token(&lead, &app.pay, "ci", &can).await;
+    let name = unique("shop-ci");
+    let recipe = guide
+        .split("```sh\n")
+        .find(|b| b.contains("fastcluster create"))
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap()
+        .replace("shop-ci", &name)
+        .replace("--team payments", &format!("--team {}", app.pay))
+        .replace("--profile pipeline", "--profile small");
+
+    let mut m = Machine::new(&[("FC_TOKEN", &token), ("FC_CONSOLE", &s.origin)]);
+    let bin = m.home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = std::env::var("FASTCLUSTER_TEST_PROGRAM").unwrap();
+    std::os::unix::fs::symlink(program, bin.join("fastcluster")).unwrap();
+    for tool in ["kubectl", "curl"] {
+        use std::os::unix::fs::PermissionsExt;
+        let text = "#!/bin/sh\necho \"${0##*/} $*\" >> \"$HOME/calls\"\n[ \"$1\" != apply ] || [ ! -e \"$HOME/broken\" ] || exit 9\n";
+        std::fs::write(bin.join(tool), text).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join(tool), mode).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    m.env
+        .push(("PATH".into(), format!("{}:{path}", bin.display())));
+    let run = async || {
+        let _ = std::fs::remove_file(m.home.join("calls"));
+        let mut c = Command::new("sh");
+        c.args(["-c", &recipe])
+            .env_clear()
+            .env("HOME", &m.home)
+            .envs(m.env.iter().cloned())
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let done = c.output().await.unwrap();
+        let err = String::from_utf8(done.stderr).unwrap();
+        let left = app
+            .get(&format!("/api/v1/clusters/{name}"), &token)
+            .await
+            .status;
+        let calls = std::fs::read_to_string(m.home.join("calls")).unwrap_or_default();
+        (done.status.code().unwrap(), left, calls, err)
+    };
+    let operator = tokio::spawn(operate(app.clone(), name.clone()));
+    let create = ["create", &name, "--profile", "small", "--wait"];
+
+    for _ in 0..2 {
+        let (code, left, calls, err) = run().await;
+        assert_eq!((code, left), (0, 404), "{err}");
+        assert!(
+            calls.contains("kubectl apply") && calls.contains("curl "),
+            "{calls}"
+        );
+    }
+    // A run that was killed leaves its cluster, or one that is on its way out.
+    m.ok(&create).await;
+    let (code, left, _, err) = run().await;
+    assert_eq!((code, left), (0, 404), "{err}");
+    assert!(err.contains("is used again"), "{err}");
+    m.ok(&create).await;
+    m.ok(&["delete", &name, "--yes"]).await;
+    let (code, left, _, err) = run().await;
+    assert_eq!((code, left), (0, 404), "{err}");
+    assert!(err.contains("Waiting until it is gone"), "{err}");
+
+    // The cleanup runs after a failure too, and the pipeline still ends with the code of the failure.
+    std::fs::write(m.home.join("broken"), "").unwrap();
+    let (code, left, calls, err) = run().await;
+    assert_eq!((code, left), (9, 404), "{err}");
+    assert!(!calls.contains("curl "), "{calls}");
+    for _ in 0..4 {
+        let other = unique("full");
+        app.kubectl_create_for(&other, ("Team", &app.pay), &app.pay)
+            .await;
+    }
+    let (code, left, calls, err) = run().await;
+    assert_eq!((code, left, calls.as_str()), (7, 404, ""), "{err}");
+    assert!(err.contains("clusters: 4 of 4 used"), "{err}");
+    operator.abort();
+}
+
+#[tokio::test]
+async fn a_script_tells_the_refusals_of_a_create_apart() {
+    let env = env_or_skip!();
+    let s = served(&env).await;
+    let app = &s.app;
+    let ann = app.idp.jwt(&unique("ann"), &["dev", "pay"]);
+    let can = ["clusters:read", "clusters:create", "clusters:connect"];
+    let (token, _) = app.api_token(&ann, &can).await;
+    let m = Machine::new(&[("FC_TOKEN", &token), ("FC_CONSOLE", &s.origin)]);
+    let name = unique("demo");
+    let pay = app.pay.as_str();
+    let base = ["create", &name, "--profile", "small", "--team", pay];
+    let hint = format!("fastcluster kubeconfig {name} --wait");
+    let (code, out, err) = m.run(&base).await;
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(err.contains(&hint), "{err}");
+    app.cached(&[&name]).await;
+
+    // Until the cluster has an address the short form names the one that works.
+    let (code, _, err) = m.run(&["kubeconfig", &name]).await;
+    assert_eq!(code, 6, "{err}");
+    assert!(err.contains(&hint), "{err}");
+    let args = ["kubeconfig", &name, "--wait", "--timeout", "60"];
+    let (done, ()) = tokio::join!(m.run(&args), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        app.operator(&name).await;
+        app.status(&name, json!({"cpu": "0"})).await;
+    });
+    assert_eq!(done.0, 0, "{}", done.2);
+    assert!(m.home.join(".kube/config").exists());
+
+    let says = async |want: i32, args: &[&str], text: &str| {
+        let (code, out, err) = m.run(args).await;
+        assert_eq!((code, out.as_str()), (want, ""), "{args:?}: {err}");
+        assert!(err.contains(text), "{args:?}: {err}");
+    };
+    says(7, &base, "Add --reuse").await;
+    let reuse = [&base[..], &["--reuse"]].concat();
+    says(0, &reuse, "is used again").await;
+    says(0, &reuse, "It is deleted at").await;
+    says(0, &[&reuse[..], &["--wait"]].concat(), "is used again").await;
+    let other = [
+        "create",
+        &name,
+        "--reuse",
+        "--team",
+        pay,
+        "--profile",
+        "bare",
+    ];
+    says(7, &other, "its profile is small, not bare").await;
+    says(7, &reuse[..4], "Add --reuse").await;
+    let no_team = ["create", &name, "--profile", "small", "--reuse"];
+    says(7, &no_team, "--team is missing").await;
+    let huge = unique("huge");
+    says(
+        7,
+        &["create", &huge, "--profile", "huge"],
+        "cpu: 1 of 4 used",
+    )
+    .await;
+    let taken = unique("taken");
+    app.kubectl_create(&taken, "somebody", pay).await;
+    says(
+        7,
+        &["create", &taken, "--profile", "small", "--reuse"],
+        "not available",
+    )
+    .await;
+    says(1, &["create", "a--b", "--profile", "small"], "two dashes").await;
+
+    let out: Value =
+        serde_json::from_str(&m.ok(&["get", &name, "--output", "json"]).await).unwrap();
+    let r = app.get(&format!("/api/v1/clusters/{name}"), &ann).await;
+    for field in [
+        "name",
+        "phase",
+        "owner",
+        "ownerKind",
+        "team",
+        "profile",
+        "endpoint",
+        "applications",
+        "expiryReason",
+    ] {
+        assert_eq!(out[field], r.body[field], "{field}");
+        assert!(!out[field].is_null(), "{field}");
+    }
+    let list = m.ok(&["list"]).await;
+    assert!(list.contains(&name), "{list}");
+    assert!(list.lines().all(|l| l.chars().count() <= 80), "{list}");
+    let (code, _, _) = m.run(&["get", "no-such-cluster"]).await;
+    assert_eq!(code, 5);
+}
+
+#[tokio::test]
+async fn a_missing_team_names_the_teams_to_choose_from() {
+    let env = env_or_skip!();
+    let s = served_with(&env, |c| c.limits.require_team = true).await;
+    let ann = s.app.idp.jwt(&unique("ann"), &["dev", "pay"]);
+    let (token, _) = s
+        .app
+        .api_token(&ann, &["clusters:read", "clusters:create"])
+        .await;
+    let m = Machine::new(&[("FC_TOKEN", &token), ("FC_CONSOLE", &s.origin)]);
+    let (code, _, err) = m
+        .run(&["create", &unique("demo"), "--profile", "small"])
+        .await;
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("--team: ") && err.contains(&s.app.pay),
+        "{err}"
+    );
 }

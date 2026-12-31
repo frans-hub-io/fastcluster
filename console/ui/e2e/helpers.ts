@@ -46,7 +46,7 @@ export async function shot(page: Page, name: string): Promise<void> {
   await settled(page);
   const width = String(page.viewportSize()?.width ?? 0);
   const theme = (await page.locator('html').getAttribute('data-mantine-color-scheme')) ?? 'dark';
-  const dialog = (await page.getByRole('dialog').count()) > 0;
+  const dialog = (await page.getByRole('dialog').or(page.getByRole('menu')).count()) > 0;
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(SHOTS, `${name}-${width}-${theme}.png`), fullPage: !dialog });
 }
