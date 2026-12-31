@@ -16,6 +16,10 @@ export function managesRobots(me: Me | null | undefined): boolean {
   return anywhere(me, 'teams:lead') || (me?.permissions.global.includes('clusters:admin') ?? false);
 }
 
+export function managesNames(me: Me | null | undefined): boolean {
+  return me?.permissions.global.includes('clusters:admin') ?? false;
+}
+
 export function managesPeople(me: Me | null | undefined): boolean {
   return ['tokens:admin', 'clusters:admin'].every((p) => me?.permissions.global.includes(p));
 }

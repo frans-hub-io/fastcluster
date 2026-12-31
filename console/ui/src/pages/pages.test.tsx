@@ -200,8 +200,8 @@ describe('new cluster', () => {
   });
 
   it('says when a reserved name is free', async () => {
-    const message = 'this cluster name is not available before 2026-03-09 10:31 UTC, because it was in use a short time ago; choose another one';
-    server.use(http.post('/api/v1/clusters', () => HttpResponse.json({ code: 'name_taken', message, details: { freeAt: '2026-03-09T10:31:00Z' } }, { status: 409 })));
+    const message = 'this cluster name is not available before 2026-03-09 11:00 UTC, because it was in use a short time ago; choose another one';
+    server.use(http.post('/api/v1/clusters', () => HttpResponse.json({ code: 'name_taken', message, details: { freeAt: '2026-03-09T11:00:00Z' } }, { status: 409 })));
     const { user } = renderApp('/new');
     await user.type(await screen.findByRole('textbox', { name: /^Name/ }), 'web-preview');
     await choose(user, 'Team', 'No team');
@@ -371,7 +371,7 @@ describe('cluster', () => {
 
   it('makes no link and no markup of a name that the cluster cannot have', async () => {
     const names = ['javascript:alert(1)', 'other.apps.example.com', '<img src=x onerror=alert(1)>', 'demo.apps.example.com@evil.example.com'];
-    state.clusters = state.clusters.map((c) => ({ ...c, applications: { hostnames: names, count: 4 }, refused: [{ kind: 'Pod', field: '<script>x</script>', count: 1, advice: '<b>no</b>' }] }));
+    state.clusters = state.clusters.map((c) => ({ ...c, applications: { hostnames: names, count: 4, domain: 'apps.example.com' }, refused: [{ kind: 'Pod', field: '<script>x</script>', count: 1, advice: '<b>no</b>' }] }));
     renderApp('/clusters/demo');
     const applications = await screen.findByTestId('applications');
     expect(within(applications).getAllByTestId('application').map((e) => e.textContent)).toEqual(names);
@@ -390,6 +390,12 @@ describe('cluster', () => {
     renderApp('/clusters/checkout-tests');
     expect(await screen.findByTestId('applications')).toHaveTextContent('Applications cannot get an address now.');
     cleanup();
+    state.clusters = state.clusters.map((c) => ({ ...c, conditions: [], applications: { hostnames: ['checkout-tests.apps.example.com'], count: 1, domain: null } }));
+    renderApp('/clusters/checkout-tests');
+    expect(await screen.findByTestId('applications')).toHaveTextContent('The console does not know the domain for applications, so it shows no addresses.');
+    expect(within(screen.getByTestId('applications')).queryByRole('link')).not.toBeInTheDocument();
+    cleanup();
+    state.clusters = state.clusters.map((c) => ({ ...c, applications: null }));
     renderApp('/clusters/payments-integration-environment-eu');
     await screen.findByTestId('facts');
     expect(screen.queryByTestId('applications')).not.toBeInTheDocument();
@@ -504,6 +510,33 @@ describe('robots', () => {
     expect(await screen.findByText('Robots are managed by the lead of a team.')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Robots' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'People' })).not.toBeInTheDocument();
+  });
+});
+
+describe('reserved names', () => {
+  it('are freed by an administrator after a warning', async () => {
+    const { user } = renderApp('/names');
+    await waitFor(() => expect(rows('name-row')).toHaveLength(3));
+    expect(screen.getByText('payments/ci (robot)')).toBeInTheDocument();
+    expect(screen.getByText('an account that was released')).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'Search by name or owner' }), 'sam@');
+    expect(rows('name-row')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: /^Free checkout-load-test/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Bookmarks and cookies of the old applications can then reach those of the next cluster.');
+    expect(dialog).toHaveTextContent('sam@example.com');
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    await user.click(within(dialog).getByRole('button', { name: 'Free name' }));
+    expect(await screen.findByText('No name matches')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/v1/names/checkout-load-test-of-the-spring-release']);
+  });
+
+  it('are not for a developer', async () => {
+    state.role = 'developer';
+    renderApp('/names');
+    expect(await screen.findByText('Only an administrator can open this page.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Reserved names' })).not.toBeInTheDocument();
+    expect(calls.some((c) => c.path === '/api/v1/names')).toBe(false);
   });
 });
 

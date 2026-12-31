@@ -329,6 +329,21 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'person-released');
     });
 
+    test('an administrator frees a reserved name', async ({ page }) => {
+      if ((page.viewportSize()?.width ?? 0) < 500) await page.setViewportSize({ width: 360, height: 800 });
+      await visit(page, '/');
+      await nav(page, 'Reserved names');
+      await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', theme);
+      await expect(page.getByTestId('name-row')).toHaveCount(3);
+      await check(page, 'reserved names');
+      await shot(page, 'names');
+      await page.getByRole('button', { name: 'Free preview-1042' }).click();
+      await check(page, 'free a name');
+      await shot(page, 'name-free');
+      await page.getByRole('dialog').getByRole('button', { name: 'Free name' }).click();
+      await expect(page.getByTestId('name-row')).toHaveCount(2);
+    });
+
     test('a member sees totals only', async ({ page }) => {
       await visit(page, '/?mockRole=developer');
       await page.goto('/usage?scope=team%3Apayments');
@@ -443,7 +458,7 @@ test('header controls take a 44 px touch on a phone', async ({ page }, info) => 
 
 test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/login', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/login', '/robots', '/people', '/people/sam%40example.com', '/names', '/audit', '/about']) {
     await visit(page, url);
     await check(page, `360 ${url}`);
   }

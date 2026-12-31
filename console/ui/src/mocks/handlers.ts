@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
+import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, ReservedName, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import { infoFor, initialAudit, initialClusters, initialNames, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
 import { parseMilli } from '../lib/quantity';
@@ -19,6 +19,7 @@ interface State {
   clusters: StoredCluster[];
   tokens: Token[];
   robots: StoredRobot[];
+  names: ReservedName[];
   sessions: Record<string, number>;
   accounts: string[];
   transitionMs: number;
@@ -30,7 +31,7 @@ interface State {
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), names: initialNames(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
 }
 
 export let state: State = fresh();
@@ -403,6 +404,15 @@ export const handlers = [
     if (ownedBy(name).length) return fail(409, 'clusters_owned', 'this person still owns clusters');
     state.accounts = state.accounts.filter((n) => n !== name);
     record('access.release', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.get(`${API}/names`, () => (admin() ? HttpResponse.json({ items: state.names }) : fail(403, 'forbidden', 'requires permission clusters:admin'))),
+  http.delete(`${API}/names/:name`, ({ params }) => {
+    const name = String(params.name);
+    if (!state.names.some((n) => n.name === name)) return fail(404, 'not_found', 'reserved name not found');
+    state.names = state.names.filter((n) => n.name !== name);
+    record('cluster.name.free', name);
     return new HttpResponse(null, { status: 204 });
   }),
 

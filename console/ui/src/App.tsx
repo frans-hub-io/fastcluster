@@ -17,6 +17,7 @@ const OverviewPage = lazy(() => import('./pages/Overview'));
 const TokensPage = lazy(() => import('./pages/Tokens'));
 const RobotsPage = lazy(() => import('./pages/Robots'));
 const PeoplePage = lazy(() => import('./pages/People'));
+const NamesPage = lazy(() => import('./pages/Names'));
 const PersonPage = lazy(() => import('./pages/Person'));
 const AuditPage = lazy(() => import('./pages/Audit'));
 const AboutPage = lazy(() => import('./pages/About'));
@@ -40,6 +41,7 @@ export function AppRoutes() {
         <Route path="robots" element={<RobotsPage />} />
         <Route path="people" element={<PeoplePage />} />
         <Route path="people/:name" element={<PersonPage />} />
+        <Route path="names" element={<NamesPage />} />
         <Route path="login" element={<LoginPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="about" element={<AboutPage />} />

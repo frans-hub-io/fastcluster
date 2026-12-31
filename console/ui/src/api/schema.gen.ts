@@ -261,6 +261,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The names of deleted clusters that are still reserved for their last owner, the newest first. Needs clusters:admin. */
+        get: operations["list_names"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/names/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Frees the reserved name of a deleted cluster, so that everybody can use it at once. Visitors of its old applications can then arrive at those of the next cluster. It is audited and fails when that is not possible. Needs clusters:admin. */
+        delete: operations["free_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/people": {
         parameters: {
             query?: never;
@@ -462,10 +496,14 @@ export interface components {
             kubeconfig: boolean;
             owner: components["schemas"]["OwnerKind"][];
         };
-        /** @description The host names of routes that the Gateway has accepted, at most 20, and how many there are. */
+        /**
+         * @description The host names of routes that the Gateway has accepted, at most 20, how many there are, and the domain that they are
+         *     directly below. Without a domain in the configuration of the console there are no host names.
+         */
         Applications: {
             /** Format: int32 */
             count: number;
+            domain?: string | null;
             hostnames: string[];
         };
         AuditList: {
@@ -826,6 +864,21 @@ export interface components {
             count: number;
             field: string;
             kind: string;
+        };
+        /** @description The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released. */
+        ReservedName: {
+            /**
+             * Format: date-time
+             * @description From this time on everybody can use the name.
+             */
+            freeAt: string;
+            name: string;
+            owner?: string | null;
+            ownerKind?: components["schemas"]["OwnerKind"] | null;
+            team?: string | null;
+        };
+        ReservedNameList: {
+            items: components["schemas"]["ReservedName"][];
         };
         Resources: {
             cpu: string;
@@ -1990,6 +2043,111 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservedNameList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    free_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Free */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The name is not reserved */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: a cluster with this name exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

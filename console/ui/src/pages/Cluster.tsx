@@ -80,15 +80,18 @@ const REFUSED: Column<RefusedField>[] = [
 
 /** The names come from inside the cluster, so only one that the cluster can have becomes a link. */
 function Applications({ cluster, applications }: { cluster: Cluster; applications: NonNullable<Cluster['applications']> }) {
-  const { hostnames, count } = applications;
+  const { hostnames, count, domain } = applications;
   const more = count - hostnames.length;
   if (cluster.conditions.some((c) => c.type === 'RoutingReady' && c.status === 'False')) {
     return <Text size="sm">Applications cannot get an address now. The condition RoutingReady says why.</Text>;
   }
+  if (!domain) {
+    return <Text size="sm">The console does not know the domain for applications, so it shows no addresses. Ask your administrator.</Text>;
+  }
   if (count <= 0) {
     return (
       <Text size="sm" c="dimmed" className="fc-break">
-        No application has an address yet. Create an HTTPRoute with the parent shared in the namespace fastcluster and the host name {cluster.name} or a label, two dashes and {cluster.name}, below the domain that your administrator names.
+        No application has an address yet. Create an HTTPRoute with the parent shared in the namespace fastcluster and the host name {cluster.name} or a label, two dashes and {cluster.name}, directly below {domain}.
       </Text>
     );
   }
@@ -96,7 +99,7 @@ function Applications({ cluster, applications }: { cluster: Cluster; application
     <Card withBorder padding="md">
       <Stack gap={4} component="ul" className="fc-cards" aria-label="Application addresses">
         {hostnames.map((hostname) => {
-          const url = applicationUrl(hostname, cluster.name);
+          const url = applicationUrl(hostname, cluster.name, domain);
           return (
             <li key={hostname} className="fc-break" data-testid="application">
               {url ? (

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -17,6 +17,7 @@ export const qk = {
   teams: ['teams'] as const,
   robots: ['robots'] as const,
   people: ['people'] as const,
+  names: ['names'] as const,
   usage: (scope: string) => ['usage', scope] as const,
   audit: (f: AuditFilters) => ['audit', f] as const,
 };
@@ -186,6 +187,18 @@ export function useReleaseName() {
   return useMutation({
     mutationFn: (name: string) => request<undefined>(`${API}/people/${encodeURIComponent(name)}/account`, { method: 'DELETE' }),
     onSettled: () => Promise.all([qk.people, qk.tokens].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+export function useReservedNames(enabled = true) {
+  return useQuery({ queryKey: qk.names, queryFn: () => request<ReservedNameList>(`${API}/names`), enabled, staleTime: 0 });
+}
+
+export function useFreeName() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => request<undefined>(`${API}/names/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.names }),
   });
 }
 

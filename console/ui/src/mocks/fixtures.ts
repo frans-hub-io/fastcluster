@@ -1,4 +1,6 @@
-import type { AuditRecord, Cluster, Info, Me, Profile, Robot, Token, Totals } from '../api/types';
+import type { AuditRecord, Cluster, Info, Me, Profile, ReservedName, Robot, Token, Totals } from '../api/types';
+
+const APP_DOMAIN = 'apps.example.com';
 
 export type MockRole = 'admin' | 'developer' | 'viewer' | 'lead' | 'auditor';
 
@@ -97,7 +99,7 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     idleTimeout: profile.idleTimeout,
     lastActivity: null,
     volumes: profile.volumes,
-    applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0 } : null,
+    applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0, domain: APP_DOMAIN } : null,
     refused: [],
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],
   };
@@ -141,13 +143,21 @@ export function initialClusters(): StoredCluster[] {
   const idle = { ...ready(makeCluster('checkout-tests', NAMES.lead, small, 720, 400 * HOUR, 'payments')), idleDays: 12 };
   idle.used = { cpu: '0', memory: '0', storage: '6Gi', ephemeralStorage: '0', pods: '0' };
   const demo: StoredCluster = { ...ready(makeCluster('demo', NAMES.admin, small, 24, 19 * HOUR)), expiryReason: 'Idle', expiring: true };
-  demo.applications = { hostnames: ['demo.apps.example.com', 'web--demo.apps.example.com', 'payments-integration-environment-preview--demo.apps.example.com'], count: 23 };
+  demo.applications = { hostnames: ['demo.apps.example.com', 'web--demo.apps.example.com', 'payments-integration-environment-preview--demo.apps.example.com'], count: 23, domain: APP_DOMAIN };
   demo.refused = [
     { kind: 'Pod', field: 'spec.containers[*].ports[*].hostPort', count: 3, advice: 'Remove it. Reach the Pod through a Service, or through an HTTPRoute when the cluster has application addresses.' },
     { kind: 'HTTPRoute', field: 'spec.hostnames[*]', count: 1, advice: 'Give 1 to 16 names. Each is the name of the cluster, or a label, two dashes and that name, directly below the domain for applications.' },
   ];
   demo.conditions.push({ type: 'Expiring', status: 'True', reason: 'Idle', message: 'Nobody uses the cluster', lastTransitionTime: iso(-7 * HOUR) });
   return [demo, blocked, idle, ready(makeCluster('ranking', 'kim@example.com', small, 168, 30 * HOUR, 'search'))];
+}
+
+export function initialNames(): ReservedName[] {
+  return [
+    { name: 'preview-1042', owner: 'ci', ownerKind: 'Robot', team: 'payments', freeAt: iso(150 * HOUR) },
+    { name: 'checkout-load-test-of-the-spring-release', owner: 'sam@example.com', ownerKind: 'User', team: null, freeAt: iso(60 * HOUR) },
+    { name: 'old-search', owner: null, ownerKind: null, team: null, freeAt: iso(5 * HOUR) },
+  ];
 }
 
 export function initialTokens(): Token[] {

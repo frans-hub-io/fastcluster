@@ -44,10 +44,13 @@ describe('names', () => {
 
 describe('addresses and network', () => {
   it('links only host names that the cluster can have', () => {
-    expect(applicationUrl('demo.apps.example.com', 'demo')).toBe('https://demo.apps.example.com/');
-    expect(applicationUrl('web--demo.apps.example.com', 'demo')).toBe('https://web--demo.apps.example.com/');
-    const bad = ['', 'demo', 'other.example.com', 'web-demo.example.com', '--demo.example.com', 'xn--demo.example.com', 'javascript:alert(1)//demo.example.com', 'demo.example.com/x', 'demo.example.com:8443', 'demo.example.com.', 'user@demo.example.com', 'demo@evil.example.com', 'DEMO.example.com', 'demo.1.2.3', 'demo.exаmple.com', `demo.${'a.'.repeat(130)}com`];
-    for (const hostname of bad) expect(applicationUrl(hostname, 'demo'), hostname).toBeNull();
+    const url = (hostname: string, domain: string | null = 'apps.example.com') => applicationUrl(hostname, 'demo', domain);
+    expect(url('demo.apps.example.com')).toBe('https://demo.apps.example.com/');
+    expect(url('web--demo.apps.example.com')).toBe('https://web--demo.apps.example.com/');
+    const bad = ['', 'demo', 'other.apps.example.com', 'web-demo.apps.example.com', '--demo.apps.example.com', 'xn--demo.apps.example.com', 'javascript:alert(1)//demo.apps.example.com', 'demo.apps.example.com/x', 'demo.apps.example.com:8443', 'demo.apps.example.com.', 'user@demo.apps.example.com', 'DEMO.apps.example.com', 'demo.аpps.example.com', 'x.demo.apps.example.com', 'demo.evil.example', 'demo.example.com', 'demo.apps.example.com.evil.example', 'demoapps.example.com'];
+    for (const hostname of bad) expect(url(hostname), hostname).toBeNull();
+    expect(url('demo.apps.example.com', null)).toBeNull();
+    expect(applicationUrl('127.0.0.1', '127', 'apps.example.com')).toBeNull();
   });
   it('says in words what a profile opens', () => {
     const range = { cidr: '198.51.100.0/24', ports: [{ protocol: 'TCP' as const, port: 443 }, { protocol: 'UDP' as const, port: 8000, endPort: 8099 }] };

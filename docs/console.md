@@ -135,15 +135,21 @@ does not answer a create in time, the console looks for the cluster and reports 
 
 When a cluster is gone, its name stays reserved for its last owner for seven days, because it is part of the addresses of
 applications: nobody else receives their bookmarks and cookies. Another owner gets `name_taken` with `freeAt` in the details,
-the time from which the name is free; the answer does not say whose it was. The same owner can use the name again at once.
+the full hour from which the name is free; the answer does not say whose it was. The same owner can use the name again at once.
+The limits of the owner are checked before the name.
 
 - The owner is the last one of the cluster: a person, a team, or a robot of a team. After a hand-over that is the team, so a
   member then creates the cluster for the team to get the name again.
 - The time starts when the console finds the cluster gone, within a minute, also when it ended by itself or an administrator
   deleted it. While the console is down the start waits.
 - After a release of a user name the next account with that name is somebody else and waits too.
-- The rule holds for the console. An administrator who needs a name earlier creates the cluster with `kubectl`, and should then
-  know that visitors of the old applications can arrive at the new ones.
+- `limits.reservedNamesPerOwner` (200) bounds how many such names one person, team or robot keeps. At the bound the owner gets
+  `limit_exceeded` for a further name, also when a cluster is handed to them. They can still use their own reserved names and
+  delete clusters, and no reservation ends early. A pipeline with a new name for every run can need a higher value.
+- An administrator (`clusters:admin`) sees the names on the page **Reserved names** and frees one there or with
+  `DELETE /api/v1/names/<name>`; `GET /api/v1/names` lists them. Visitors of the old applications can then arrive at the new
+  ones, so the page asks to talk to the last owner first. It is recorded as `cluster.name.free` and fails without the record.
+- The rule holds for the console, not for `kubectl` on the host.
 
 ### Network
 
@@ -170,8 +176,10 @@ The page of a cluster, REST and MCP show what the operator writes into the statu
   them. At most 20.
 
 Both come from inside the cluster, where the developer is the administrator. The console leaves out a host name that the
-cluster cannot have and a field that is not a path. The page shows them as text and makes a link only of a host name that it
-has checked again. MCP gives them only in `get_cluster`, under `untrusted`. The advice is a fixed text of the console.
+cluster cannot have and a field that is not a path. It takes only `<cluster>.<domain>` and `<label>--<cluster>.<domain>`, where the
+chart passes `appGateway.domain` as `applications.domain`; without that domain it shows no host name. The page shows the names
+as text and makes a link only of one that it has checked again. MCP gives them only in `get_cluster`,
+under `untrusted`. The advice is a fixed text of the console.
 
 ### Lifetime
 
@@ -371,9 +379,11 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create,
-  update, change of owner and delete, new credentials, a notification that was not delivered, token create and revoke, robot create and delete, end of access,
-  release of a name, a person whom the provider refuses, a confirmed or refused sign-in of the program, each with time, principal, how it authenticated (browser, token,
+- **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create
+  (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
+  that was not delivered, token create and revoke, robot create and delete, end of access,
+  release of a user name, a freed cluster name, a person whom the provider refuses, a confirmed or refused sign-in of the
+  program, each with time, principal, how it authenticated (browser, token,
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
   The record comes before the change for a new token, for a cluster that is created for another owner, and for every change
@@ -386,7 +396,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, refused fields, addresses of
 applications, budget use, conditions, events, how to connect, change of owner, delete),
-New cluster, Tokens, Sign in a program, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
+New cluster, Tokens, Sign in a program, Robots, People, Reserved names, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
 takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
 Playwright and axe.
 

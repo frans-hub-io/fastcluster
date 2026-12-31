@@ -705,7 +705,9 @@ display and for the annotation on a retained namespace.
   change to a cluster of somebody else, which for a person includes the clusters of teams and robots.
 - A cluster of another owner answers `404`, the same as one that does not exist. A name that was used by another
   owner or team in the last seven days answers as taken, because the name is part of the host names of
-  applications (section 20). The refusal says when the name is free and not whose it was.
+  applications (section 20). The refusal says from which full hour the name is free and not whose it was. The limits of the
+  caller come first. An owner keeps a bounded number of such names and at the bound gets no further one, so that no
+  reservation ends early and a deletion always works. An administrator can free a name, which is recorded.
 - The seven days start when the console finds the cluster gone, and the last owner counts: a person, a team and a robot
   of a team are three owners, also with the same name. After a release of a user name the next account is another owner.
   The console keeps this in its database, also for clusters that it did not create. `kubectl` on the host is not bound by it.
@@ -952,7 +954,8 @@ Requirements on the host:
    the browser sends it to the applications of the other clusters. An application should name its cookies with the prefix
    `__Host-`, which binds them to its own host name. When clusters must not share them at all, enter the domain into the
    Public Suffix List or give the groups their own installation.
-6. It is separate from the API domain (section 19).
+6. It is separate from the API domain (section 19). The host of the console is in neither of the two, because a cluster could
+   have the same name below them; the chart refuses such values.
 
 ### Host names
 

@@ -275,7 +275,7 @@ console:
     totalPerTeam: {cpu: "20", memory: 40Gi, storage: 20Gi}
 YAML
 sed '/^      egress:/d' "$WORK/values.yaml" > "$WORK/incomplete.yaml"
-unnamed() { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" 2>&1 > /dev/null | grep egress; }
+unnamed() { { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" 2>&1 > /dev/null || true; } | grep egress; }
 check "a profile without egress is refused by name" unnamed "$WORK/incomplete.yaml"
 check "but not the one with it" refute unnamed "$WORK/values.yaml"
 check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
@@ -500,7 +500,11 @@ check "and not whose it was" refute grep -q ann "$WORK/body"
 again() { local i; for i in $(seq 1 6); do refused 409 name_taken ben POST /api/v1/clusters "$(new_cluster "$B" shipping)" || return 1; done; }
 check "on every replica" again
 check "no cluster was created" refute kubectl get vc "$B"
-check "the same owner gets it" answers 201 ann POST /api/v1/clusters "$(new_cluster "$B" payments)"
+check "ann cannot free a name" refused 403 forbidden ann DELETE "/api/v1/names/$B"
+check "the administrator sees the last owner" long_wait field_is ann@example.com ".items[] | select(.name == \"$A\").owner" ada GET /api/v1/names
+check "and frees the name" answers 204 ada DELETE "/api/v1/names/$A"
+check "it is recorded" field_is "$A" '.items[0].cluster' ada GET /api/v1/audit?action=cluster.name.free
+check "the same owner gets the other one" answers 201 ann POST /api/v1/clusters "$(new_cluster "$B" payments)"
 check "and deletes it" answers 202 ann DELETE "/api/v1/clusters/$B"
 check "it is gone again" long_wait refused 404 not_found ann GET "/api/v1/clusters/$B"
 
