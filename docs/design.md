@@ -775,7 +775,7 @@ Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcl
 
 **The console needs an https URL.** Kubernetes accepts only an `https` issuer, and with another one the API server would
 not start. The chart refuses `console.publicUrl` with `http://` and names this reason, and so does the operator at its
-start. This includes `http://localhost`, which the console itself accepts for development.
+start. This includes `http://127.0.0.1`, which the console itself accepts for development.
 
 The virtual API server accepts three kinds of credentials and no other: certificates
 signed by the operator (the components and the kubeconfig of the host administrator), credentials of the console, and

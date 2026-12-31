@@ -224,8 +224,10 @@ token for its secret.
 - The end of access, a release of the name or a person whom the identity provider refuses also ends a sign-in between
   confirmation and token.
 - When the program runs at another address than the browser, the page shows that address in a red box, and the person has to
-  tick that they ran the command there. Addresses of one IPv6 /64 count as the same; IPv4 and IPv6 do not. When the console sees only a
-  proxy, it says that it does not know the address and asks for the same tick. Set `server.trustedProxies` so that it knows.
+  tick that they ran the command there. Addresses of one IPv6 /64 count as the same; IPv4 and IPv6 do not. When a request
+  comes through a proxy that `server.trustedProxies` does not name, the console says that it does not know the address and asks
+  for the same tick. It recognizes such a proxy only by its forwarding header, so a load balancer in front must pass on the
+  address of the client.
 - A person can look at 20 codes in ten minutes. Starts, questions and wrong secrets are limited for each client address,
   starts over IPv6 for each /48. Requests from web pages (`Origin`) are refused. When 10 000 sign-ins wait, new ones get `503`, with a
   line in the log and the metric `fastcluster_console_logins_full_total`.
