@@ -101,7 +101,13 @@ const ADVICE: &[(&str, &str, &str)] = &[
 ];
 
 /// The parts of a Pod that are refused as a whole only for their length.
-const LENGTHY: &[&str] = &[".env", ".args", ".command", "metadata.labels", "metadata.annotations"];
+const LENGTHY: &[&str] = &[
+    ".env",
+    ".args",
+    ".command",
+    "metadata.labels",
+    "metadata.annotations",
+];
 
 fn advice(kind: &str, field: &str) -> &'static str {
     if kind == "Pod" && LENGTHY.iter().any(|end| field.ends_with(end)) {

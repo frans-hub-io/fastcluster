@@ -154,8 +154,10 @@ func TestConsoleKnowsWhoHelps(t *testing.T) {
 	if out := consoleTemplate(t, "console.support.text=Platform team", "console.support.url=https://help.example.com"); !strings.Contains(out, want) {
 		t.Errorf("the configuration has no %q", want)
 	}
-	if out, err := renderConsole(t, "console.support.url=http://help.example.com"); err == nil {
-		t.Errorf("a link without TLS is accepted:\n%s", out)
+	for _, set := range []string{"url=http://help.example.com", "url=https://a:b@help.example.com", "text=Platform\tteam"} {
+		if _, err := renderConsole(t, "console.support."+set); err == nil {
+			t.Errorf("%q is accepted", set)
+		}
 	}
 }
 
