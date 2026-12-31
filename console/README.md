@@ -26,12 +26,12 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
 | `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect. `https`; for development also `http://127.0.0.1:<port>`, not `localhost` |
 | `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
-| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the Gateway or of any other proxy in front, so that the limit for each client address and the audit log see the clients |
+| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients |
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
 | `server.authFailuresPerMinute` | 30 | Failed sign-ins and tokens per client address before the answer is 429. Valid ones always pass |
-| `database.urlFile` | | PostgreSQL URL |
+| `database.urlFile` | | PostgreSQL URL. With `?sslmode=verify-full` the server needs a certificate for its host name, from a public authority or from the one in `sslrootcert=<file>` |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
 | `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |

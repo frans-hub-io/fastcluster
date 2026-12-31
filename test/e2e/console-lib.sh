@@ -149,8 +149,8 @@ identity_provider() {
   put kubectl -n "$NS" create secret generic idp --from-file=config.yaml="$WORK/dex.yaml"
   put kubectl -n "$NS" create secret generic postgres --from-literal=password="$DATABASE_PASSWORD"
   put kubectl -n fastcluster create secret generic console-oidc --from-literal=client-secret="$SECRET" --from-file=ca.crt="$WORK/ca.crt"
-  put kubectl -n fastcluster create secret generic console-database \
-    --from-literal=url="postgres://postgres:$DATABASE_PASSWORD@postgres.$NS.svc.cluster.local:5432/postgres"
+  printf %s "postgres://postgres:$DATABASE_PASSWORD@postgres.$NS.svc.cluster.local:5432/postgres" |
+    put kubectl -n fastcluster create secret generic console-database --from-file=url=/dev/stdin
   put kubectl -n fastcluster create secret generic console-webhook --from-literal=key="$WEBHOOK_KEY" --from-file=ca.crt="$WORK/ca.crt"
   kubectl -n "$NS" apply -f - > /dev/null <<YAML
 apiVersion: apps/v1

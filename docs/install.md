@@ -92,17 +92,28 @@ The user name becomes the owner of clusters. It has letters, digits and `. _ % +
 
 ## 4. Secrets
 
+Enter these lines one after another, not as one block: `read` waits for the value.
+
 ```sh
 kubectl create namespace fastcluster
-kubectl -n fastcluster create secret generic console-database --from-file=url=database-url.txt
-kubectl -n fastcluster create secret generic console-oidc --from-file=client-secret=client-secret.txt
-openssl rand -hex 32 > webhook-key.txt
-kubectl -n fastcluster create secret generic console-webhook --from-file=key=webhook-key.txt
+printf 'URL of the database: '; read -rs value
+printf %s "$value" | kubectl -n fastcluster create secret generic console-database --from-file=url=/dev/stdin
+printf 'Secret of the client: '; read -rs value
+printf %s "$value" | kubectl -n fastcluster create secret generic console-oidc --from-file=client-secret=/dev/stdin
+unset value
+openssl rand -hex 32 | kubectl -n fastcluster create secret generic console-webhook --from-file=key=/dev/stdin
 ```
 
-`database-url.txt` has one line, `postgres://<user>:<password>@<host>:5432/<database>`. The database is empty; the console
-makes its tables. When the identity provider or the webhook has a certificate of a private authority, add that authority as PEM
-to the same Secret with `--from-file=ca.crt=<file>` and set `caKey: ca.crt`.
+So the values are neither in a file nor in the history of the shell. The receiver of the webhook needs the same key:
+`kubectl -n fastcluster get secret console-webhook -o jsonpath='{.data.key}' | base64 -d`.
+
+The URL of the database is `postgres://<user>:<password>@<host>:5432/<database>?sslmode=verify-full`. The database is empty; the console
+makes its tables. With `verify-full` the console connects only over TLS and only to a server whose certificate names `<host>`. When a
+private authority has signed that certificate, add the authority as PEM to the Secret with `--from-file=ca.crt=<file>` and end the URL
+with `&sslrootcert=/etc/fastcluster-console/database/ca.crt`.
+
+When the identity provider or the webhook has a certificate of a private authority, add that authority as PEM
+to its Secret with `--from-file=ca.crt=<file>` and set `caKey: ca.crt`.
 
 The operator makes the Secret `fastcluster-credential-key` itself, and the Pods of the console wait for it.
 
@@ -124,7 +135,7 @@ console:
   image: {repository: registry.example.com/fastcluster-console, tag: dev}
   replicas: 2
   publicUrl: https://console.example.com
-  trustedProxies: [10.244.0.0/16]
+  trustedProxies: [10.244.7.0/28]
   httpRoute:
     parentRefs: [{name: shared, namespace: gateway, sectionName: console}]
   database: {existingSecret: console-database}
@@ -158,11 +169,13 @@ console:
 What people get wrong most often:
 
 - **`hostCIDRs`** has the Pod range, the node range and every other address of the platform. Developers' Pods never reach them. A
-  profile with `egress.allow` is refused without it.
+  profile with `egress.allow` is refused without it. With `egress.internet` Pods reach no private address in any case, but public addresses
+  of your nodes and Pods belong to the internet as long as this list does not name them.
 - **`listener`** is `<namespace>/<name of the Gateway>/<name of the listener>`, and **`pods`** is
   `<namespace>/<label selector>` of the proxies. A profile with `routing.gateway: Shared` is refused without `appGateway`.
-- **`trustedProxies`** has the addresses from which the Gateway connects to the console, so usually the Pod range. Without it the
-  console sees one address for everybody.
+- **`trustedProxies`** has the addresses of the proxies of the Gateway, and no others: the console takes the address of the client from
+  what they send. Many network plugins can give the Pods of one namespace a small range of their own; the example assumes one. Without
+  the setting the console sees one address for everybody, in the audit log and for the limit of failed sign-ins.
 - **`egress.internet`** is needed in every profile and has no default.
 - **`access`** makes the teams: a team exists when a binding names it in `scopes`. A lead has no right to create or to connect;
   somebody who leads and works is in both groups.
@@ -183,6 +196,11 @@ helm upgrade --install fastcluster charts/fastcluster -n fastcluster -f values.y
 | `kubectl -n fastcluster get httproute fastcluster-console -o yaml` | The Gateway has accepted the route |
 | `https://console.example.com` in a browser | The page **Sign in** |
 | Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` the groups of the provider do not match `console.access` |
+
+Then let only the Gateway and your monitoring connect to the console, with the policy in
+[examples/console-ingress.yaml](../examples/console-ingress.yaml). It has the namespace and the labels of the proxies on port 8080 and the
+namespace of the monitoring on port 9090; change them to yours. The chart does not make this policy, because it does not know who
+connects in your cluster. `kubectl port-forward` and the probes of the kubelet come from the node, which most network plugins always let through.
 
 When the Pods of the console do not start, read `kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console`: the
 console names the setting that it refuses.
