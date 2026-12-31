@@ -434,13 +434,19 @@ func Wait(ctx context.Context, virtual client.Reader) error {
 	})
 }
 
+// retry logs why it still waits at the first failure and then once a minute.
 func retry(ctx context.Context, attempt func(context.Context) error) error {
+	var logged time.Time
 	for {
 		limited, cancel := context.WithTimeout(ctx, watchPeriod)
 		err := attempt(limited)
 		cancel()
 		if err == nil {
 			return nil
+		}
+		if time.Since(logged) >= time.Minute {
+			log.FromContext(ctx).Info("Still waiting", "reason", err.Error())
+			logged = time.Now()
 		}
 		if !sleep(ctx, time.Second) {
 			return ctx.Err()

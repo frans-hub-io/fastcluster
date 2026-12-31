@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -19,6 +20,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/frans-hub-io/fastcluster/internal/names"
 )
@@ -248,4 +251,18 @@ func TestStartWaitsForTheHost(t *testing.T) {
 	if err := WaitHost(ctx, &rest.Config{Host: server.URL}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("without a host it returned %v", err)
 	}
+}
+
+func TestStartSaysWhyItWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var out strings.Builder
+		ctx, cancel := context.WithTimeout(log.IntoContext(t.Context(), zap.New(zap.WriteTo(&out))), 150*time.Second)
+		defer cancel()
+		if err := retry(ctx, func(context.Context) error { return errAway }); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("it returned %v", err)
+		}
+		if n := strings.Count(out.String(), errAway.Error()); n != 3 {
+			t.Errorf("the reason is in the log %d times in 150 seconds, want 3: %s", n, out.String())
+		}
+	})
 }
