@@ -115,6 +115,50 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 	}
 }
 
+// TestRetainedNamespaceHasNoPods has a Pod that appears just after the first look of the operator at a deleted cluster. The
+// namespace is retained when this Pod has stopped too.
+func TestRetainedNamespaceHasNoPods(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("retained-pods")
+	h.create(vc)
+	h.ready(vc.Name)
+	workload := names.WorkloadNamespace(vc.Name)
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{
+		AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
+	}}
+	if err := api.Create(t.Context(), claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Delete(t.Context(), vc); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(vc.Name)
+	h.mustSlowPod(vc.Name, "last")
+	for range 2 {
+		h.mustReconcile(vc.Name)
+		h.stops(vc.Name, "last")
+	}
+	ns := &corev1.Namespace{}
+	h.get(ns, "", workload)
+	if ns.Labels[names.LabelRetained] == "true" {
+		t.Error("the namespace is retained while a Pod runs in it")
+	}
+
+	// The kubelet removes the Pod when it has stopped.
+	if err := api.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "last"}}, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.reconcile(vc.Name); err != nil {
+		t.Fatal(err)
+	}
+	h.get(ns, "", workload)
+	if ns.Labels[names.LabelRetained] != "true" || !ns.DeletionTimestamp.IsZero() {
+		t.Errorf("the namespace is not retained: labels %v, deleted %v", ns.Labels, ns.DeletionTimestamp)
+	}
+	h.get(&corev1.PersistentVolumeClaim{}, workload, "data")
+}
+
 // TestPausedClusterIsDeleted has a cluster whose database is not the known one. The pause protects its Pods and volumes from
 // that database, and not from the end that the administrator has set.
 func TestPausedClusterIsDeleted(t *testing.T) {

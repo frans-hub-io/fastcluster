@@ -131,7 +131,8 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	in := client.InNamespace(ns.Name)
 	background := client.PropagationPolicy(metav1.DeletePropagationBackground)
-	if _, err := r.revokeSyncer(ctx, vc, ns.Name); err != nil {
+	revoked, err := r.revokeSyncer(ctx, vc, ns.Name)
+	if err != nil {
 		return false, err
 	}
 	for _, obj := range []client.Object{&appsv1.StatefulSet{}, &appsv1.Deployment{}} {
@@ -141,6 +142,10 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	}
 	if err := r.stopPods(ctx, ns.Name); err != nil {
 		return false, err
+	}
+	if revoked && ns.Name == names.WorkloadNamespace(vc.Name) {
+		// The Pods are counted with the next look, when no Pod can be new any more.
+		return false, nil
 	}
 	pods := &metav1.PartialObjectMetadataList{}
 	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
