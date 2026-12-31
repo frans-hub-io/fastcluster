@@ -919,29 +919,46 @@ pub async fn kubeconfig(
             "the kubeconfig is not ready; try again later",
         ));
     };
-    let entry = format!("fastcluster-{name}");
-    let file = json!({
-        "apiVersion": "v1",
-        "kind": "Config",
-        "clusters": [{
-            "name": entry,
-            "cluster": {"server": server, "certificate-authority-data": authority},
-        }],
-        "users": [{
-            "name": entry,
-            "user": {"exec": {
-                "apiVersion": "client.authentication.k8s.io/v1",
-                "command": "fastcluster",
-                "args": ["credential", "--console", s.cfg.origin(), name],
-                "interactiveMode": "Never",
-                "provideClusterInfo": false,
-                "installHint": INSTALL_HINT,
-            }},
-        }],
-        "contexts": [{"name": entry, "context": {"cluster": entry, "user": entry}}],
-        "current-context": entry,
-    });
-    let text = serde_yaml_ng::to_string(&file).map_err(|_| ApiError::internal())?;
+    // kubectl reads words such as `yes` and `0123` as another type unless they have quotes.
+    let [entry, server, authority, origin, name, hint] = [
+        &format!("fastcluster-{name}"),
+        &server,
+        &authority,
+        &s.cfg.origin(),
+        name,
+        INSTALL_HINT,
+    ]
+    .map(|text| serde_json::Value::from(text).to_string());
+    let text = format!(
+        r#"apiVersion: "v1"
+kind: "Config"
+clusters:
+- name: {entry}
+  cluster:
+    server: {server}
+    certificate-authority-data: {authority}
+users:
+- name: {entry}
+  user:
+    exec:
+      apiVersion: "client.authentication.k8s.io/v1"
+      command: "fastcluster"
+      args:
+      - "credential"
+      - "--console"
+      - {origin}
+      - {name}
+      interactiveMode: "Never"
+      provideClusterInfo: false
+      installHint: {hint}
+contexts:
+- name: {entry}
+  context:
+    cluster: {entry}
+    user: {entry}
+current-context: {entry}
+"#
+    );
     Ok(model::Kubeconfig { kubeconfig: text })
 }
 

@@ -168,7 +168,9 @@ the sign-in, for pipelines and agents. Such a token goes only to the console in 
 kubeconfig says, so set both variables. Without `FC_CONSOLE` a command that needs the token ends with exit code 2.
 
 The program takes the address and the certificate authority of a cluster from the console and writes the rest of the
-kubeconfig itself. The address needs https and the authority has to be certificates.
+kubeconfig itself. The address needs https and the authority has to be certificates. In a file with other clusters it
+changes only the lines of its own entry and `current-context`; everything else stays to the letter, with its comments. When
+that is not possible, for example in a file in JSON, the program leaves the file as it is and names `--output`.
 
 The sign-in and the credentials are in `$XDG_CACHE_HOME/fastcluster/credentials.json`, or in `~/.cache`, on Windows in
 `%LOCALAPPDATA%`. Only the user can read the file; one that others can read is not used. No other file and no message has a

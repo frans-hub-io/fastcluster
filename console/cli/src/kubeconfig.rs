@@ -2,12 +2,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rustls::pki_types::pem::{PemObject, SectionKind};
-use serde_json::json;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::failure::{Failure, OTHER, Result, fail};
@@ -17,13 +17,20 @@ use crate::store;
 /// The same as in the kubeconfig of the console.
 const INSTALL_HINT: &str = "kubectl needs the program fastcluster to connect to this cluster. How to install it and sign in: https://github.com/frans-hub-io/fastcluster. A pipeline or an agent sets FC_CONSOLE and FC_TOKEN instead of signing in";
 
-const LISTS: [&str; 3] = ["clusters", "users", "contexts"];
-
 #[derive(Debug)]
 pub struct Kubeconfig {
     text: String,
-    file: Value,
+    /// The key of a list and the entry for it.
+    entries: [(&'static str, String); 3],
     pub context: String,
+}
+
+const API_VERSION: &str = "apiVersion: \"v1\"\n";
+const KIND: &str = "kind: \"Config\"\n";
+
+/// A text for YAML. kubectl reads words such as `yes` and `0123` as another type unless they have quotes.
+fn quoted(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
 }
 
 fn problem(message: impl Into<String>) -> Failure {
@@ -71,34 +78,66 @@ impl Kubeconfig {
                 "the console gave a kubeconfig without a valid https address and certificate authority, and nothing is written",
             );
         };
-        let entry = format!("fastcluster-{cluster}");
-        let file = json!({
-            "apiVersion": "v1",
-            "kind": "Config",
-            "clusters": [{
-                "name": entry,
-                "cluster": {"server": server, "certificate-authority-data": authority},
-            }],
-            "users": [{
-                "name": entry,
-                "user": {"exec": {
-                    "apiVersion": crate::EXEC_API,
-                    "command": "fastcluster",
-                    "args": ["credential", "--console", origin, cluster],
-                    "interactiveMode": "Never",
-                    "provideClusterInfo": false,
-                    "installHint": INSTALL_HINT,
-                }},
-            }],
-            "contexts": [{"name": entry, "context": {"cluster": entry, "user": entry}}],
-            "current-context": entry,
-        });
-        let unwritten = |_| problem("the kubeconfig cannot be written");
-        let file = serde_yaml_ng::to_value(file).map_err(unwritten)?;
+        let context = format!("fastcluster-{cluster}");
+        let [name, server, authority, origin, cluster, api, hint] = [
+            &context,
+            &server,
+            &authority,
+            origin,
+            cluster,
+            crate::EXEC_API,
+            INSTALL_HINT,
+        ]
+        .map(quoted);
+        let entries = [
+            (
+                "clusters",
+                format!(
+                    r#"- name: {name}
+  cluster:
+    server: {server}
+    certificate-authority-data: {authority}
+"#
+                ),
+            ),
+            (
+                "users",
+                format!(
+                    r#"- name: {name}
+  user:
+    exec:
+      apiVersion: {api}
+      command: "fastcluster"
+      args:
+      - "credential"
+      - "--console"
+      - {origin}
+      - {cluster}
+      interactiveMode: "Never"
+      provideClusterInfo: false
+      installHint: {hint}
+"#
+                ),
+            ),
+            (
+                "contexts",
+                format!(
+                    r#"- name: {name}
+  context:
+    cluster: {name}
+    user: {name}
+"#
+                ),
+            ),
+        ];
+        let lists: String = entries
+            .iter()
+            .map(|(list, entry)| format!("{list}:\n{entry}"))
+            .collect();
         Ok(Self {
-            text: serde_yaml_ng::to_string(&file).map_err(unwritten)?,
-            file,
-            context: entry,
+            text: format!("{API_VERSION}{KIND}{lists}current-context: {name}\n"),
+            entries,
+            context,
         })
     }
 
@@ -150,27 +189,102 @@ impl Kubeconfig {
             // The message of the parser could repeat a secret of the file.
             _ => return Err("this is not a kubeconfig, and it stays as it is".into()),
         };
-        for (key, value) in [("apiVersion", "v1"), ("kind", "Config")] {
-            all.entry(key.into()).or_insert_with(|| value.into());
+        let mut lines: Vec<String> = old.split_inclusive('\n').map(Into::into).collect();
+        if let Some(last) = lines.last_mut().filter(|l| !l.ends_with('\n')) {
+            last.push('\n');
         }
-        for list in LISTS {
-            let entry = self.file[list][0].clone();
-            let held = all.entry(list.into()).or_insert(Value::Null);
+        for (key, line) in [("apiVersion", API_VERSION), ("kind", KIND)] {
+            if !all.contains_key(key) {
+                all.insert(key.into(), parsed(line)?[key].clone());
+                lines.push(line.into());
+            }
+        }
+        for (list, text) in &self.entries {
+            let entry = parsed(text)?[0].clone();
+            let held = all.entry((*list).into()).or_insert(Value::Null);
             if held.is_null() {
                 *held = Value::Sequence(Vec::new());
             }
             let Some(held) = held.as_sequence_mut() else {
                 return Err(format!("{list} is not a list, and the file stays as it is"));
             };
-            match held.iter_mut().find(|e| e["name"] == entry["name"]) {
-                Some(old) => *old = entry,
+            let at = held.iter().position(|e| e["name"] == entry["name"]);
+            match at {
+                Some(at) => held[at] = entry,
                 None => held.push(entry),
             }
+            put(&mut lines, list, text, at);
         }
         all.insert("current-context".into(), self.context.as_str().into());
-        let text = serde_yaml_ng::to_string(&all).map_err(|_| "cannot be written")?;
-        write(path, text.as_bytes()).map_err(|e| e.to_string())
+        let current = format!("current-context: {}\n", quoted(&self.context));
+        let place = block(&lines, "current-context").unwrap_or(lines.len()..lines.len());
+        lines.splice(place, [current]);
+        // The lines of everything else are the same as before, so kubectl reads them as before. This finds a file of a
+        // form that `put` does not know.
+        let text = lines.concat();
+        match serde_yaml_ng::from_str::<Value>(&text) {
+            Ok(v) if v == Value::Mapping(all) => {
+                write(path, text.as_bytes()).map_err(|e| e.to_string())
+            }
+            _ => Err("the cluster cannot be added without a change to the rest of this file, and it stays as it is. Write the cluster to a file of its own with --output".into()),
+        }
     }
+}
+
+fn parsed(text: &str) -> std::result::Result<Value, String> {
+    serde_yaml_ng::from_str(text).map_err(|_| "cannot be written".into())
+}
+
+/// The end of a range without the blank lines and comments there, which belong to what follows.
+fn trimmed(lines: &[String], start: usize, mut end: usize) -> usize {
+    let empty = |l: &str| l.trim().is_empty() || l.trim_start().starts_with('#');
+    while end > start && empty(&lines[end - 1]) {
+        end -= 1;
+    }
+    end
+}
+
+fn is_item(line: &str) -> bool {
+    line.starts_with("- ") || line.trim_end() == "-"
+}
+
+/// The lines of a key of the file, from the key to the next one.
+fn block(lines: &[String], key: &str) -> Option<Range<usize>> {
+    let start = lines
+        .iter()
+        .position(|l| l.strip_prefix(key).is_some_and(|l| l.starts_with(':')))?;
+    let inside = |l: &&String| l.trim().is_empty() || l.starts_with([' ', '\t', '#']) || is_item(l);
+    let end = start + 1 + lines[start + 1..].iter().take_while(inside).count();
+    Some(start..trimmed(lines, start + 1, end))
+}
+
+/// Puts an entry into a list of the file, in place of the one at the index or at the end.
+fn put(lines: &mut Vec<String>, list: &str, entry: &str, at: Option<usize>) {
+    let whole = format!("{list}:\n{entry}");
+    let Some(block) = block(lines, list) else {
+        return lines.push(whole);
+    };
+    let first = lines[block.clone()]
+        .iter()
+        .find(|l| is_item(l.trim_start()));
+    let Some(first) = first else {
+        lines.splice(block, [whole]);
+        return;
+    };
+    let indent = first[..first.len() - first.trim_start().len()].to_string();
+    let starts: Vec<usize> = block
+        .clone()
+        .filter(|&i| lines[i].strip_prefix(&indent).is_some_and(is_item))
+        .collect();
+    let place = match at.and_then(|at| Some((at, *starts.get(at)?))) {
+        Some((at, start)) => {
+            let next = starts.get(at + 1).copied().unwrap_or(block.end);
+            start..trimmed(lines, start + 1, next)
+        }
+        None => block.end..block.end,
+    };
+    let entry = entry.lines().map(|l| format!("{indent}{l}\n"));
+    lines.splice(place, entry.collect::<Vec<_>>());
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -220,7 +334,8 @@ mod tests {
     #[test]
     fn nothing_but_the_address_and_the_authority_comes_from_the_console() {
         let good = good("demo");
-        let exec = &good.file["users"][0]["user"]["exec"];
+        let file: Value = serde_yaml_ng::from_str(&good.text).unwrap();
+        let exec = &file["users"][0]["user"]["exec"];
         assert_eq!(exec["command"], "fastcluster");
         let args = ["credential", "--console", ORIGIN, "demo"];
         assert_eq!(exec["args"], serde_yaml_ng::to_value(args).unwrap());
@@ -281,7 +396,7 @@ mod tests {
         let file: Value = serde_yaml_ng::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(file["users"][0], mine);
         assert_eq!(file["preferences"]["colors"], Value::Bool(true));
-        for list in LISTS {
+        for list in ["clusters", "users", "contexts"] {
             let names: Vec<_> = file[list]
                 .as_sequence()
                 .unwrap()
@@ -296,6 +411,129 @@ mod tests {
         assert_eq!(file["current-context"].as_str(), Some("fastcluster-demo"));
         let left: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn every_text_has_quotes() {
+        for name in ["yes", "no", "on", "off", "y", "n", "null", "0123", "1e3"] {
+            for line in good(name).text.lines() {
+                let value = line.split_once(": ").map_or(line, |(_, v)| v);
+                let value = value.trim_start().trim_start_matches("- ");
+                assert!(
+                    value.starts_with('"') || value.ends_with(':') || value == "false",
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    /// A file of a person. The marks stand for the entries of this program.
+    const OWN: &str = r#"# of the person
+kind: Config
+users:
+  - name: "on"
+    user: {token: "yes", password: '1_000'}
+<users>
+  # the last user
+  - name: 0123
+    user:
+      # why
+      token: |
+        - name: a
+        - name: b
+<more users>
+
+# contexts
+contexts:
+- context: {cluster: a, namespace: "no", user: "on"}
+  name: prod
+<contexts>
+preferences: {colors: yes}
+clusters:<clusters>
+apiVersion: v1
+current-context: <current>
+"#;
+
+    fn own(marks: [(&str, &str); 5]) -> String {
+        marks.iter().fold(OWN.to_string(), |text, (mark, value)| {
+            text.replace(mark, value)
+        })
+    }
+
+    #[test]
+    fn the_rest_of_the_file_stays_to_the_letter() {
+        let path = scratch().join("config");
+        let read = || fs::read_to_string(&path).unwrap();
+        let entries = |list: usize, names: &[&str]| -> String {
+            names
+                .iter()
+                .map(|n| good(n).entries[list].1.clone())
+                .collect()
+        };
+        let indented = |names: &[&str]| -> String {
+            let lines = entries(1, names);
+            lines.lines().map(|l| format!("  {l}\n")).collect()
+        };
+        let before = own([
+            ("<users>\n", ""),
+            ("<more users>\n", ""),
+            ("<contexts>\n", ""),
+            ("<clusters>", " []"),
+            ("<current>", "prod"),
+        ]);
+        fs::write(&path, before).unwrap();
+        for names in [&["yes"][..], &["yes", "demo"], &["yes", "demo"]] {
+            let last = names[names.len() - 1];
+            good(last).merge(&path).unwrap();
+            let after = own([
+                ("<users>\n", ""),
+                ("<more users>\n", &indented(names)),
+                ("<contexts>\n", &entries(2, names)),
+                ("<clusters>", format!("\n{}", entries(0, names)).trim_end()),
+                ("<current>", &format!("\"fastcluster-{last}\"")),
+            ]);
+            assert_eq!(read(), after);
+        }
+
+        // An entry with the name is replaced where it is.
+        let with = |entry: &str, contexts: &str, clusters: &str, current: &str| {
+            own([
+                ("<users>\n", entry),
+                ("<more users>\n", ""),
+                ("<contexts>\n", contexts),
+                ("<clusters>", clusters),
+                ("<current>", current),
+            ])
+        };
+        let old = "  - name: fastcluster-demo\n    user: {token: x}\n";
+        fs::write(&path, with(old, "", "", "prod")).unwrap();
+        good("demo").merge(&path).unwrap();
+        let clusters = format!("\n{}", entries(0, &["demo"]));
+        let after = with(
+            &indented(&["demo"]),
+            &entries(2, &["demo"]),
+            clusters.trim_end(),
+            "\"fastcluster-demo\"",
+        );
+        assert_eq!(read(), after);
+    }
+
+    #[test]
+    fn a_file_of_a_form_that_would_change_stays_as_it_is() {
+        let path = scratch().join("config");
+        for text in [
+            "users: [{name: a, user: {token: \"yes\"}}]\n",
+            "{\"clusters\": [], \"kind\": \"Config\"}\n",
+            "\"users\":\n- name: a\n",
+            "users:\n- name: &a fastcluster-demo\ncurrent-context: *a\nextra: *a\n",
+            "users:\n- name: a\n  user:\n    token: |+\n      a\n\ncontexts: []\n",
+            "kind: Config\n...\n",
+        ] {
+            fs::write(&path, text).unwrap();
+            let e = good("demo").merge(&path).unwrap_err();
+            assert!(e.message.contains("--output"), "{text}: {}", e.message);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     #[test]

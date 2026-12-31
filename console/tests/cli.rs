@@ -248,9 +248,7 @@ async fn a_person_signs_in_with_a_code_connects_and_signs_out() {
     assert!(answer["status"]["expirationTimestamp"].is_string());
     let same = m.ok(&["kubeconfig", &name, "--output", "-"]).await;
     let api = app.kubeconfig(&bearer, &name).await;
-    let parsed = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
-    let given = api.body["kubeconfig"].as_str().unwrap();
-    assert_eq!(parsed(given), parsed(&same));
+    assert_eq!(api.body["kubeconfig"], same);
     let again: Value = serde_json::from_str(&m.ok(&args).await).unwrap();
     assert_eq!(
         again["status"]["token"], credential,
@@ -755,4 +753,81 @@ async fn a_full_list_of_waiting_sign_ins_is_in_the_log() {
     let r = app.plain(START, json!({})).await;
     assert_eq!((r.status, code(&r)), (503, "busy"), "{}", r.text);
     assert!(logs().contains("too many wait for a code"));
+}
+
+#[tokio::test]
+async fn kubectl_loads_every_kubeconfig_and_what_was_there_before() {
+    let env = env_or_skip!();
+    let s = served(&env).await;
+    let m = Machine::new(&[]);
+    let own = m.home.join("own");
+    std::fs::write(
+        &own,
+        r#"kind: Config
+apiVersion: v1
+clusters:
+- cluster: {server: https://198.51.100.1, insecure-skip-tls-verify: yes}
+  name: prod # a comment
+users:
+- name: "on"
+  user:
+    token: "yes"
+    username: 'null'
+    password: "1_000"
+- name: old
+  user: {auth-provider: {name: oidc, config: {expiry: "2026-01-01", id: "0123"}}}
+contexts:
+- context: {cluster: prod, user: "on", namespace: "no"}
+  name: "1e3"
+current-context: "1e3"
+preferences: {}
+"#,
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    for name in [
+        "yes",
+        "no",
+        "on",
+        "off",
+        "y",
+        "n",
+        "null",
+        "true",
+        "0123",
+        "1e3",
+        "0x1f",
+        "2026-01-01",
+    ] {
+        let bearer = s.app.idp.jwt(&unique("ann"), &["dev"]);
+        let r = s.app.create(&bearer, name).await;
+        assert_eq!(r.status, 201, "{}", r.text);
+        s.app.operator(name).await;
+        let (token, _) = s.app.api_token(&bearer, &["clusters:connect"]).await;
+        let mut m = Machine::new(&[("FC_CONSOLE", &s.origin), ("FC_TOKEN", &token)]);
+        let file = |kind: &str| m.home.join(kind).to_str().unwrap().to_string();
+        let (merged, alone, given) = (file("merged"), file("alone"), file("given"));
+        std::fs::copy(&own, &merged).unwrap();
+        let api = s.app.kubeconfig(&bearer, name).await;
+        std::fs::write(&given, api.body["kubeconfig"].as_str().unwrap()).unwrap();
+        m.ok(&["kubeconfig", name, "--output", &alone]).await;
+        m.env.push(("KUBECONFIG".into(), merged.clone()));
+        m.ok(&["kubeconfig", name]).await;
+        for (before, after) in [(own.to_str(), merged), (None, alone), (None, given)] {
+            cases.push(json!({"before": before, "after": after, "cluster": name}));
+        }
+    }
+    let list = m.home.join("cases");
+    let content = json!({"console": s.origin, "cases": cases});
+    std::fs::write(&list, content.to_string()).unwrap();
+    let done = Command::new("go")
+        .args(["test", "-count=1", "-v", "./test/kubeconfig"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .env("FASTCLUSTER_TEST_KUBECONFIGS", &list)
+        .output()
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&done.stdout);
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert!(text.contains("--- PASS: TestKubeconfigs"), "{text}{errors}");
 }

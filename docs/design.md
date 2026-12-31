@@ -857,8 +857,10 @@ credential in a file that only the user can read, until one minute before its en
 credential rests, and it is worthless after minutes. The token of `fastcluster login` is in the same file. The program
 sends a token only over HTTPS, or to the machine itself, and follows no redirect. It takes only the address and the
 certificate authority from the kubeconfig of the console and writes the rest itself, because kubectl runs the command
-in that file. It is a Rust binary of its own in `console/cli`, tested against the real console. It shares no code with
-the server, because a small program must not contain one.
+in that file. Every text in it has quotes, because kubectl reads YAML 1.1, where `yes` and `0123` are no texts. In the
+file of the person the program changes only the lines of its own entry and the current context. It is a Rust binary of
+its own in `console/cli`, tested against the real console. It shares no code with the server, because a small program
+must not contain one.
 
 ### Address from outside
 
