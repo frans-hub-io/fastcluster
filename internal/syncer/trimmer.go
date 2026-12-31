@@ -85,7 +85,13 @@ func (t *Trimmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 	if changed, err := t.trim(ctx, t.Host.Live, slice); err != nil || !changed {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, client.IgnoreNotFound(t.Host.Patch(urgent(ctx), slice, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+	err = t.Host.Patch(ctx, slice, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if isDelayed(err) {
+		// The address can belong to another cluster at once, so it cannot stay until the turn of the slice. The whole slice
+		// goes instead, which stores nothing, and comes back from the virtual cluster at its turn.
+		err = t.Host.Delete(ctx, before, client.Preconditions{UID: &before.UID, ResourceVersion: &before.ResourceVersion})
+	}
+	return ctrl.Result{}, client.IgnoreNotFound(err)
 }
 
 // trim leaves only addresses that a running Pod of this cluster has.

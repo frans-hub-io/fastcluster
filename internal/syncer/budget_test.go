@@ -46,7 +46,7 @@ func TestBudget(t *testing.T) {
 		sizes[fmt.Sprintf("big-%d", i)] = mib - writeUnit
 	}
 	total := 0
-	written := writeAll(NewBudget(), sizes, start, 10*time.Minute)
+	written := writeAll(newBudget(writeRate, writeBurst), sizes, start, 10*time.Minute)
 	for _, n := range written {
 		total += n
 	}
@@ -62,8 +62,8 @@ func TestBudget(t *testing.T) {
 		t.Errorf("the small one was written %d times beside busy ones", written["small"]/10)
 	}
 
-	// Everything that a cluster has at its start goes at once.
-	b := NewBudget()
+	// A very large installation goes at once.
+	b := newBudget(writeRate, writeBurst)
 	for i := range 1500 {
 		if wait := b.wait(fmt.Sprint(i), 15<<10, start); wait > 0 {
 			t.Fatalf("Secret %d waits %s", i, wait)

@@ -355,6 +355,39 @@ func TestShorterTimesToStopWait(t *testing.T) {
 	}
 }
 
+// TestAStartIsNoNewBurst: a syncer that starts has a part of what may be written at once.
+func TestAStartIsNoNewBurst(t *testing.T) {
+	b, now := NewBudget(), time.Now()
+	if wait := b.wait("a", startBurst-2*writeUnit, now); wait > 0 {
+		t.Errorf("the first writes wait %s", wait)
+	}
+	if wait := b.wait("b", 1<<20, now); wait < 7*time.Second {
+		t.Errorf("more than the start waits only %s", wait)
+	}
+}
+
+// TestAddressesGoAtOnceAboveTheLimit: the address of a Pod that has ended does not wait for the turn of its slice.
+func TestAddressesGoAtOnceAboveTheLimit(t *testing.T) {
+	w := newWorld(t)
+	w.limit = newBudget(512<<10, 1<<20)
+	w.serve()
+	w.copied()
+	const long = 8 * time.Second
+	w.indebted(long)
+	written, start := w.countWrites(), time.Now()
+	w.finish("db")
+	w.eventually("the slice is gone", func() bool { return !w.onHost("ext-1", &discoveryv1.EndpointSlice{}) })
+	if waited := time.Since(start); waited > long-2*time.Second {
+		t.Errorf("the address stayed for %s", waited)
+	}
+	w.eventually("the slice is back without the address", func() bool {
+		return w.onHost("ext-1", &discoveryv1.EndpointSlice{}) && len(w.addresses("ext-1")) == 0
+	})
+	if waited := time.Since(start); waited < long/2 {
+		t.Errorf("the slice did not wait for its turn: %s, %d bytes", waited, written.Load())
+	}
+}
+
 // TestOrdinaryChangesDoNotMeetTheLimit: an installation with many objects, and a rollout of 50 Pods.
 func TestOrdinaryChangesDoNotMeetTheLimit(t *testing.T) {
 	w := newWorld(t)

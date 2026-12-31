@@ -150,7 +150,8 @@ The developer acts: [what is not supported](limits.md) says what to use instead.
 The Event `CopyDelayed` is not a condition of the cluster. It says that the cluster writes to the host faster than the host takes
 it: 32 MiB at once, then 128 KiB per second, for all objects together. The object arrives later in its latest version. A new Pod waits until
 each Secret and ConfigMap that it uses is on the host in a version at least as new as the Pod itself. Running Pods go on, and their
-ServiceAccount tokens and the closing of Pods by a NetworkPolicy do not wait. A NetworkPolicy that is changed at that time allows
+ServiceAccount tokens and the closing of Pods by a NetworkPolicy do not wait. When a Pod ends whose address is in an EndpointSlice of a
+Service without a selector, that slice is away until its turn. A NetworkPolicy that is changed at that time allows
 nothing until its new version is there, and a Pod keeps its old labels for the policies until its turn. A new Service is answered with the status 429 and the time to try again.
 
 The developer acts: find what changes all the time. Large Secrets and ConfigMaps, and labels of large Pods, are the first things to check.

@@ -586,7 +586,7 @@ virtual Pod waits for.
 
 **The rate of writes.** The API server of the host keeps every version of an object until the next compaction, up to ten minutes
 later. So the syncer of one cluster may write 32 MiB at once, and 128 KiB per second after that; the 32 MiB are there again after
-about four minutes. Everything that it writes counts, with the size of the whole object as the host stores it, and at least 4 KiB. An
+about four minutes. A syncer that starts has 8 MiB of them. Everything that it writes counts, with the size of the whole object as the host stores it, and at least 4 KiB. An
 ordinary new Pod with its tokens counts 10 to 20 KiB. A restart of the syncer writes nothing again.
 
 Above the limit, new objects and changes by developers wait. Each object waits for a turn of its own, so one that changes all the

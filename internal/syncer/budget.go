@@ -18,6 +18,8 @@ const (
 	// with everything in it, and is there again after four minutes.
 	writeRate  = 128 << 10
 	writeBurst = 32 << 20
+	// startBurst is there when a syncer starts. The rest comes in with the time, so a restart is no new burst.
+	startBurst = 8 << 20
 	// writeUnit is the least that a write counts, because it also costs an entry in the index and the log of the database.
 	writeUnit = 4 << 10
 	// turnLife is how long a turn that nobody takes is remembered.
@@ -43,7 +45,11 @@ type turn struct {
 }
 
 // NewBudget returns the budget of one syncer. Everything in the process that writes to the host shares it.
-func NewBudget() *Budget { return newBudget(writeRate, writeBurst) }
+func NewBudget() *Budget {
+	b := newBudget(writeRate, writeBurst)
+	b.reserve(writeBurst-startBurst, time.Now())
+	return b
+}
 
 func newBudget(perSecond, burst int) *Budget {
 	return &Budget{limiter: rate.NewLimiter(rate.Limit(perSecond), burst), turns: map[string]turn{}}
