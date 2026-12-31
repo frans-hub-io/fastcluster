@@ -429,10 +429,15 @@ type VirtualClusterStatus struct {
 // +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
 // +kubebuilder:resource:scope=Cluster,shortName=vc
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner.name`
+// +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.spec.team`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=`.spec.budget.cpu`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.budget.memory`
+// +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Current",type=string,JSONPath=`.status.conditions[?(@.type=="ControlPlaneCurrent")].status`,priority=1
+// +kubebuilder:printcolumn:name="Paused",type=string,JSONPath=`.status.conditions[?(@.type=="SyncPaused")].status`,priority=1
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="name must have at most 40 characters"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('.')",message="name must not contain dots"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('--')",message="name must not contain two hyphens in a row"

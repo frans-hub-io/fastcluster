@@ -235,15 +235,8 @@ jobs:
           pattern: release-*
           path: assets
           merge-multiple: true
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
-        with:
-          version: v3.22.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-      - name: Install kind
-        run: |
-          .github/scripts/fetch.sh sha256 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$RUNNER_TEMP/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - uses: ./.github/actions/cluster-tools
       - name: Publish to a registry in this job
         run: |
           docker run -d --name registry -p 127.0.0.1:5000:5000 docker.io/library/registry:3.1.1@sha256:325b4b29b041e82803abeb703e201655e4e23ab83264ec1a7c9ddb0a5b14a6e0
@@ -280,7 +273,18 @@ jobs:
           CHART="$PWD/assets/fastcluster-$VERSION.tgz" MIRROR=registry:5000 PROGRAM="$RUNNER_TEMP/program/fastcluster" test/e2e/install.sh
       - name: Diagnostics
         if: failure()
-        run: |
-          kubectl get vc,pods,events -A || true
-          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
-          kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console --prefix --tail=200 || true
+        uses: ./.github/actions/diagnostics
+  passed:
+    name: package passed
+    needs: [version, notices, program, operator-image, console-image, rehearsal]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/needs.py
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          MAY_SKIP: ${{ inputs.version != '' && 'rehearsal' || '' }}

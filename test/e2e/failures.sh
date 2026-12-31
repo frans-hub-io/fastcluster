@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/context.sh"
 
 A=e2e-fail
 B=e2e-fail-b
-KIND=${CLUSTER:-fastcluster-dev}
+KIND=$CLUSTER
 TOOLS=${TOOLS_IMAGE:-registry.k8s.io/e2e-test-images/agnhost:2.53}
 CLASS=${STORAGE_CLASS:-standard}
 AWAY=${AWAY_SECONDS:-60}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/context.sh"
 
-CLUSTER=${CLUSTER:-fastcluster-dev}
 IMAGE_REPOSITORY=${IMAGE_REPOSITORY:-franshub/fastcluster}
 IMAGE_TAG=${IMAGE_TAG:-dev}
 CILIUM_VERSION=${CILIUM_VERSION:-1.20.5}

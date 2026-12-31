@@ -97,7 +97,7 @@ unnamed() { { helm template fastcluster "$ROOT/charts/fastcluster" --kube-versio
 check "a profile without egress is refused by name" unnamed "$WORK/incomplete.yaml"
 renders() { helm template fastcluster "$ROOT/charts/fastcluster" --kube-version 1.37.0 -f "$1" > /dev/null; }
 check "but not the one with it" renders "$WORK/values.yaml"
-check "the chart installs with the console" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" \
+check "the chart installs with the console" helm upgrade --install fastcluster "$ROOT/charts/fastcluster" \
   -n fastcluster -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl -n fastcluster get pods
 kubectl -n "$NS" scale deploy/proxy --replicas=1 > /dev/null

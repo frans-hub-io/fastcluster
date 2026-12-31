@@ -37,7 +37,8 @@ class Tree(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.root = Path(self.dir.name)
         for path in ("charts/fastcluster/Chart.yaml", "console/Cargo.toml", "console/cli/Cargo.toml", "console/Cargo.lock",
-                     "console/ui/package.json", "console/ui/package-lock.json", "console/schemas/openapi.json"):
+                     "console/ui/package.json", "console/ui/package-lock.json", "console/schemas/openapi.json",
+                     "console/ui/src/mocks/fixtures.ts", "test/e2e/upgrade.sh"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(release.ROOT / path, self.root / path)
         self.version = release.tree_version(self.root)
@@ -72,6 +73,55 @@ class Tree(unittest.TestCase):
 
     def test_a_variable_in_a_guide_is_no_version(self):
         self.guide("releases/download/v$VERSION/x fastcluster_${VERSION}_linux_amd64.tar.gz --version <new version>")
+        release.tree_version(self.root)
+
+    def test_bump_changes_every_place(self):
+        shutil.copytree(release.ROOT / "docs", self.root / "docs", ignore=shutil.ignore_patterns("assets"))
+        shutil.copy(release.ROOT / "README.md", self.root)
+        old, new = self.version, "9.8.7"
+        (self.root / "CHANGELOG.md").write_text(f"# Changelog\n\n<!-- start -->\n## {old} - 2026-12-31\n\nText.\n", encoding="utf-8")
+        left = release.bump(self.root, new)
+        found = release.versions(self.root)
+        self.assertGreater(len(found), len(release.PLACES))
+        # Only sentences about the newest release stay, and bump names them.
+        for where, version in found.items():
+            if version != new:
+                self.assertTrue(any(line.startswith(where.split(" ")[0]) for line in left), where)
+        for path in ("README.md", "docs/index.md"):
+            path = self.root / path
+            path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        self.assertEqual(release.tree_version(self.root), new)
+        for path in ("console/Cargo.lock", "console/ui/package-lock.json", "console/Cargo.toml"):
+            before, after = ((root / path).read_text(encoding="utf-8").splitlines() for root in (release.ROOT, self.root))
+            changed = [(a, b) for a, b in zip(before, after, strict=True) if a != b]
+            self.assertEqual(len(changed), 1 if path.endswith(".toml") else 2, changed)
+            self.assertTrue(all(a.replace(old, new) == b for a, b in changed), changed)
+        self.assertIn(f"FROM=${{FROM:-{old}}}", (self.root / "test/e2e/upgrade.sh").read_text(encoding="utf-8"))
+        self.assertTrue((self.root / "CHANGELOG.md").read_text(encoding="utf-8").startswith(f"# Changelog\n\n<!-- start -->\n## {new} (unreleased)\n\n## {old}"))
+
+    def test_bump_refuses_what_is_not_a_step_up(self):
+        self.log(f"## {self.version} - 2026-12-31")
+        for version in (self.version, "0.0.1", "9.9", "9.9.9-rc.1", "v9.9.9"):
+            with self.assertRaises(ValueError):
+                release.bump(self.root, version)
+
+    def test_a_place_that_bump_does_not_know_is_found(self):
+        self.log(f"## {self.version} - 2026-12-31")
+        new = self.root / "hack/new.yaml"
+        new.parent.mkdir()
+        new.write_text(f"appVersion: \"{self.version}\"\n# the program {self.version} did this\naddress: 1{self.version}.0\n", encoding="utf-8")
+        release.tree_version(self.root)
+        left = release.bump(self.root, "9.8.7")
+        self.assertEqual([line.split(": ")[0] for line in left], ["hack/new.yaml:1", "hack/new.yaml:2"])
+        with self.assertRaisesRegex(ValueError, "an earlier one is in hack/new.yaml:1$"):
+            release.tree_version(self.root)
+
+    def test_a_sentence_about_the_newest_release_is_checked(self):
+        for text in ("**Status: {} is the first release.**", "Version {} is the\nfirst release.", "The commands are for version {}."):
+            self.guide(text.format("9.9.9"))
+            with self.assertRaisesRegex(ValueError, "README.md '9.9.9'"):
+                release.tree_version(self.root)
+        self.guide("The program 9.9.9 ends with 1. New in 9.9.9.")
         release.tree_version(self.root)
 
     def test_a_candidate_has_the_version_of_the_tree_and_moves_no_tag(self):
