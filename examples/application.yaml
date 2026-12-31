@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: web}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  strategy: {type: Recreate}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      securityContext: {fsGroup: 101}
+      initContainers:
+        - name: page
+          image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim
+          command: [sh, -c, "echo hello from demo > /data/index.html"]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      containers:
+        - name: web
+          image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /, port: 8080}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+          volumeMounts: [{name: data, mountPath: /usr/share/nginx/html}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: web}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: 8080}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: web}
+spec:
+  parentRefs: [{name: shared, namespace: fastcluster}]
+  hostnames: [demo.apps.example.com, web--demo.apps.example.com]
+  rules: [{backendRefs: [{name: web, port: 80}]}]

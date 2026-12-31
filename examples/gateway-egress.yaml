@@ -19,6 +19,14 @@ spec:
         - ports:
             - port: "6443"
               protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fastcluster
+            k8s:app.kubernetes.io/name: fastcluster-console
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     - toEntities:
         - kube-apiserver
     - toEndpoints:

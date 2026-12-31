@@ -7,7 +7,7 @@ IMAGE_TAG=${IMAGE_TAG:-dev}
 CILIUM_VERSION=${CILIUM_VERSION:-1.20.5}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 
-kind create cluster --name "$CLUSTER" --config "$ROOT/test/e2e/kind.yaml"
+kind create cluster --name "$CLUSTER" --config "$ROOT/test/e2e/kind.yaml" ${NODE_IMAGE:+--image "$NODE_IMAGE"}
 helm upgrade --install cilium cilium --repo https://helm.cilium.io --version "$CILIUM_VERSION" -n kube-system \
   --set kubeProxyReplacement=true --set k8sServiceHost="$CLUSTER-control-plane" --set k8sServicePort=6443 \
   --set ipam.mode=kubernetes --set operator.replicas=1 --set envoy.enabled=false --set hubble.enabled=false \

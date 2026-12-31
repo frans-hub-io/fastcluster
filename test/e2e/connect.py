@@ -1,19 +1,21 @@
-"""HTTP proxy for one name: CONNECT to it reaches a port of this machine."""
+"""HTTP proxy for some names: CONNECT to one reaches a port of this machine. Usage: connect.py PORT NAME:443=PORT [*.DOMAIN:443=PORT]"""
 
 import http.server
 import socket
 import sys
 import threading
 
-LISTEN, NAME, PORT = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+LISTEN = int(sys.argv[1])
+ROUTES = dict(a.split("=") for a in sys.argv[2:])
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
     def do_CONNECT(self):
-        if self.path != NAME:
+        port = ROUTES.get(self.path) or ROUTES.get("*." + self.path.partition(".")[2])
+        if not port:
             self.send_error(403)
             return
-        with socket.create_connection(("127.0.0.1", PORT), 10) as there:
+        with socket.create_connection(("127.0.0.1", int(port)), 10) as there:
             there.settimeout(60)
             self.connection.settimeout(60)
             self.send_response(200)
