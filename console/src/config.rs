@@ -382,9 +382,10 @@ impl Config {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         let u = &self.server.public_url;
-        let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        // Not localhost: the program does not send a token to a name without https.
+        let loopback = matches!(u.host_str(), Some("127.0.0.1" | "[::1]"));
         if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
-            bail!("server.publicUrl: must be https (http only for localhost)");
+            bail!("server.publicUrl: must be https (http only for 127.0.0.1 and [::1])");
         }
         if u.path() != "/" || u.query().is_some() || !u.username().is_empty() {
             bail!("server.publicUrl: must be an origin without path, query or credentials");
@@ -563,6 +564,31 @@ mod tests {
             "volumes: Keep, storageClasses: [{name: a}]",
         ] {
             assert!(profile("1Gi", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_public_url_is_one_that_the_program_accepts() {
+        let check = |url: &str| {
+            let text = format!(
+                "{{server: {{publicUrl: '{url}'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: []}}"
+            );
+            let config: Config = serde_yaml_ng::from_str(&text).unwrap();
+            config.validate().unwrap_err().to_string()
+        };
+        for url in [
+            "https://a.example",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(!check(url).contains("publicUrl"), "{url}");
+        }
+        for url in [
+            "http://localhost:8080",
+            "http://a.example",
+            "https://a.example/b",
+        ] {
+            assert!(check(url).contains("publicUrl"), "{url}");
         }
     }
 

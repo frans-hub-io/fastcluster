@@ -778,7 +778,7 @@ Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcl
 
 **The console needs an https URL.** Kubernetes accepts only an `https` issuer, and with another one the API server would
 not start. The chart refuses `console.publicUrl` with `http://` and names this reason, and so does the operator at its
-start. This includes `http://localhost`, which the console itself accepts for development.
+start. This includes `http://127.0.0.1`, which the console itself accepts for development.
 
 The virtual API server accepts three kinds of credentials and no other: certificates
 signed by the operator (the components and the kubeconfig of the host administrator), credentials of the console, and
@@ -848,16 +848,22 @@ secret in it, so it may be stored, pasted and shown to a model. The console has 
 the operator deletes the RoleBinding `console` that earlier versions made in the system namespaces, with or without a
 console.
 
-`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person enters and confirms it
-in a signed-in session of the console, and the program stores a token of that person. The token is valid for 12 hours,
-has the cluster permissions of the person, is listed on the Tokens page and can be revoked there. The program asks for
-the token with a secret of its own that it never shows, so somebody who sees the code gets nothing with it. Code and
-secret work once and for ten minutes, and the end of the access of the person also ends a sign-in that waits. A pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person. kubectl
-starts the plugin anew for every command, so the program keeps the credential in a file that only the user can read,
-until one minute before its end. That file is the only place where a credential rests, and it is worthless after
-minutes. The token of `fastcluster login` is in the same file. The program sends a token only over HTTPS, or to the
-machine itself, and follows no redirect. It is a Rust binary of its own in `console/cli`, tested against the real
-console. It shares no code with the server, because a small program must not contain one.
+`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person enters and confirms
+it in a signed-in session of the console, and the program stores a token of that person. The token is valid for 12
+hours, has the cluster permissions of the person, is listed on the Tokens page and can be revoked there. The program
+asks for the token with a secret of its own that it never shows, so somebody who only sees the code gets no access of
+that person; they can at most confirm it with an account of their own, and the program shows whose it is. Code and
+secret work once and for ten minutes, and the end of the access of the person also ends a sign-in that waits. A
+pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person, and `FC_CONSOLE` to its
+console, the only one that gets it. kubectl starts the plugin anew for every command, so the program keeps the
+credential in a file that only the user can read, until one minute before its end. That file is the only place where a
+credential rests, and it is worthless after minutes. The token of `fastcluster login` is in the same file. The program
+sends a token only over HTTPS, or to the machine itself, and follows no redirect. It takes only the address and the
+certificate authority from the kubeconfig of the console and writes the rest itself, because kubectl runs the command
+in that file. Every text in it has quotes, because kubectl reads YAML 1.1, where `yes` and `0123` are no texts. In the
+file of the person the program changes only the lines of its own entry and the current context. It is a Rust binary of
+its own in `console/cli`, tested against the real console. It shares no code with the server, because a small program
+must not contain one.
 
 ### Address from outside
 

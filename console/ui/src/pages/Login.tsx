@@ -1,5 +1,5 @@
 import { EmptyState } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Stack, Table, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Card, Checkbox, Group, Stack, Table, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
 import { ApiError, errorMessage } from '../api/client';
 import { useDecideLogin, useFindLogin } from '../api/hooks';
@@ -14,9 +14,12 @@ function grouped(text: string): string {
   return letters.length > 4 ? `${letters.slice(0, 4)}-${letters.slice(4)}` : letters;
 }
 
+/** Behind a proxy that does not pass on addresses the console sees only that proxy. */
+const known = (login: PendingLogin) => typeof login.sameAddress === 'boolean';
+
 function Details({ login }: { login: PendingLogin }) {
   const rows: [string, string][] = [
-    ['Started from', login.address],
+    ['Started from', known(login) ? login.address : 'not known'],
     ['Machine', login.client ? `${login.client} (as the program says)` : 'not given'],
     ['Started', formatDateTime(login.startedAt)],
     ['Allows', login.permissions.join(', ')],
@@ -43,14 +46,17 @@ export default function LoginPage() {
   const find = useFindLogin();
   const decide = useDecideLogin();
   const [code, setCode] = useState('');
+  const [own, setOwn] = useState(false);
   const login = find.data;
   const again = () => {
+    setOwn(false);
     setCode('');
     find.reset();
     decide.reset();
   };
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
+    setOwn(false);
     find.mutate(code);
   };
   const problem = decide.error ?? find.error;
@@ -84,8 +90,28 @@ export default function LoginPage() {
                 <>
                   <Alert color="yellow" title="Confirm only what you started yourself">
                     The program will act as you. If somebody sent you this code, refuse it.
-                    {!login.sameAddress && ' It was started from another network address than the one of this browser.'}
                   </Alert>
+                  {login.sameAddress !== true && (
+                    <Alert color="red" title={known(login) ? 'The program runs at another address' : 'The console cannot tell where the program runs'} role="alert" className="fc-break">
+                      <Stack gap="sm">
+                        <Text size="sm">
+                          {known(login) ? (
+                            <>
+                              It was started from <b>{login.address}</b>, and this browser has another address. That is normal only when you ran the command on another machine or network.
+                            </>
+                          ) : (
+                            'It could be the machine of somebody else.'
+                          )}
+                        </Text>
+                        <Checkbox
+                          className="fc-check"
+                          checked={own}
+                          onChange={(e) => setOwn(e.currentTarget.checked)}
+                          label={known(login) ? `I ran fastcluster login myself on the machine at ${login.address}` : 'I ran fastcluster login myself'}
+                        />
+                      </Stack>
+                    </Alert>
+                  )}
                   <Text size="sm">
                     Code <b>{grouped(code)}</b>
                   </Text>
@@ -94,7 +120,7 @@ export default function LoginPage() {
                     <Button variant="default" disabled={decide.isPending} onClick={() => decide.mutate({ code, confirm: false })}>
                       Refuse
                     </Button>
-                    <Button loading={decide.isPending} onClick={() => decide.mutate({ code, confirm: true })}>
+                    <Button loading={decide.isPending} disabled={login.sameAddress !== true && !own} onClick={() => decide.mutate({ code, confirm: true })}>
                       Confirm sign-in
                     </Button>
                   </Group>

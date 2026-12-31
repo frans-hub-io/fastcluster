@@ -157,7 +157,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_kubeconfig",
-        description: "The kubeconfig of your own cluster or one of your team. It holds no secret: kubectl runs the program fastcluster, which gets a credential for ten minutes with the sign-in of the person or the token in FC_TOKEN.",
+        description: "The kubeconfig of your own cluster or one of your team. It holds no secret: kubectl runs the program fastcluster, which gets a credential for ten minutes with the sign-in of the person or the token in FC_TOKEN. With FC_TOKEN the variable FC_CONSOLE must name the console.",
         schema: schema::<NameArgs>,
         read_only: true,
         destructive: false,

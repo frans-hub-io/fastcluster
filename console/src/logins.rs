@@ -4,6 +4,7 @@
 
 use std::net::IpAddr;
 
+use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Duration, Utc};
 use franshub_auth::AuthMethod;
 use franshub_http::ApiError;
@@ -16,10 +17,10 @@ use uuid::Uuid;
 use crate::access::{self, Caller, TOKENS_WRITE};
 use crate::app::AppState;
 use crate::db::Db;
-use crate::error::{ErrorCode, error};
-use crate::guard::{client_key, too_many};
+use crate::error::{ErrorCode, error, unavailable};
+use crate::guard::{client_key, site_key, too_many};
 use crate::model::{self, Sensitive};
-use crate::service::{detached, refused};
+use crate::service::{detached, refused_with};
 use crate::tokens::{self, Holder, store_error};
 
 /// How long a code can be confirmed and the token fetched.
@@ -112,18 +113,14 @@ impl Db {
     }
 
     /// Decides once: afterwards the code finds nothing.
-    async fn decide_login(
-        &self,
-        code: &str,
-        by: Option<(Uuid, i64)>,
-    ) -> sqlx::Result<Option<Started>> {
-        let row = sqlx::query("update console_logins set person_id = $2, epoch = $3, refused = $2 is null where code = $1 and person_id is null and not refused and expires_at > now() returning id, client, address, created_at, expires_at")
+    async fn decide_login(&self, code: &str, by: Option<(Uuid, i64)>) -> sqlx::Result<bool> {
+        let done = sqlx::query("update console_logins set person_id = $2, epoch = $3, refused = $2 is null where code = $1 and person_id is null and not refused and expires_at > now()")
             .bind(digest(code))
             .bind(by.map(|(person, _)| person))
             .bind(by.map(|(_, epoch)| epoch))
-            .fetch_optional(self.pool())
+            .execute(self.pool())
             .await?;
-        row.as_ref().map(started).transpose()
+        Ok(done.rows_affected() == 1)
     }
 
     async fn login_state(&self, secret: &str) -> sqlx::Result<Option<State>> {
@@ -188,6 +185,14 @@ fn unknown_code() -> ApiError {
     )
 }
 
+/// A program sends no `Origin`. A page of another site must not use up what the address of its visitor may do.
+pub fn no_page(headers: &HeaderMap) -> Result<(), ApiError> {
+    match headers.contains_key(header::ORIGIN) {
+        true => Err(error(ErrorCode::Forbidden, "this is not for a browser")),
+        false => Ok(()),
+    }
+}
+
 /// Starts a sign-in for a program that nobody knows yet.
 pub async fn start(
     s: &AppState,
@@ -200,9 +205,7 @@ pub async fn start(
             "single sign-on is not configured",
         ));
     }
-    s.login_starts
-        .take(&client_key(address))
-        .map_err(too_many)?;
+    s.login_starts.take(&site_key(address)).map_err(too_many)?;
     let client = request?.client;
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     if client
@@ -216,6 +219,14 @@ pub async fn start(
     }
     s.db.purge_logins().await.map_err(store_error)?;
     if s.db.pending_logins().await.map_err(store_error)? >= MAX_PENDING {
+        metrics::counter!("fastcluster_console_logins_full_total").increment(1);
+        // The log gets a part of them.
+        if s.login_starts.take("full").is_ok() {
+            tracing::warn!(
+                waiting = MAX_PENDING,
+                "a sign-in of a program is refused, because too many wait for a code"
+            );
+        }
         return Err(error(ErrorCode::Busy, "too many sign-ins wait for a code"));
     }
     let secret = random_secret();
@@ -336,18 +347,21 @@ fn at_browser(s: &AppState, caller: &Caller) -> Result<(Uuid, i64), ApiError> {
 async fn denied<T>(
     s: &AppState,
     caller: &Caller,
+    recorded: Option<Uuid>,
     result: Result<T, ApiError>,
 ) -> Result<T, ApiError> {
     if matches!(&result, Err(e) if e.body().code == ErrorCode::TooManyRequests.as_str()) {
         return result;
     }
-    refused(s, caller, "login.confirm", None, result).await
+    let more = recorded.map_or(json!({}), |id| json!({"id": id}));
+    refused_with(s, caller, "login.confirm", None, more, result).await
 }
 
 /// What waits for this code, for the page that asks the person.
 pub async fn find(
     s: &AppState,
     caller: &Caller,
+    known: bool,
     request: Result<model::LoginCode, ApiError>,
 ) -> Result<model::PendingLogin, ApiError> {
     let result = async {
@@ -356,8 +370,9 @@ pub async fn find(
         let permissions = permissions(caller)?;
         let found = s.db.login_by_code(&code).await.map_err(store_error)?;
         let found = found.ok_or_else(unknown_code)?;
+        let started = found.address.parse().map(client_key);
         Ok(model::PendingLogin {
-            same_address: found.address == caller.client.to_canonical().to_string(),
+            same_address: known.then(|| started.is_ok_and(|a| a == client_key(caller.client))),
             client: found.client,
             address: found.address,
             started_at: found.created_at,
@@ -367,7 +382,7 @@ pub async fn find(
         })
     }
     .await;
-    denied(s, caller, result).await
+    denied(s, caller, None, result).await
 }
 
 pub async fn decide(
@@ -376,8 +391,9 @@ pub async fn decide(
     request: Result<model::DecideLogin, ApiError>,
 ) -> Result<(), ApiError> {
     detached(async move {
-        let result = decide_inner(&s, &caller, request).await;
-        denied(&s, &caller, result).await
+        let mut recorded = None;
+        let result = decide_inner(&s, &caller, request, &mut recorded).await;
+        denied(&s, &caller, recorded, result).await
     })
     .await
 }
@@ -386,26 +402,35 @@ async fn decide_inner(
     s: &AppState,
     caller: &Caller,
     request: Result<model::DecideLogin, ApiError>,
+    recorded: &mut Option<Uuid>,
 ) -> Result<(), ApiError> {
     let person = at_browser(s, caller)?;
     let model::DecideLogin { code, confirm } = request?;
     let code = normal(&code).ok_or_else(unknown_code)?;
     permissions(caller)?;
-    let by = confirm.then_some(person);
-    let login = s.db.decide_login(&code, by).await.map_err(store_error)?;
+    let login = s.db.login_by_code(&code).await.map_err(store_error)?;
     let login = login.ok_or_else(unknown_code)?;
-    let action = if confirm {
-        "login.confirm"
-    } else {
-        "login.refuse"
-    };
     let detail = json!({
         "id": login.id,
         "client": login.client,
         "startedFrom": login.address,
         "startedAt": login.created_at,
     });
-    let _ = s.audit.record(caller, action, None, detail).await;
+    // Nobody gets access without a record. A refusal takes nothing from anybody and does not wait for one.
+    if confirm {
+        let done = s
+            .audit
+            .record(caller, "login.confirm", None, detail.clone());
+        done.await.map_err(|_| unavailable("the audit log"))?;
+        *recorded = Some(login.id);
+    }
+    let by = confirm.then_some(person);
+    if !s.db.decide_login(&code, by).await.map_err(store_error)? {
+        return Err(unknown_code());
+    }
+    if !confirm {
+        let _ = s.audit.record(caller, "login.refuse", None, detail).await;
+    }
     Ok(())
 }
 
