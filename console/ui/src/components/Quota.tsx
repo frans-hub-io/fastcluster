@@ -3,7 +3,7 @@ import { IconAlertTriangle, IconCircleX } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import type { LimitedResource, Quota } from '../api/types';
 import { severity, shareText } from '../lib/budget';
-import { percent } from '../lib/quantity';
+import { percent, readable } from '../lib/quantity';
 
 /** The highest share of a limit that is granted, with the resource it is about. A share at risk has an icon and a word, not only a colour. */
 export function ShareBadge({ share, of }: { share: number; of?: LimitedResource | null }) {
@@ -33,7 +33,7 @@ function Meter({ label, granted, used, limit, left }: { label: string; granted: 
       <Group justify="space-between" gap="xs" wrap="nowrap" align="baseline">
         <Text size="sm">{label}</Text>
         <Text size="sm" fw={700}>
-          {left} left
+          {readable(left)} left
         </Text>
       </Group>
       <div className="fc-meter" aria-hidden="true">
@@ -41,7 +41,7 @@ function Meter({ label, granted, used, limit, left }: { label: string; granted: 
         {used !== undefined && <div className="fc-meter-used" style={{ width: `${String(percent(used, limit) ?? 0)}%` }} />}
       </div>
       <Text size="xs" c="dimmed">
-        {granted} of {limit} granted{used !== undefined && `, ${used} used`}
+        {readable(granted)} of {readable(limit)} granted{used !== undefined && `, ${readable(used)} used`}
       </Text>
     </div>
   );
@@ -74,5 +74,20 @@ export function QuotaCard({ title, quota, note }: { title: string; quota: Quota;
         {note}
       </Stack>
     </Card>
+  );
+}
+
+/** One amount against another in one cell, so that rows compare at a glance. */
+export function UsedOf({ used, granted, label }: { used: string; granted: string; label: string }) {
+  const share = percent(used, granted);
+  return (
+    <div className="fc-used-of">
+      <Text size="sm" component="div">
+        {readable(used)} <span className="fc-dimmed">of {readable(granted)}</span>
+      </Text>
+      <div className="fc-meter fc-meter-small" role="img" aria-label={`${label}: ${share === null ? 'no share' : `${String(Math.round(share))} %`}`}>
+        <div className="fc-meter-used" style={{ width: `${String(share ?? 0)}%` }} />
+      </div>
+    </div>
   );
 }

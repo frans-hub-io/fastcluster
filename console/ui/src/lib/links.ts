@@ -1,4 +1,6 @@
 export const DOCS_URL = 'https://github.com/frans-hub-io/fastcluster';
+export const INSTALL_URL = `${DOCS_URL}/blob/main/docs/releases.md#install-the-program`;
+export const PIPELINES_URL = `${DOCS_URL}/blob/main/docs/pipelines-and-agents.md`;
 
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -18,4 +20,14 @@ export function applicationUrl(hostname: string, cluster: string, domain: string
   } catch {
     return null;
   }
+}
+
+/** The form for a new cluster with the settings of this one. Its name stays free to choose. */
+export function againPath(c: { name: string; profile?: string | null; team?: string | null; ownerKind: string; kubernetesVersion?: string | null }): string | null {
+  if (!c.profile) return null;
+  const q = new URLSearchParams({ like: c.name, profile: c.profile });
+  if (c.team) q.set('team', c.team);
+  if (c.ownerKind === 'Team') q.set('for', 'team');
+  if (c.kubernetesVersion) q.set('version', c.kubernetesVersion);
+  return `/new?${q.toString()}`;
 }

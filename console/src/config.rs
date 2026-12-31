@@ -9,7 +9,9 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::crd::KUBERNETES_VERSIONS;
-use crate::model::{Budget, Egress, Routing, Sensitive, StorageClass, VolumePolicy};
+use crate::model::{
+    Budget, Egress, Routing, Sensitive, StorageClass, SupportContact, VolumePolicy,
+};
 use crate::quantity::parse_milli;
 
 pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
@@ -46,6 +48,47 @@ pub struct Config {
     /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
     #[serde(default = "yes")]
     pub host_capacity: bool,
+    #[serde(default)]
+    pub support: Support,
+}
+
+/// Who helps the users. Shown to everybody who opens the console, also before the sign-in.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Support {
+    pub text: Option<String>,
+    pub url: Option<String>,
+}
+
+impl Support {
+    /// An empty value is a missing one, as the chart writes it.
+    pub fn contact(&self) -> SupportContact {
+        let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+        SupportContact {
+            text: set(&self.text),
+            url: set(&self.url),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        let contact = self.contact();
+        if let Some(text) = contact.text
+            && (text.chars().count() > 200 || text.chars().any(char::is_control))
+        {
+            bail!("support.text: one line of at most 200 characters");
+        }
+        if let Some(url) = contact.url {
+            let u = Url::parse(&url).ok().filter(|u| {
+                let web =
+                    u.scheme() == "https" && u.username().is_empty() && u.password().is_none();
+                (web || u.scheme() == "mailto") && url.len() <= 500
+            });
+            if u.is_none() {
+                bail!("support.url: an https or a mailto address, without credentials");
+            }
+        }
+        Ok(())
+    }
 }
 
 fn full_hour() -> u32 {
@@ -441,6 +484,7 @@ impl Config {
         if let Some(w) = &self.notifications.webhook {
             w.address()?;
         }
+        self.support.validate()?;
         if !(1..=60).contains(&self.lifetime_hour_minutes) {
             bail!("lifetimeHourMinutes: 1 to 60");
         }
@@ -648,6 +692,36 @@ mod tests {
         ] {
             assert!(profile("0", bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_support_contact_is_one_line_and_a_safe_address() {
+        let contact = |text: &str, url: &str| {
+            let support = Support {
+                text: Some(text.into()),
+                url: Some(url.into()),
+            };
+            support.validate().map(|()| support.contact())
+        };
+        for url in [
+            "https://help.example.com/fastcluster",
+            "mailto:platform@example.com",
+        ] {
+            let c = contact("Ask the platform team", url).unwrap();
+            assert_eq!(c.url.as_deref(), Some(url));
+        }
+        let none = contact("", "").unwrap();
+        assert!(none.text.is_none() && none.url.is_none());
+        for url in [
+            "http://help.example.com",
+            "javascript:alert(1)",
+            "https://a:b@help.example.com",
+            "help.example.com",
+        ] {
+            assert!(contact("a", url).is_err(), "{url}");
+        }
+        assert!(contact("two\nlines", "").is_err());
+        assert!(contact(&"a".repeat(201), "").is_err());
     }
 
     #[test]

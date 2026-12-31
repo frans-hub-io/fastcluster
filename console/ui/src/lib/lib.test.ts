@@ -7,7 +7,10 @@ import { applicationUrl } from './links';
 import { clusterNameError, tokenDescriptionError, tokenNameError } from './names';
 import { networkText, rangeText } from './network';
 import { FAST_MS, phaseOf, pollInterval, SLOW_MS } from './phase';
-import { parseMilli, percent } from './quantity';
+import { groups, states, unused } from './fleet';
+import { parseMilli, percent, ratio, readable } from './quantity';
+import { fileCommands, pipelineSnippet, systemOf } from './snippets';
+import type { ClusterUsage } from '../api/types';
 
 describe('quantity', () => {
   it('reads Kubernetes quantities', () => {
@@ -25,6 +28,32 @@ describe('quantity', () => {
     expect(percent('5', '2')).toBe(100);
     expect(percent(null, '2')).toBeNull();
     expect(percent('1', '0')).toBeNull();
+  });
+});
+
+describe('amounts and groups of the fleet', () => {
+  it('writes amounts for reading', () => {
+    expect(['3750m', '750m', '2', '7680Mi', '512Mi', '18748Mi', '0', '1048576Ki', 'x'].map(readable)).toEqual(['3.75', '0.75', '2', '7.5Gi', '512Mi', '18.3Gi', '0', '1Gi', 'x']);
+    expect(ratio('60', '48')).toBe('125 %');
+    expect(ratio('1', '0')).toBe('—');
+  });
+  const cluster = (name: string, team: string | null, cpu: string, used: string, rest: Partial<ClusterUsage> = {}): ClusterUsage => ({ name, team, owner: 'mia', ownerKind: 'User', profile: 'small', state: 'Ready', health: 'Ok', expiring: false, expiresAt: null, idleSince: null, granted: { cpu, memory: '4Gi', storage: '1Gi' }, used: { cpu: used, memory: '1Gi', storage: '0' }, share: 0, shareOf: null, open: true, ...rest });
+  const all = [cluster('a', 'pay', '2', '500m'), cluster('b', 'pay', '8', '1'), cluster('c', null, '2', '2', { health: 'Broken' }), cluster('d', null, '2', '0', { state: 'Provisioning', health: 'Starting' }), cluster('e', null, '2', '0', { state: 'Deleting', health: 'Deleting' })];
+  it('adds up teams and states', () => {
+    expect(groups(all, 'team').map((g) => [g.name, g.clusters, g.outOfOrder, g.granted.cpu, g.used.cpu])).toEqual([[null, 3, 1, '6', '2'], ['pay', 2, 0, '10', '1500m']]);
+    expect(Object.fromEntries(states(all))).toEqual({ Ready: 2, 'Not working': 1, Provisioning: 1, Deleting: 1 });
+  });
+  it('lists unused budgets of clusters that run, the largest first', () => {
+    expect(unused(all).map((u) => [u.cluster.name, u.free.cpu])).toEqual([['b', '7'], ['a', '1500m'], ['c', '0']]);
+  });
+});
+
+describe('commands', () => {
+  it('differ by system only where they have to', () => {
+    expect(systemOf('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe('windows');
+    expect(systemOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBe('unix');
+    expect(fileCommands('windows', 'a.yaml')).toContain('$env:KUBECONFIG = "$HOME\\Downloads\\a.yaml"');
+    expect(pipelineSnippet('https://console.example.com', 'demo')).not.toContain('__');
   });
 });
 

@@ -9,14 +9,17 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use franshub_access::{AuditEvent, AuditStore};
 use franshub_oidc::session::{PendingLogin, digest};
-use franshub_oidc::{CALLBACK_PATH, OidcRuntime, cookie_value};
+use franshub_oidc::{CALLBACK_PATH, Oidc, OidcRuntime, cookie_value};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::app::AppState;
 use crate::identity::{self, SignedIn};
+use crate::model::{RefusedSignIn, bounded};
 use crate::provider::{Failure, Provider};
 
 #[derive(Deserialize)]
@@ -31,6 +34,58 @@ struct Failed {
     code: &'static str,
     result: &'static str,
     audit: Option<(Option<String>, String)>,
+    /// What the person gets to see, and the audit log too, when no binding fits.
+    arrived: Option<Box<RefusedSignIn>>,
+}
+
+const MAX_GROUPS: usize = 50;
+/// A browser keeps no cookie above 4096 bytes, and this one is base64.
+const MAX_GROUP_BYTES: usize = 2000;
+
+fn arrived(name: &str, groups: &[String]) -> RefusedSignIn {
+    let mut size = 0;
+    let shown = groups.iter().take(MAX_GROUPS).map(|g| bounded(g, 200));
+    RefusedSignIn {
+        name: bounded(name, 253),
+        groups: shown
+            .take_while(|g| {
+                size += serde_json::to_string(g).map_or(usize::MAX / 2, |t| t.len());
+                size <= MAX_GROUP_BYTES
+            })
+            .collect(),
+        group_count: groups.len(),
+    }
+}
+
+/// Only the browser that was refused has this cookie, and nothing trusts it: the page shows it back to that browser.
+fn refused_cookie_name(oidc: &Oidc) -> String {
+    let prefix = if oidc.settings.insecure_cookie {
+        ""
+    } else {
+        "__Host-"
+    };
+    format!("{prefix}{}_refused", oidc.settings.cookie_name)
+}
+
+const REFUSED_FOR: Duration = Duration::from_secs(600);
+
+fn refused_cookie(oidc: &Oidc, arrived: Option<&RefusedSignIn>) -> String {
+    let name = refused_cookie_name(oidc);
+    match arrived.and_then(|a| serde_json::to_vec(a).ok()) {
+        Some(json) => oidc.cookie(&name, &URL_SAFE_NO_PAD.encode(json), REFUSED_FOR),
+        None => oidc.cookie(&name, "", Duration::ZERO),
+    }
+}
+
+pub fn refused(s: &AppState, headers: &HeaderMap) -> Option<RefusedSignIn> {
+    let oidc = &s.oidc.as_ref()?.oidc;
+    let value = cookie_value(headers, &refused_cookie_name(oidc))?;
+    let read: RefusedSignIn = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value).ok()?).ok()?;
+    let shown = arrived(&read.name, &read.groups);
+    Some(RefusedSignIn {
+        group_count: read.group_count.max(shown.groups.len()),
+        ..shown
+    })
 }
 
 impl Failed {
@@ -39,6 +94,7 @@ impl Failed {
             code,
             result: code,
             audit: None,
+            arrived: None,
         }
     }
 
@@ -47,6 +103,7 @@ impl Failed {
             code: "failed",
             result: "token_error",
             audit: Some((None, reason.into())),
+            arrived: None,
         }
     }
 
@@ -55,6 +112,7 @@ impl Failed {
             code,
             result,
             audit: Some((Some(name.into()), reason.into())),
+            arrived: None,
         }
     }
 }
@@ -117,6 +175,7 @@ async fn sign_in(
             code: "idp_error",
             result: "idp_error",
             audit: Some((None, format!("identity provider error {code}"))),
+            arrived: None,
         });
     }
     let code = q.code.filter(|c| !c.is_empty() && c.len() <= 4096);
@@ -157,7 +216,10 @@ async fn sign_in(
     })?;
     let principal = rt.policy().user_principal(&name, &groups).ok_or_else(|| {
         let reason = "no binding for the user or its groups";
-        Failed::person("no_access", "no_binding", &name, reason)
+        Failed {
+            arrived: Some(Box::new(arrived(&name, &groups))),
+            ..Failed::person("no_access", "no_binding", &name, reason)
+        }
     })?;
     if tokens.refresh.is_none() {
         static TOLD: AtomicBool = AtomicBool::new(false);
@@ -219,17 +281,21 @@ async fn callback(
         Ok((session, to)) => {
             let ttl = oidc.settings.session_ttl;
             let cookie = oidc.cookie(&oidc.session_cookie_name(), &session, ttl);
-            redirect(&to, &[cookie, no_login])
+            redirect(&to, &[cookie, no_login, refused_cookie(oidc, None)])
         }
         Err(f) => {
             if let Some((name, reason)) = f.audit {
                 let name = name.as_deref().unwrap_or("unknown");
-                let detail = json!({"reason": reason});
+                let mut detail = json!({"reason": reason});
+                if let Some(arrived) = &f.arrived {
+                    detail["groups"] = json!(arrived.groups);
+                    detail["groupCount"] = json!(arrived.group_count);
+                }
                 let event = AuditEvent::anonymous(name, Some("user"), "auth.login_failed", detail);
                 let _ = s.audit.append(&event).await;
             }
             let to = format!("{}?loginError={}", oidc.settings.return_prefix, f.code);
-            redirect(&to, &[no_login])
+            redirect(&to, &[no_login, refused_cookie(oidc, f.arrived.as_deref())])
         }
     }
 }

@@ -703,6 +703,7 @@ impl App {
             reason: Some("Testing".into()),
             message: Some(message.into()),
             type_: Some("Normal".into()),
+            last_timestamp: Some(from(json!("2026-12-30T10:00:00Z"))),
             ..Default::default()
         };
         api.create(&PostParams::default(), &event).await.unwrap();

@@ -16,7 +16,7 @@ use crate::lifetime::ending;
 use crate::limits::{Amount, belongs, effective, total};
 use crate::model::{self, LimitKind, bounded};
 use crate::quantity::{format_bytes, format_count};
-use crate::service::{created_at, name_of, uid_of};
+use crate::service::{created_at, health_of, name_of, profile_of, uid_of};
 
 const WATCH_EVERY: Duration = Duration::from_secs(60);
 
@@ -142,6 +142,7 @@ fn has_pods(vc: &VirtualCluster) -> bool {
 }
 
 fn cluster(
+    s: &AppState,
     caller: &Caller,
     vc: &VirtualCluster,
     pods_seen: &HashMap<String, DateTime<Utc>>,
@@ -150,19 +151,23 @@ fn cluster(
     let granted = Amount::granted(vc);
     let used = Amount::used(vc);
     let (share, share_of) = used.share_of(granted);
+    let end = ending(vc, Utc::now(), hour);
     model::ClusterUsage {
         name: name_of(vc).to_string(),
         owner: bounded(&vc.spec.owner.name, 253),
         owner_kind: vc.spec.owner.kind,
         team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         state: state(vc),
-        expires_at: ending(vc, Utc::now(), hour).map(|e| e.at),
+        expires_at: end.map(|e| e.at),
         idle_since: pods_seen.get(uid_of(vc)).copied().filter(|_| !has_pods(vc)),
         granted: granted.resources(),
         used: used.resources(),
         share,
         share_of,
         open: caller.decide(Action::Read, Some(&vc.spec)).is_ok(),
+        profile: profile_of(s, vc).map(|p| p.name.clone()),
+        health: health_of(vc).state,
+        expiring: end.is_some_and(|e| e.soon),
     }
 }
 
@@ -227,7 +232,7 @@ pub async fn report(
         let hour = s.cfg.lifetime_hour();
         clusters = inside
             .iter()
-            .map(|vc| cluster(caller, vc, &seen, hour))
+            .map(|vc| cluster(s, caller, vc, &seen, hour))
             .collect();
         clusters.sort_by(|a, b| a.name.cmp(&b.name));
         by_share(&mut clusters, |c| c.share);

@@ -555,6 +555,22 @@
         "hostCapacity": {
           "type": "boolean"
         },
+        "support": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[^\\n\\r]*$"
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^((https://|mailto:).+)?$"
+            }
+          }
+        },
         "limits": {
           "type": "object",
           "required": [
