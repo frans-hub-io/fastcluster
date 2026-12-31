@@ -18,8 +18,8 @@ Gateway knows a new address a moment before it knows the Pods behind it.
 team. Ann cannot take it back; an administrator can give it to a person again.
 
 **A pipeline.** A lead makes a robot on the page **Robots** and a token for it. The pipeline sets `FC_CONSOLE` and `FC_TOKEN` and
-runs `fastcluster create shop-ci --team payments --profile small --reuse --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
-at the end, also after a failure, `fastcluster delete shop-ci --yes --wait`; [the recipe](pipelines-and-agents.md#a-pipeline) has the details. It uses the same names again and again, because the name of a deleted cluster stays
+runs `fastcluster create shop-ci --team payments --profile small --reuse`, `fastcluster kubeconfig shop-ci --wait`, `kubectl`, and
+at the end, also after a failure of what follows `create`, `fastcluster delete shop-ci --yes --wait`; [the recipe](pipelines-and-agents.md#a-pipeline) has the details. It uses the same names again and again, because the name of a deleted cluster stays
 reserved for seven days, and a robot can hold only `limits.reservedNamesPerOwner` of them.
 
 **An agent.** Ann makes a token on the page **Tokens** and copies the configuration for the MCP client from there. The agent creates a
@@ -31,8 +31,9 @@ one the cluster goes with its volumes and all its data.
 
 **Ann leaves.** An administrator ends the access on the page **People** and gives the clusters that Ann still owns to somebody else.
 Robots and the clusters of the team go on. Tokens that Ann made for robots end as well, so those pipelines need new ones. Without an
-administrator Ann loses the access within an hour after the identity provider has disabled the account, and the tokens for robots
-end 72 hours later.
+administrator Ann loses the access within an hour after the identity provider has disabled the account. The tokens for robots end
+72 hours after the provider has refused Ann, and it is asked only when somebody still uses a sign-in or a token of Ann. So only
+**End access** is certain to end them.
 
 ## 1. Shape
 
@@ -135,11 +136,16 @@ A person who is disabled at the identity provider, or taken out of a group there
 hour, without an administrator. The page **People** of an administrator shows who has an account, an active token, a
 cluster, or created an active token of a robot.
 
-The tokens that the person made for robots go on for 72 hours after the provider has refused the person, because it also
-refuses after a new password or a long absence. When the provider confirms the person again in that time, by a sign-in in the browser or with a new
-bearer token, they stay. Otherwise the console revokes them within the hour after it. A second refusal does not extend the time,
-and a provider that does not answer or has an error starts nothing. The audit log has both steps: `auth.unconfirmed` names the
-tokens in `robotTokens` and their end in `robotTokensUntil`, and `access.expired` names the ones that were revoked.
+The tokens that the person made for robots do not end with that by themselves. The console asks the provider about a person only when
+somebody uses a sign-in or a token of that person. When nobody does, there is no refusal, and the tokens for robots go on until
+their expiry date. **End access** on the page of the person is the certain way.
+
+After a refusal those tokens go on for 72 hours, because the provider also refuses after a new password or a long absence. When
+the provider confirms the person again in that time, by a sign-in in the browser or with a new bearer token, they stay. Otherwise
+the console revokes them within the hour after it. A second refusal does not extend the time, and a provider that does not answer
+or has an error starts nothing. The audit log has both steps: `auth.unconfirmed` names the tokens in `robotTokens` and their end
+in `robotTokensUntil`, which is `null` when the provider gave another reason than the person and no time runs, and
+`access.expired` names the ones that were revoked.
 
 The page of a person, for an administrator who does not want to wait,
 
@@ -324,15 +330,20 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 | `kubeconfig NAME [--wait]` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output. With `--wait` it first waits until the cluster is ready |
 | `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
 | `keep NAME` | Records that the cluster is still in use, and says when it ends now |
-| `create NAME [--profile P] [--team T] [--reuse] [--wait]` | Creates a cluster. `--profile` is needed when there are several, `--team` when the administrator wants one; without them the command ends and names the choices. With `--reuse` it takes your cluster of this name if there is one with the same profile and team. With `--wait` it waits until the cluster is ready |
+| `create NAME [--profile P] [--team T] [--reuse] [--wait]` | Creates a cluster. `--profile` is needed when there are several, `--team` when the administrator wants one; without them the command ends and names the choices. With `--reuse` it takes your cluster of this name if there is one with the same profile and team that works and does not end soon, and waits for the end of an old one that is being deleted. With `--wait` it waits until the cluster is ready |
 | `delete NAME [--yes] [--wait]` | Asks for the name again. Without a terminal it needs `--yes`. With `--wait` it waits until the cluster is gone |
 | `version` | Prints the version and the commit that the program was built from |
 
 `--wait` lasts at most 600 seconds, or `--timeout SECONDS`; after that the exit code is 6. While your old cluster of the name is
-still being deleted, `create --wait` waits for its end first, and without `--wait` the exit code is 6. `create` compares the
-profile by its name: a cluster that is used again keeps the settings that the profile had when it was created. A cluster that is
-`Blocked` ends the wait with exit code 7 and the reason, when it stays so for ten seconds: a new cluster can be blocked for a
-moment by the rest of the old one, and then goes on by itself.
+still being deleted, `create` with `--wait` or `--reuse` waits for its end first, and without them the exit code is 6. `create`
+compares the profile by its name: a cluster that is used again keeps the settings that the profile had when it was created.
+
+`--reuse` refuses a cluster that ends in less than an hour because of its age, or that ends in less than five minutes because nobody
+uses it; one that lives less than two hours needs half of its life. It also refuses one that is `Blocked` or paused. The message
+says what to do, and the exit code is 7. A cluster that only does not answer is taken, because it normally comes back.
+
+A cluster that is `Blocked` ends the wait with exit code 7 and the reason, when it stays so for ten seconds: a new cluster can be
+blocked for a moment by the rest of the old one, and then goes on by itself.
 
 Results are on standard output and messages on standard error. `list` and `get` take `--output json`. `get` prints one object
 and `list` prints `{"items": […], "staleSince": null}`; `staleSince` is a time when the console has lost sight of the clusters.
@@ -371,7 +382,7 @@ machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
 | 4 | The person or token may not do this |
 | 5 | No such cluster, or you may not see it |
 | 6 | Try again later: too many requests, a busy console, no network, not ready in time, an old cluster of the name that is still being deleted |
-| 7 | Refused because of a limit or the name: a limit is reached, the name is taken, `--reuse` found a cluster with another profile or team, or the cluster is `Blocked`. The same command fails again until somebody makes room or you choose another name |
+| 7 | Refused because of a limit or the name: a limit is reached, the name is taken, `--reuse` found a cluster with another profile or team, or one that ends soon or is paused, or the cluster is `Blocked`. The same command fails again until somebody makes room or you choose another name |
 
 Exit code 7 is new in 0.1.1. The program 0.1.0 ends with 1 in these cases, and also when a kubeconfig is not ready yet, which is
 6 now, and when `--team` is missing, which is 2 now.

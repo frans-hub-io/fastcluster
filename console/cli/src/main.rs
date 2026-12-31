@@ -9,7 +9,7 @@ mod view;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 
 /// The API of the exec plugins of kubectl. The console writes the same into its kubeconfig.
 pub const EXEC_API: &str = "client.authentication.k8s.io/v1";
@@ -78,6 +78,7 @@ enum Command {
     /// Record that a cluster is still in use
     Keep { cluster: String },
     /// Create a cluster
+    #[command(group(ArgGroup::new("waits").args(["reuse", "wait"]).multiple(true)))]
     Create {
         cluster: String,
         /// Needed when there are several
@@ -86,14 +87,20 @@ enum Command {
         /// The team that the cluster belongs to
         #[arg(long)]
         team: Option<String>,
-        /// Take your cluster of this name when there is one with the same profile and team
+        /// Take your cluster of this name when there is one with the same profile and team. An old one that is being deleted
+        /// is waited for
         #[arg(long)]
         reuse: bool,
         /// Wait until the cluster is ready, and before that until an old one of the name is gone
         #[arg(long)]
         wait: bool,
-        /// How many seconds --wait lasts at most
-        #[arg(long, value_name = "SECONDS", default_value_t = 600, requires = "wait")]
+        /// How many seconds --reuse and --wait last at most
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = 600,
+            requires = "waits"
+        )]
         timeout: u64,
     },
     /// Delete a cluster with its volumes and all data
@@ -143,7 +150,7 @@ fn main() -> ExitCode {
             reuse,
             wait,
             timeout,
-        } => session.create(&cluster, profile, team, reuse, wait.then_some(timeout)),
+        } => session.create(&cluster, profile, team, reuse, wait, timeout),
         Command::Delete {
             cluster,
             yes,

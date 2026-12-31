@@ -20,13 +20,15 @@ use crate::view::{self, Cluster};
 /// A credential is not given out in its last minute.
 const MARGIN: i64 = 60;
 const POLL_CLUSTER: Duration = Duration::from_secs(3);
-/// A new cluster can be blocked for a moment by what is left of the old one with its name. The operator then goes on by
-/// itself within seconds, so only a cluster that stays blocked for this long counts.
-const BLOCKED_FOR: Duration = Duration::from_secs(10);
-/// How often `create` begins again when the old cluster of the name goes or comes in between.
+/// A new cluster can be blocked for a moment by what is left of the old one with its name, and a replica of the console can
+/// still show the old one. Both pass by themselves within seconds, so only what stays for this long counts.
+const MOMENT: Duration = Duration::from_secs(10);
+/// How often `create` begins again when the cluster of the name goes, comes, or is blocked for a moment.
 const ROUNDS: u32 = 5;
 /// The program reads an answer up to a size that this many clusters never reach.
 const PAGE: usize = 50;
+/// The end of a list from a console that always has one more page.
+const PAGES: usize = 200;
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -427,7 +429,18 @@ impl Session {
     pub fn list(&self, format: Format) -> Result<()> {
         let (client, who) = self.signed_in()?;
         let (mut items, mut after) = (Vec::<Cluster>::new(), String::new());
+        let mut pages = 0;
         let (stale_since, now) = loop {
+            pages += 1;
+            if pages > PAGES {
+                return fail(
+                    OTHER,
+                    format!(
+                        "the console lists more than {} clusters, and the program stops there. Look at them in the console",
+                        PAGE * PAGES
+                    ),
+                );
+            }
             let path = format!("/api/v1/clusters?limit={PAGE}&after={after}");
             let answer = client.call(Method::GET, &path, &who, None)?;
             let page = answer.body["items"].as_array();
@@ -477,10 +490,11 @@ impl Session {
         profile: Option<String>,
         team: Option<String>,
         reuse: bool,
-        wait: Option<u64>,
+        wait: bool,
+        timeout: u64,
     ) -> Result<()> {
         let cluster = cluster_name(cluster)?;
-        let end = wait.map(deadline).transpose()?;
+        let end = deadline(timeout)?;
         let (client, who) = self.signed_in()?;
         let profile = match profile {
             Some(profile) => profile,
@@ -490,7 +504,7 @@ impl Session {
         if let Some(team) = &team {
             body["team"] = json!(team);
         }
-        let (mut found, mut is_new) = (None, false);
+        let (mut found, mut is_new, mut stuck) = (None, false, None);
         for round in 0..ROUNDS {
             if round > 0 {
                 sleep(POLL_CLUSTER);
@@ -503,27 +517,28 @@ impl Session {
             )?;
             let yours = answer.text("code") == Some("already_yours");
             let deleting = answer.body["details"]["deleting"] == true;
-            match (answer.status, end) {
-                (200..300, _) => {
+            stuck = None;
+            match answer.status {
+                200..300 => {
                     found = Some(Cluster::read(&answer.body).unwrap_or_default());
                     is_new = true;
                     break;
                 }
-                (409, None) if yours && deleting => {
+                409 if yours && deleting && !(reuse || wait) => {
                     return fail(
                         TRY_LATER,
                         format!(
-                            "your old cluster {cluster} is still being deleted. Try again when it is gone, or add --wait"
+                            "your old cluster {cluster} is still being deleted. Try again when it is gone, or add --reuse or --wait"
                         ),
                     );
                 }
-                (409, Some(end)) if yours && deleting => {
+                409 if yours && deleting => {
                     say(&format!(
                         "Your old cluster {cluster} is still being deleted. Waiting until it is gone ..."
                     ));
                     wait_until_gone(&client, &who, cluster, end, |c| !c.deleting)?;
                 }
-                (409, _) if yours && reuse => match look(&client, &who, cluster) {
+                409 if yours && reuse => match look(&client, &who, cluster) {
                     // It has gone since, or this is an old picture of it.
                     Err(e) if e.code == NOT_FOUND => {}
                     Ok(c) if c.deleting => {}
@@ -538,21 +553,41 @@ impl Session {
                                 ),
                             );
                         }
+                        if let Some(why) = c.stuck() {
+                            stuck = Some(format!("{cluster} exists, but {why}"));
+                            continue;
+                        }
+                        if c.ends_soon(answer.date.unwrap_or_else(store::now)) {
+                            let first = match c.idle() {
+                                true => format!("fastcluster keep {cluster}, or "),
+                                false => String::new(),
+                            };
+                            return fail(
+                                REFUSED,
+                                format!(
+                                    "{cluster} exists, but it {} That is too soon to use it again. First run: {first}fastcluster delete {cluster} --wait",
+                                    end_of_cluster(&c).unwrap_or_else(|| "ends.".into())
+                                ),
+                            );
+                        }
                         found = Some(c);
                         break;
                     }
                 },
-                (409, _) if yours => {
+                409 if yours => {
                     return fail(
                         REFUSED,
                         format!("you already have the cluster {cluster}. Add --reuse to take it"),
                     );
                 }
-                (400, _) if answer.text("code") == Some("team_required") => {
+                400 if answer.text("code") == Some("team_required") => {
                     return Err(choose_team(&client, &who));
                 }
                 _ => return Err(client.refusal(&answer, Some(&who.source))),
             }
+        }
+        if let Some(why) = stuck {
+            return fail(REFUSED, why);
         }
         let Some(found) = found else {
             return fail(
@@ -567,14 +602,13 @@ impl Session {
             false => "exists and is used again",
         };
         let mut ready = found.ready();
-        match end {
-            Some(end) if !ready => {
-                say(&format!("{cluster} {what}. Waiting until it is ready ..."));
-                wait_until_ready(&client, &who, cluster, found.created(), end)?;
-                say(&format!("{cluster} is ready."));
-                ready = true;
-            }
-            _ => say(&format!("{cluster} {what}.")),
+        if wait && !ready {
+            say(&format!("{cluster} {what}. Waiting until it is ready ..."));
+            wait_until_ready(&client, &who, cluster, found.created(), end)?;
+            say(&format!("{cluster} is ready."));
+            ready = true;
+        } else {
+            say(&format!("{cluster} {what}."));
         }
         if let Some(end) = end_of_cluster(&found).filter(|_| !is_new) {
             say(&format!("It {end}"));
@@ -803,12 +837,16 @@ fn wait_until_ready(
     end: Instant,
 ) -> Result<()> {
     let mut last = String::from("no state yet");
-    let mut blocked: Option<Instant> = None;
+    let (mut blocked, mut deleting) = (None, None);
+    let lasts =
+        |since: &mut Option<Instant>| since.get_or_insert_with(Instant::now).elapsed() >= MOMENT;
     loop {
         match look(client, who, cluster) {
             Ok(c) if created.is_some() && c.created() < created => {}
             Ok(c) if c.deleting => {
-                return fail(NOT_FOUND, format!("{cluster} is being deleted"));
+                if lasts(&mut deleting) {
+                    return fail(NOT_FOUND, format!("{cluster} is being deleted"));
+                }
             }
             Ok(c) if c.ready() => return Ok(()),
             Ok(c) => {
@@ -819,7 +857,7 @@ fn wait_until_ready(
                 }
                 if !c.blocked() {
                     blocked = None;
-                } else if blocked.get_or_insert_with(Instant::now).elapsed() >= BLOCKED_FOR {
+                } else if lasts(&mut blocked) {
                     return fail(
                         REFUSED,
                         format!(

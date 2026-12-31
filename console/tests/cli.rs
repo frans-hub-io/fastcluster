@@ -968,16 +968,29 @@ async fn the_documented_pipeline_runs_again_and_again() {
     let path = std::env::var("PATH").unwrap();
     m.env
         .push(("PATH".into(), format!("{}:{path}", bin.display())));
-    let run = async || {
+    let run_of = async |recipe: &str, stop: Option<Duration>| {
         let _ = std::fs::remove_file(m.home.join("calls"));
         let mut c = Command::new("sh");
-        c.args(["-c", &recipe])
+        c.args(["-c", recipe])
             .env_clear()
             .env("HOME", &m.home)
             .envs(m.env.iter().cloned())
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let done = c.output().await.unwrap();
+        let child = c.spawn().unwrap();
+        let shell = child.id().unwrap().to_string();
+        let stopped = async {
+            if let Some(after) = stop {
+                tokio::time::sleep(after).await;
+                let mut kill = Command::new("kill");
+                let sent = kill.args(["-TERM", &shell]).status().await.unwrap();
+                assert!(sent.success());
+            }
+        };
+        let (done, ()) = tokio::join!(child.wait_with_output(), stopped);
+        let done = done.unwrap();
         let err = String::from_utf8(done.stderr).unwrap();
         let left = app
             .get(&format!("/api/v1/clusters/{name}"), &token)
@@ -986,6 +999,7 @@ async fn the_documented_pipeline_runs_again_and_again() {
         let calls = std::fs::read_to_string(m.home.join("calls")).unwrap_or_default();
         (done.status.code().unwrap(), left, calls, err)
     };
+    let run = async || run_of(&recipe, None).await;
     let operator = tokio::spawn(operate(app.clone(), name.clone()));
     let create = ["create", &name, "--profile", "small", "--wait"];
 
@@ -1008,20 +1022,43 @@ async fn the_documented_pipeline_runs_again_and_again() {
     assert_eq!((code, left), (0, 404), "{err}");
     assert!(err.contains("Waiting until it is gone"), "{err}");
 
+    // A cluster that the run did not get stays.
+    let other = ["create", &name, "--profile", "bare", "--wait"];
+    m.ok(&other).await;
+    let (code, left, calls, err) = run().await;
+    assert_eq!((code, left, calls.as_str()), (7, 200, ""), "{err}");
+    assert!(err.contains("its profile is bare, not small"), "{err}");
+    m.ok(&["delete", &name, "--yes", "--wait"]).await;
+
     // The cleanup runs after a failure too, and the pipeline still ends with the code of the failure.
     std::fs::write(m.home.join("broken"), "").unwrap();
     let (code, left, calls, err) = run().await;
     assert_eq!((code, left), (9, 404), "{err}");
     assert!(!calls.contains("curl "), "{calls}");
-    for _ in 0..4 {
-        let other = unique("full");
-        app.kubectl_create_for(&other, ("Team", &app.pay), &app.pay)
+    let full = [(); 4].map(|()| unique("full"));
+    for other in &full {
+        app.kubectl_create_for(other, ("Team", &app.pay), &app.pay)
             .await;
     }
     let (code, left, calls, err) = run().await;
     assert_eq!((code, left, calls.as_str()), (7, 404, ""), "{err}");
     assert!(err.contains("clusters: 4 of 4 used"), "{err}");
     operator.abort();
+
+    // Nobody makes this one ready. The run gives up, or somebody cancels it, and its cluster goes too.
+    for other in &full {
+        assert_eq!(app.delete(&lead, other).await.status, 202);
+    }
+    let (shop, name) = (name.clone(), unique("never"));
+    let wait = format!("kubeconfig {name} --wait");
+    let recipe = recipe.replace(&shop, &name);
+    assert!(recipe.contains(&wait), "{recipe}");
+    let recipe = recipe.replace(&wait, &format!("{wait} --timeout 6"));
+    for (stop, want) in [(None, 6), (Some(Duration::from_secs(3)), 1)] {
+        let (code, _, calls, err) = run_of(&recipe, stop).await;
+        assert_eq!((code, calls.as_str()), (want, ""), "{err}");
+        assert!(err.contains(&format!("{name} is gone")), "{err}");
+    }
 }
 
 #[tokio::test]

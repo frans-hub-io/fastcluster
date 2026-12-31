@@ -261,17 +261,18 @@ TOKEN=$ROBOT
 make_run() { as token fastcluster create "$RUN" --profile pipeline --team payments "$@"; }
 clean_up() { as token fastcluster delete "$RUN" --yes --wait; }
 of_run() { as token fastcluster get "$RUN" --output json | jq -r "$1"; }
-answering() { as token fastcluster kubeconfig "$RUN" && eventually kube token "$RUN" get --raw /readyz; }
-check "the first run creates its cluster" make_run --reuse --wait
+answering() { as token fastcluster kubeconfig "$RUN" --wait && eventually kube token "$RUN" get --raw /readyz; }
+check "the first run creates its cluster" make_run --reuse
 check "kubectl connects" answering
 UID_OF_RUN=$(kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}')
 check "a script reads its state and domain" value_is "Ready $APPS" of_run '"\(.phase) \(.applications.domain)"'
-check "after a cancelled run the next one takes the same cluster" make_run --reuse --wait
+check "after a cancelled run the next one takes the same cluster" make_run --reuse
 check "which is still the first one" value_is "$UID_OF_RUN" kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}'
 check "without --reuse the name is refused" exits 7 make_run
 check "another profile too" exits 7 as token fastcluster create "$RUN" --profile day --team payments --reuse
+check "and that one stays" value_is "$UID_OF_RUN" kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}'
 check "a deletion starts" as token fastcluster delete "$RUN" --yes
-check "and a run waits for its end and gets a new cluster" make_run --reuse --wait
+check "and a run waits for its end and gets a new cluster" make_run --reuse
 refute_uid() { value_is "$UID_OF_RUN" kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}'; }
 check "with another UID" refute refute_uid
 check "kubectl connects to that one" answering

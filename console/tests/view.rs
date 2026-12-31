@@ -3,6 +3,8 @@
 mod common;
 
 use axum::http::{Method, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{App, Resp, unique};
 use serde_json::{Value, json};
 
@@ -318,6 +320,11 @@ async fn a_refused_browser_sees_which_groups_arrived_and_nobody_else_does() {
             "{other}"
         );
     }
+    // Nobody signs what comes back from the browser, so its number has an end too.
+    let value = json!({"name": zoe, "groups": ["staff"], "groupCount": u64::MAX}).to_string();
+    let value = URL_SAFE_NO_PAD.encode(value);
+    let r = help(&format!("__Host-fastcluster_refused={value}")).await;
+    assert_eq!(r.body["refused"]["groupCount"], 10_000, "{}", r.text);
     let failed = app.audit_events("auth.login_failed").await;
     assert_eq!(failed[0]["detail"]["groups"][0], "staff", "{failed:?}");
     assert_eq!(failed[0]["detail"]["groupCount"], 256);

@@ -695,13 +695,13 @@
               "description": "A short text, for example the name of a team or a chat channel.",
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[^\\n\\r]*$"
+              "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*$"
             },
             "url": {
-              "description": "A link that starts with `https://` or `mailto:`.",
+              "description": "A link that starts with `https://` or `mailto:`, without credentials.",
               "type": "string",
               "maxLength": 500,
-              "pattern": "^((https://|mailto:).+)?$"
+              "pattern": "^(https://([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?([/?#][!-~]*)?|mailto:[!-~]+)?$"
             }
           }
         },

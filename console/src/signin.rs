@@ -67,6 +67,8 @@ fn refused_cookie_name(oidc: &Oidc) -> String {
     format!("{prefix}{}_refused", oidc.settings.cookie_name)
 }
 
+/// More groups than a sign-in brings. The number comes back from the browser.
+const MOST_GROUPS: usize = 10_000;
 const REFUSED_FOR: Duration = Duration::from_secs(600);
 
 fn refused_cookie(oidc: &Oidc, arrived: Option<&RefusedSignIn>) -> String {
@@ -83,7 +85,7 @@ pub fn refused(s: &AppState, headers: &HeaderMap) -> Option<RefusedSignIn> {
     let read: RefusedSignIn = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value).ok()?).ok()?;
     let shown = arrived(&read.name, &read.groups);
     Some(RefusedSignIn {
-        group_count: read.group_count.max(shown.groups.len()),
+        group_count: read.group_count.clamp(shown.groups.len(), MOST_GROUPS),
         ..shown
     })
 }
