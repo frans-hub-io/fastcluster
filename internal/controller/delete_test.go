@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,23 @@ func (h *harness) slowPod(c client.Client, cluster, name string) error {
 		return err
 	}
 	// The API server removes a Pod without a node at once.
-	return api.SubResource("binding").Create(h.t.Context(), pod, &corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "n"}})
+	if err := api.SubResource("binding").Create(h.t.Context(), pod, &corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "n"}}); err != nil {
+		return err
+	}
+	// A deletion starts from the cache of the API server. While the node is missing there, the Pod gets no time to stop.
+	cached := &client.GetOptions{Raw: &metav1.GetOptions{ResourceVersion: "0"}}
+	for range 500 {
+		seen := &corev1.Pod{}
+		if err := api.Get(h.t.Context(), client.ObjectKeyFromObject(pod), seen, cached); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if seen.Spec.NodeName != "" {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.t.Fatalf("the cache of the API server does not show the node of %s", name)
+	return nil
 }
 
 func (h *harness) mustSlowPod(cluster, name string) {
@@ -298,5 +315,12 @@ func TestQuotaCountsFinishedPods(t *testing.T) {
 	if err := api.Status().Update(t.Context(), quota); err != nil {
 		t.Fatal(err)
 	}
-	refused(t, "a Pod next to 600 others, most of them finished", "count/pods=600", h.slowPod(api, "finished", "one-more"))
+	var err error
+	for i := range 50 { // The API server learns of the numbers above a moment later.
+		if err = h.slowPod(api, "finished", fmt.Sprintf("one-more-%d", i)); err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	refused(t, "a Pod next to 600 others, most of them finished", "count/pods=600", err)
 }
