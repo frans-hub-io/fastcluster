@@ -551,11 +551,10 @@ length. Conditions follow within two minutes.
 when the known database is back, for example after a wrong volume was mounted. Otherwise it stays paused until the administrator
 of the host deletes it.
 
-**What the pause is for.** It protects against an accident with the database: a volume that is lost, exchanged or restored. It is
-no barrier against the administrator of that virtual cluster, who may do everything inside it, and it concerns only the objects
-of that cluster. What a cluster can do on the host is limited by the rights of the syncer, the admission policies and the quota, and
-these hold with and without a pause. A static policy of the virtual API server keeps the record out of the way of mistakes: only the
-syncer creates, changes and deletes `kube-system/fastcluster-store`.
+**What the pause is for.** It protects the Pods and volumes of a cluster after an accident with its database: a volume that is lost,
+exchanged or restored. The administrator puts the known volume back, or saves the data and deletes the cluster
+([operations.md](operations.md)). A static policy of the virtual API server lets only the syncer create, change and delete the record
+`kube-system/fastcluster-store`.
 
 **Derived objects.** NetworkPolicies and EndpointSlices hold no data, and one that stays would keep traffic open. They are the
 exception: the syncer deletes them when a live read shows that the virtual object is gone and the database is the known one.
