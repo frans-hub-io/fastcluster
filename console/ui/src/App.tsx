@@ -1,4 +1,4 @@
-import { AuthProvider, ErrorState, FransHubProvider, useMe } from '@franshub/ui-shell';
+import { ApiError, AuthProvider, ErrorState, FransHubProvider, useMe } from '@franshub/ui-shell';
 import { Notifications } from '@mantine/notifications';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -55,6 +55,14 @@ function SignedIn({ children }: { children: ReactNode }) {
   const { me, error, refresh } = useMe();
   if (me) return children;
   if (!error) return <Loading />;
+  // The groups of a person who is signed in can lose every role. A new sign-in then shows which groups arrive.
+  if (error instanceof ApiError && error.status === 403) {
+    return (
+      <Suspense fallback={<Loading />}>
+        <SignInPage loginHref="/auth/login?return=%2F" errorCode="no_access" />
+      </Suspense>
+    );
+  }
   return (
     <main className="fc-standalone">
       <div className="fc-standalone-body">

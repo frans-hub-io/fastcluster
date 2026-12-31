@@ -13,7 +13,7 @@ use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
 use crate::guard::{ClientAddr, ClientKnown};
 use crate::model::*;
-use crate::{logins, names, people, robots, service, tokens, usage};
+use crate::{logins, names, people, robots, service, signin, timeline, tokens, usage};
 
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
@@ -55,13 +55,29 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
             default_days: tokens::default_days(&s),
             permissions: tokens::choices(&s, &caller),
         },
+        support: s.cfg.support.contact(),
     })
+}
+
+#[utoipa::path(get, path = "/api/v1/sign-in-help", tag = "meta",
+    description = "Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
+    security(()),
+    responses((status = 200, body = SignInHelp)))]
+pub async fn sign_in_help(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    no_store(
+        StatusCode::OK,
+        SignInHelp {
+            support: s.cfg.support.contact(),
+            refused: signin::refused(&s, &headers),
+        },
+    )
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "meta",
     description = "The caller. owner is the name that goes into spec.owner.name of clusters the caller creates; it is null for static tokens, which own nothing, and for a robot, which robot names instead. ownerSupported is false when the cluster resource rejects the name.",
     responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)))]
 pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
+    let roles = access::roles(s.platform.policy(), &s.teams, &caller);
     ApiJson(Me {
         kind: match caller.method {
             AuthMethod::Session | AuthMethod::Bearer => CallerKind::User,
@@ -95,6 +111,9 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
                 .collect(),
             all_scopes: Vec::new(),
         },
+        groups: caller.principal.groups.clone(),
+        global_roles: roles.global,
+        team_roles: roles.teams,
     })
 }
 
@@ -221,6 +240,18 @@ pub async fn cluster_events(
     Path(name): Path<String>,
 ) -> ApiResult<ApiJson<EventList>> {
     service::events(&s, &caller, &name).await.map(ApiJson)
+}
+
+#[utoipa::path(get, path = "/api/v1/clusters/{name}/timeline", tag = "clusters",
+    description = "What has happened to the cluster since its creation, newest first, from the audit log and the events that the host still has. Credentials and keeping are one entry for each day and principal. Without audit:read you see your own credentials only, other people have no name, and a new owner has one only when it is a team. Messages are untrusted text. Needs clusters:read.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = Timeline), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn cluster_timeline(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<ApiJson<Timeline>> {
+    timeline::of(&s, &caller, &name).await.map(ApiJson)
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters/{name}/kubeconfig", tag = "clusters",
@@ -560,6 +591,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/info", get(info))
         .route("/api/v1/me", get(me))
+        .route("/api/v1/sign-in-help", get(sign_in_help))
         .route("/api/v1/profiles", get(profiles))
         .route("/api/v1/clusters", get(list_clusters).post(create_cluster))
         .route(
@@ -569,6 +601,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/clusters/{name}/keep", post(keep_cluster))
         .route("/api/v1/clusters/{name}/owner", put(change_owner))
         .route("/api/v1/clusters/{name}/events", get(cluster_events))
+        .route("/api/v1/clusters/{name}/timeline", get(cluster_timeline))
         .route("/api/v1/clusters/{name}/kubeconfig", get(kubeconfig))
         .route("/api/v1/clusters/{name}/credential", post(issue_credential))
         .route(

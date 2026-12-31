@@ -2,22 +2,22 @@ import { ErrorState, useCan } from '@franshub/ui-shell';
 import { Anchor, Card, Group, SimpleGrid, Stack, Text, Title } from '@mantine/core';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { useUsage } from '../api/hooks';
+import { useClusters, useUsage } from '../api/hooks';
 import type { ClusterUsage, UsageReport } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { QueryState, StaleAlert } from '../components/QueryState';
-import { ShareBadge } from '../components/Quota';
+import { ShareBadge, UsedOf } from '../components/Quota';
+import { Records, type Column } from '../components/Records';
 import { atRisk, CLUSTER_LISTS, clustersIn, type ClusterListName } from '../lib/findings';
+import { groups, states, unused, type FleetGroup } from '../lib/fleet';
 import { formatRelative, ownerText } from '../lib/format';
+import { NO_PROFILE, NO_TEAM } from '../lib/names';
+import { usagePhase } from '../lib/phase';
+import { percent, ratio, readable } from '../lib/quantity';
 
 const MAX_ROWS = 10;
-
-function byState(report: UsageReport): [string, number][] {
-  const states = new Map<string, number>();
-  for (const c of report.clusters) states.set(c.state, (states.get(c.state) ?? 0) + 1);
-  return [...states].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
+const UNUSED_ROWS = 5;
 
 function Finding<T>({ title, none, rows, rowKey, render, list }: { title: string; none: string; rows: T[]; rowKey: (row: T) => string; render: (row: T) => ReactNode; list: string }) {
   return (
@@ -54,10 +54,10 @@ function Finding<T>({ title, none, rows, rowKey, render, list }: { title: string
   );
 }
 
-function ClusterLine({ cluster, note }: { cluster: ClusterUsage; note: ReactNode }) {
+function ClusterLine({ cluster, note, summary }: { cluster: ClusterUsage; note: ReactNode; summary?: string | undefined }) {
   return (
     <>
-      <div className="fc-break">
+      <div className="fc-header-text fc-break">
         {cluster.open ? (
           <Anchor component={Link} to={`/clusters/${encodeURIComponent(cluster.name)}`} fw={700} className="fc-touch-link">
             {cluster.name}
@@ -69,6 +69,7 @@ function ClusterLine({ cluster, note }: { cluster: ClusterUsage; note: ReactNode
           {ownerText(cluster)}
           {cluster.team && ` · ${cluster.team}`}
         </Text>
+        {summary && <Text size="sm">{summary}</Text>}
       </div>
       <Text size="sm" component="div">
         {note}
@@ -77,10 +78,84 @@ function ClusterLine({ cluster, note }: { cluster: ClusterUsage; note: ReactNode
   );
 }
 
-function Body({ report, now }: { report: UsageReport; now: number }) {
-  const states = byState(report);
-  const clusters = (list: ClusterListName, note: (c: ClusterUsage) => ReactNode) => (
-    <Finding {...CLUSTER_LISTS[list]} list={list} rows={clustersIn(list, report, now)} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={note(c)} />} />
+function groupColumns(of: 'team' | 'profile', linked: boolean): Column<FleetGroup>[] {
+  const none = of === 'team' ? 'No team' : 'Other settings';
+  return [
+    {
+      label: of === 'team' ? 'Team' : 'Profile',
+      plain: true,
+      render: (g) =>
+        linked ? (
+          <Anchor component={Link} to={`/?${of}=${encodeURIComponent(g.name ?? (of === 'team' ? NO_TEAM : NO_PROFILE))}`} fw={700} className="fc-touch-link">
+            {g.name ?? none}
+          </Anchor>
+        ) : (
+          <b>{g.name ?? none}</b>
+        ),
+    },
+    { label: 'Clusters', render: (g) => g.clusters },
+    { label: 'Not in order', render: (g) => g.outOfOrder || '—' },
+    { label: 'CPU used of granted', render: (g) => <UsedOf used={g.used.cpu} granted={g.granted.cpu} label="CPU" /> },
+    { label: 'Memory used of granted', render: (g) => <UsedOf used={g.used.memory} granted={g.granted.memory} label="Memory" /> },
+  ];
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Stack gap="xs" component="section">
+      <Title order={2} fz={18}>
+        {title}
+      </Title>
+      {children}
+    </Stack>
+  );
+}
+
+/** Budgets are promises, so more can be granted than the nodes have. The numbers say how far that goes. */
+function Host({ report }: { report: UsageReport }) {
+  const { host, granted, used } = report;
+  if (!host) return null;
+  return (
+    <Card withBorder padding="md" component="section" data-testid="capacity">
+      <Title order={2} fz={16} mb="xs">
+        Budgets and the host
+      </Title>
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+        {(
+          [
+            ['CPU', granted.cpu, used.cpu, host.cpu],
+            ['Memory', granted.memory, used.memory, host.memory],
+          ] as const
+        ).map(([label, g, u, h]) => (
+          <div key={label} className="fc-break">
+            <Text size="sm">
+              {label}: <b>{ratio(g, h)}</b> of the nodes granted
+            </Text>
+            <div className="fc-meter" aria-hidden="true">
+              <div className="fc-meter-granted" style={{ width: `${String(percent(g, h) ?? 0)}%` }} />
+              <div className="fc-meter-used" style={{ width: `${String(percent(u, h) ?? 0)}%` }} />
+            </div>
+            <Text size="xs" c="dimmed">
+              {readable(g)} granted and {readable(u)} used of {readable(h)} allocatable
+            </Text>
+          </div>
+        ))}
+      </SimpleGrid>
+      <Text size="xs" c="dimmed" mt="xs">
+        {host.nodes} schedulable {host.nodes === 1 ? 'node' : 'nodes'}. Other workloads share them, so this is not free space.
+      </Text>
+    </Card>
+  );
+}
+
+function Body({ report, now, administrator }: { report: UsageReport; now: number; administrator: boolean }) {
+  // Only an administrator reads every cluster; the report alone has the state without the words.
+  const all = useClusters(administrator).data?.items;
+  const summaries = new Map(all?.map((c) => [c.name, c.health.notes[0]?.summary]));
+  const byState = states(report.clusters);
+  const spare = unused(report.clusters);
+  const clusters = (list: ClusterListName, note: (c: ClusterUsage) => ReactNode, words = false) => (
+    <Finding {...CLUSTER_LISTS[list]} list={list} rows={clustersIn(list, report, now)} rowKey={(c) => c.name} render={(c) => <ClusterLine cluster={c} note={note(c)} summary={words ? summaries.get(c.name) : undefined} />} />
   );
   return (
     <Stack gap="md">
@@ -89,24 +164,37 @@ function Body({ report, now }: { report: UsageReport; now: number }) {
         <Title order={2} fz={16} mb="xs">
           Clusters by state
         </Title>
-        {states.length === 0 ? (
+        {byState.length === 0 ? (
           <Text size="sm" c="dimmed">
             No clusters.
           </Text>
         ) : (
           <Group gap="lg">
-            {states.map(([state, n]) => (
-              <Group key={state} gap="xs">
-                <Text fw={700} size="xl">
-                  {n}
-                </Text>
-                <PhaseBadge cluster={{ phase: state, deleting: state === 'Deleting' }} />
-              </Group>
-            ))}
+            {byState.map(([state, n]) => {
+              const content = (
+                <>
+                  <Text fw={700} size="xl" component="span" c="var(--mantine-color-text)">
+                    {n}
+                  </Text>
+                  <PhaseBadge cluster={{ phase: state, deleting: state === 'Deleting' }} />
+                </>
+              );
+              return administrator ? (
+                <Anchor key={state} component={Link} to={`/?state=${encodeURIComponent(state)}`} className="fc-touch-link fc-count">
+                  {content}
+                </Anchor>
+              ) : (
+                <Group key={state} gap="xs">
+                  {content}
+                </Group>
+              );
+            })}
           </Group>
         )}
       </Card>
-      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+      <div className="fc-answers">
+        {clusters('disorder', (c) => <PhaseBadge cluster={usagePhase(c)} />, true)}
+        {clusters('expiring', (c) => formatRelative(c.expiresAt, now))}
         <Finding
           title="Quotas from 80 %"
           list="quotas"
@@ -127,24 +215,49 @@ function Body({ report, now }: { report: UsageReport; now: number }) {
             </>
           )}
         />
-        {clusters('blocked', (c) => (
-          <PhaseBadge cluster={{ phase: c.state, deleting: false }} />
-        ))}
-        {clusters('expiring', (c) => formatRelative(c.expiresAt, now))}
         {clusters('idle', (c) => `last Pod ${formatRelative(c.idleSince, now)}`)}
-      </SimpleGrid>
+      </div>
+      <Host report={report} />
+      {report.clusters.length > 0 && (
+        <>
+          <Section title="By team">
+            <Records label="Clusters by team" testId="by-team" columns={groupColumns('team', administrator)} rows={groups(report.clusters, 'team')} rowKey={(g) => g.name ?? ''} />
+          </Section>
+          <Section title="By profile">
+            <Records label="Clusters by profile" testId="by-profile" columns={groupColumns('profile', administrator)} rows={groups(report.clusters, 'profile')} rowKey={(g) => g.name ?? ''} />
+          </Section>
+        </>
+      )}
+      {spare.length > 0 && (
+        <Card withBorder padding="md" component="section" data-testid="unused">
+          <Title order={2} fz={16}>
+            Largest unused budgets
+          </Title>
+          <Text size="xs" c="dimmed" mb="xs">
+            Granted, but not in the limits of running Pods or in requested storage now. It says nothing about yesterday.
+          </Text>
+          <ul className="fc-cards fc-lines">
+            {spare.slice(0, UNUSED_ROWS).map(({ cluster, free }) => (
+              <Group key={cluster.name} component="li" justify="space-between" gap="xs">
+                <ClusterLine cluster={cluster} note={`${readable(free.cpu)} CPU · ${readable(free.memory)} memory · ${readable(free.storage)} storage unused`} />
+              </Group>
+            ))}
+          </ul>
+        </Card>
+      )}
     </Stack>
   );
 }
 
 export default function OverviewPage() {
   const allowed = useCan('usage:read');
+  const administrator = useCan('clusters:admin');
   const usage = useUsage('all', allowed);
   return (
     <>
       <PageHeader title="Overview" subtitle="What needs attention in the whole installation." />
       {allowed ? (
-        <QueryState query={usage}>{() => (usage.data ? <Body report={usage.data} now={usage.dataUpdatedAt} /> : null)}</QueryState>
+        <QueryState query={usage}>{() => (usage.data ? <Body report={usage.data} now={usage.dataUpdatedAt} administrator={administrator} /> : null)}</QueryState>
       ) : (
         <ErrorState title="Access denied" message="Your role does not include usage:read for the whole installation." />
       )}

@@ -158,6 +158,44 @@ pub struct RefusedField {
     pub advice: String,
 }
 
+/// From good to bad. Ok can still have notes that need nothing. Deleting is a cluster that goes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+pub enum HealthState {
+    Ok,
+    Starting,
+    Updating,
+    Attention,
+    Broken,
+    Deleting,
+}
+
+/// Who can do something about a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub enum WhoActs {
+    You,
+    Administrator,
+    Nobody,
+}
+
+/// One thing that is not as it should be, in fixed words. condition is the type of the condition behind it, whose message
+/// has the details; null for refused fields.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct HealthNote {
+    pub state: HealthState,
+    pub condition: Option<String>,
+    pub summary: String,
+    pub advice: String,
+    pub who: WhoActs,
+    pub since: Option<DateTime<Utc>>,
+}
+
+/// What the conditions and the refused fields mean. state is that of the worst note, which comes first.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Health {
+    pub state: HealthState,
+    pub notes: Vec<HealthNote>,
+}
+
 /// owner lists the kinds of owner that the caller may give the cluster to.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Actions {
@@ -232,6 +270,7 @@ pub struct Cluster {
     pub egress_applied: bool,
     pub applications: Option<Applications>,
     pub refused: Vec<RefusedField>,
+    pub health: Health,
     pub conditions: Vec<Condition>,
     pub actions: Actions,
 }
@@ -275,6 +314,50 @@ pub struct Event {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EventList {
     pub items: Vec<Event>,
+}
+
+/// What happened. The first ones come from the audit log of the console, Event from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub enum TimelineKind {
+    Created,
+    Kept,
+    OwnerChanged,
+    CredentialIssued,
+    DeletionRequested,
+    /// The control plane has its present version since then.
+    ControlPlaneCurrent,
+    Event,
+    /// Something else that the audit log has about the cluster. Only with audit:read.
+    Other,
+}
+
+/// at is the last time, firstAt the first one of count equal ones in the same day. you says that the caller did it. by is
+/// the name of whoever did it, only with audit:read. toKind and toName are the new owner; toName is a team, or with
+/// audit:read any owner. warning, reason and message belong to Event; the message is untrusted text. reason of Other is
+/// the action.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    pub kind: TimelineKind,
+    pub at: DateTime<Utc>,
+    pub first_at: Option<DateTime<Utc>>,
+    pub count: i64,
+    pub you: bool,
+    pub by: Option<String>,
+    pub to_kind: Option<OwnerKind>,
+    pub to_name: Option<String>,
+    pub warning: bool,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+}
+
+/// more says that older entries are left out. eventsMissing says that the host did not give its events.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Timeline {
+    pub items: Vec<TimelineEntry>,
+    pub more: bool,
+    pub events_missing: bool,
 }
 
 #[derive(Clone)]
@@ -383,6 +466,31 @@ pub struct TokenSettings {
     pub permissions: Vec<PermissionChoice>,
 }
 
+/// Who helps the users of this installation. Both can be missing. url is an https or a mailto address.
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
+pub struct SupportContact {
+    pub text: Option<String>,
+    pub url: Option<String>,
+}
+
+/// The name and the groups that the identity provider gave for a person whom no binding fits. groupCount is how many
+/// groups there were, because groups is bounded.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedSignIn {
+    pub name: String,
+    pub groups: Vec<String>,
+    pub group_count: usize,
+}
+
+/// What the page before the sign-in shows.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct SignInHelp {
+    pub support: SupportContact,
+    /// The last sign-in of this browser, when it was refused a few minutes ago because no binding fits.
+    pub refused: Option<RefusedSignIn>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
@@ -394,6 +502,7 @@ pub struct Info {
     /// deleted long before the time that people chose.
     pub lifetime_hour_minutes: u32,
     pub tokens: TokenSettings,
+    pub support: SupportContact,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -434,6 +543,12 @@ pub struct Me {
     pub owner_supported: bool,
     pub roles: Vec<String>,
     pub permissions: MePermissions,
+    /// The groups that the identity provider gave. Empty for every kind of token.
+    pub groups: Vec<String>,
+    /// The roles that count everywhere.
+    pub global_roles: Vec<String>,
+    /// The roles in each team, for a person. A token has only permissions there.
+    pub team_roles: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -759,6 +874,10 @@ pub struct ClusterUsage {
     pub share: f64,
     pub share_of: Option<LimitedResource>,
     pub open: bool,
+    pub profile: Option<String>,
+    /// The state only; the notes are with the cluster.
+    pub health: HealthState,
+    pub expiring: bool,
 }
 
 /// What one person takes of the quota of a team; share is of the limit of the team.

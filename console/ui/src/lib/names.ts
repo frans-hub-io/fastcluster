@@ -20,3 +20,7 @@ export function tokenDescriptionError(value: string): string | null {
   if (new TextEncoder().encode(v).length > 512) return 'At most 512 bytes.';
   return /\p{Cc}/u.test(v) ? 'No control characters.' : null;
 }
+
+/** How the list of clusters calls what has no team or no known profile, also in its address. */
+export const NO_TEAM = 'No team';
+export const NO_PROFILE = 'No profile';

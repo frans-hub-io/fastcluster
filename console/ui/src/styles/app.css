@@ -41,6 +41,13 @@
   min-width: 44px;
 }
 
+/* With a mouse a link needs only the 24 px of WCAG 2.5.8, and lists stay compact. */
+@media (min-width: 62em) and (pointer: fine) {
+  .fc-touch-link {
+    min-height: 28px;
+  }
+}
+
 .fc-check .mantine-Checkbox-body {
   min-height: 44px;
   align-items: center;
@@ -113,7 +120,8 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 0 8px;
 }
 
 .fc-footer .fc-touch-link {
@@ -181,4 +189,86 @@ header [data-testid='user-menu']::after {
 
 .fc-key-used::before {
   background: var(--fh-chart-categorical-1);
+}
+
+.fc-dimmed {
+  color: var(--mantine-color-dimmed);
+}
+
+.fc-of {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 400;
+}
+
+.fc-line + .fc-line {
+  border-top: 1px solid var(--mantine-color-default-border);
+  padding-top: var(--mantine-spacing-xs);
+  margin-top: var(--mantine-spacing-xs);
+}
+
+.fc-sign {
+  flex-shrink: 0;
+  padding-top: 12px;
+}
+
+@media (min-width: 62em) and (pointer: fine) {
+  .fc-sign {
+    padding-top: 4px;
+  }
+}
+
+.fc-chevron {
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+details[open] > .fc-summary .fc-chevron {
+  transform: rotate(90deg);
+}
+
+/* Two columns that fill up by themselves, because the four answers differ much in height. */
+.fc-answers {
+  columns: 2;
+  column-gap: var(--mantine-spacing-md);
+}
+
+.fc-answers > * {
+  break-inside: avoid;
+  margin-bottom: var(--mantine-spacing-md);
+}
+
+@media (max-width: 62em) {
+  .fc-answers {
+    columns: 1;
+  }
+}
+
+.fc-entry-sign {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.fc-group {
+  max-width: 100%;
+  height: auto;
+  min-width: 0;
+  padding-block: 3px;
+}
+
+.fc-group .mantine-Badge-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fc-used-of {
+  min-width: 96px;
+}
+
+.fc-meter-small {
+  height: 5px;
+  margin: 3px 0 0;
+}
+
+.fc-count {
+  gap: 8px;
 }

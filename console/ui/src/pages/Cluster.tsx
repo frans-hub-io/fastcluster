@@ -1,25 +1,30 @@
-import { EmptyState, useMe } from '@franshub/ui-shell';
+import { EmptyState, useCan } from '@franshub/ui-shell';
 import { Alert, Anchor, Button, Card, Code, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
-import { IconClockCheck, IconDownload, IconKey, IconTrash, IconUsersGroup } from '@tabler/icons-react';
+import { IconChevronRight, IconClockCheck, IconCopyPlus, IconKey, IconTrash, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useState, type SyntheticEvent, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../api/client';
-import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig } from '../api/hooks';
+import { useCluster, useDeleteCluster, useEvents, useKeepCluster } from '../api/hooks';
 import type { Cluster, Condition, EventList, RefusedField } from '../api/types';
+import { ConnectDialog } from '../components/ConnectDialog';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
+import { Health } from '../components/Health';
 import { Network } from '../components/Network';
 import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { Loading, QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
-import { managesRobots } from '../lib/access';
-import { saveFile } from '../lib/download';
+import { AskAdministrator } from '../components/Support';
+import { Timeline } from '../components/Timeline';
+import { useAnywhere } from '../lib/access';
+import { NEARLY_FULL } from '../lib/attention';
 import { formatDateTime, formatRelative, ownerText } from '../lib/format';
-import { applicationUrl, DOCS_URL } from '../lib/links';
-import { percent } from '../lib/quantity';
-import { inTransition, pollInterval } from '../lib/phase';
+import { againPath, applicationUrl } from '../lib/links';
+import { percent, readable } from '../lib/quantity';
+import { pollInterval } from '../lib/phase';
+import { kubeconfigCommand } from '../lib/snippets';
 
 function Section({ title, children, testId }: { title: string; children: ReactNode; testId?: string }) {
   return (
@@ -43,8 +48,7 @@ function Usage({ cluster }: { cluster: Cluster }) {
     ['Pods', u?.pods, String(b.pods)],
   ] as const;
   return (
-    <Card withBorder padding="md">
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+      <Stack gap="sm">
         {rows.map(([label, used, total]) => {
           const share = percent(used, total);
           return (
@@ -52,15 +56,22 @@ function Usage({ cluster }: { cluster: Cluster }) {
               <Group justify="space-between" gap="xs">
                 <Text size="sm">{label}</Text>
                 <Text size="sm" c="dimmed">
-                  {used ?? 'not reported'} of {total || '—'}
+                  {used ? readable(used) : 'not reported'} of {total ? readable(total) : '—'}
                 </Text>
               </Group>
-              <Progress value={share ?? 0} aria-label={`${label} used, percent`} mt={4} color={share !== null && share >= 90 ? 'orange' : undefined} />
+              <Progress value={share ?? 0} aria-label={`${label} used, percent`} mt={4} color={share !== null && share >= NEARLY_FULL ? 'orange' : undefined} />
+              {share !== null && share >= NEARLY_FULL && (
+                <Text size="xs" c="var(--fh-semantic-warning-fg)" mt={2}>
+                  Nearly full. The host refuses what goes above it.
+                </Text>
+              )}
             </div>
           );
         })}
-      </SimpleGrid>
-    </Card>
+        <Text size="xs" c="dimmed">
+          The sum of the limits of running Pods and of requested storage. It is not a measurement. The budget comes from the profile; for more, create a cluster with a larger one.
+        </Text>
+      </Stack>
   );
 }
 
@@ -80,14 +91,17 @@ const REFUSED: Column<RefusedField>[] = [
 ];
 
 /** The names come from inside the cluster, so only one that the cluster can have becomes a link. */
+const FIRST_ADDRESSES = 4;
+
 function Applications({ cluster, applications }: { cluster: Cluster; applications: NonNullable<Cluster['applications']> }) {
   const { hostnames, count, domain } = applications;
+  const [all, setAll] = useState(false);
   const more = count - hostnames.length;
   if (cluster.conditions.some((c) => c.type === 'RoutingReady' && c.status === 'False')) {
-    return <Text size="sm">Applications cannot get an address now. The condition RoutingReady says why.</Text>;
+    return <Text size="sm">Applications cannot get an address now. The health of the cluster says why.</Text>;
   }
   if (!domain) {
-    return <Text size="sm">The console does not know the domain for applications, so it shows no addresses. Ask your administrator.</Text>;
+    return <AskAdministrator>The console does not know the domain for applications, so it shows no addresses. Ask your administrator.</AskAdministrator>;
   }
   if (count <= 0) {
     return (
@@ -96,10 +110,11 @@ function Applications({ cluster, applications }: { cluster: Cluster; application
       </Text>
     );
   }
+  const shown = all ? hostnames : hostnames.slice(0, FIRST_ADDRESSES);
   return (
-    <Card withBorder padding="md">
-      <Stack gap={4} component="ul" className="fc-cards" aria-label="Application addresses">
-        {hostnames.map((hostname) => {
+    <>
+      <ul className="fc-cards" aria-label="Application addresses">
+        {shown.map((hostname) => {
           const url = applicationUrl(hostname, cluster.name, domain);
           return (
             <li key={hostname} className="fc-break" data-testid="application">
@@ -113,11 +128,16 @@ function Applications({ cluster, applications }: { cluster: Cluster; application
             </li>
           );
         })}
-      </Stack>
+      </ul>
+      {hostnames.length > FIRST_ADDRESSES && (
+        <Button variant="subtle" onClick={() => setAll(!all)} aria-expanded={all} style={{ alignSelf: 'flex-start' }}>
+          {all ? 'Show fewer' : `Show ${String(hostnames.length)} addresses`}
+        </Button>
+      )}
       <Text size="xs" c="dimmed">
-        {more > 0 && `And ${String(more)} more. `}The links open in a new tab and lead to what runs in this cluster. A new address can take two minutes to appear here.
+        {more > 0 && `And ${String(more)} more. `}The links open in a new tab. A new address can take two minutes to appear.
       </Text>
-    </Card>
+    </>
   );
 }
 
@@ -214,68 +234,6 @@ function DeleteDialog({ cluster, onClose, onDeleted }: { cluster: Cluster; onClo
   );
 }
 
-function Step({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <Stack gap="xs" component="section">
-      <Title order={3} fz={16}>
-        {title}
-      </Title>
-      {children}
-    </Stack>
-  );
-}
-
-function ConnectDialog({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
-  const kubeconfig = useKubeconfig(cluster.name);
-  const robots = managesRobots(useMe().me);
-  const file = `${cluster.name}.kubeconfig.yaml`;
-  return (
-    <Dialog title="Connect" onClose={onClose}>
-      <Stack gap="lg">
-        <Step title="1. Sign in with the program fastcluster">
-          <Text size="sm">Install the program once. kubectl runs it to get a credential that is valid for ten minutes.</Text>
-          <Anchor href={DOCS_URL} target="_blank" rel="noopener noreferrer" size="sm" className="fc-touch-link">
-            How to install it (opens in a new tab)
-          </Anchor>
-          <CodeValue value={`fastcluster login --console ${window.location.origin}`} label="Command to sign in" copyLabel="Copy command" testId="login-command" />
-        </Step>
-        <Step title="2. Use the kubeconfig">
-          <QueryState query={kubeconfig}>
-            {() =>
-              kubeconfig.data && (
-                <Stack gap="sm" data-testid="kubeconfig-ready">
-                  <Text size="sm">The file holds no secret. It works only for people and robots who may connect to this cluster.</Text>
-                  <Group gap="xs">
-                    <Button leftSection={<IconDownload size={16} />} onClick={() => saveFile(file, kubeconfig.data.kubeconfig)}>
-                      Download file
-                    </Button>
-                    <CopyButton value={kubeconfig.data.kubeconfig} label="Copy kubeconfig" />
-                  </Group>
-                  <CodeValue value={`export KUBECONFIG=~/Downloads/${file}\nkubectl get pods --all-namespaces`} label="Commands to use the file" copyLabel="Copy commands" testId="kubeconfig-commands" />
-                  <Text size="sm" c="dimmed">
-                    Change the folder if your browser saved the file elsewhere.
-                  </Text>
-                </Stack>
-              )
-            }
-          </QueryState>
-        </Step>
-        <Step title="In a pipeline or for an agent">
-          <Text size="sm" data-testid="connect-robot">
-            Nobody signs in there. Use the same file and set two variables: FC_CONSOLE to {window.location.origin} and FC_TOKEN to the token of a robot. The robot must own the cluster, and its token needs clusters:connect.
-            {!robots && ' A lead of your team creates robots and their tokens.'}
-          </Text>
-          {robots && (
-            <Anchor component={Link} to="/robots" size="sm" className="fc-touch-link">
-              Open Robots
-            </Anchor>
-          )}
-        </Step>
-      </Stack>
-    </Dialog>
-  );
-}
-
 /** Who can connect, and how that changes: the first thing to know before showing a cluster to somebody. */
 function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void }) {
   const { own, ownerKind, team } = cluster;
@@ -290,66 +248,176 @@ function Access({ cluster, onChange }: { cluster: Cluster; onChange: () => void 
   else if (own && toTeam) how = `To show the cluster to your colleagues, hand it over to the team ${team ?? ''}.`;
   else if (ownerKind !== 'User' && !cluster.actions.kubeconfig) how = 'You may not connect.';
   return (
-    <Card withBorder padding="md" component="section" aria-label="Access" data-testid="access">
-      <Group justify="space-between" gap="sm">
-        <Stack gap={2} className="fc-header-text">
-          <Text size="sm" fw={700} className="fc-break">
-            {who}
-          </Text>
-          {how && (
-            <Text size="sm" c="dimmed" className="fc-break">
-              {how}
-            </Text>
-          )}
+    <Stack gap="xs" data-testid="access" className="fc-break">
+      <Text size="sm">
+        <b>{who}</b> {how && <span className="fc-dimmed">{how}</span>}
+      </Text>
+      {cluster.actions.owner.length > 0 && (
+        <Button variant="default" leftSection={<IconUsersGroup size={16} />} onClick={onChange} style={{ alignSelf: 'flex-start' }}>
+          {cluster.actions.owner.length === 1 && toTeam ? (team ? 'Hand over to the team' : 'Hand over to a team') : 'Change owner'}
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
+function Use({ cluster, onConnect, onChange }: { cluster: Cluster; onConnect: () => void; onChange: () => void }) {
+  const { applications: apps, actions, endpoint } = cluster;
+  return (
+    <Stack gap="md">
+      {actions.kubeconfig && endpoint && (
+        <Stack gap={6}>
+          <CodeValue value={kubeconfigCommand(cluster.name)} label="Command to add the cluster to kubectl" copyLabel="Copy command" testId="kubeconfig-command" />
+          <Anchor component="button" type="button" size="sm" className="fc-touch-link" onClick={onConnect}>
+            First time, a pipeline or an agent
+          </Anchor>
         </Stack>
-        {cluster.actions.owner.length > 0 && (
-          <Button variant="default" leftSection={<IconUsersGroup size={16} />} onClick={onChange}>
-            {cluster.actions.owner.length === 1 && toTeam ? (team ? 'Hand over to the team' : 'Hand over to a team') : 'Change owner'}
-          </Button>
+      )}
+      <div className="fc-break">
+        <Text size="xs" c="dimmed">
+          API endpoint
+        </Text>
+        {endpoint ? (
+          <Group gap="xs" justify="space-between">
+            <Text size="sm" className="fc-break" data-testid="endpoint">
+              {endpoint}
+            </Text>
+            <CopyButton value={endpoint} label="Copy endpoint" />
+          </Group>
+        ) : (
+          <Text size="sm">It comes when the control plane runs.</Text>
         )}
-      </Group>
+      </div>
+      {apps && (
+        <Stack gap={2} className="fc-break" data-testid="applications">
+          <Text size="xs" c="dimmed">
+            Applications
+          </Text>
+          <Applications cluster={cluster} applications={apps} />
+        </Stack>
+      )}
+      <Access cluster={cluster} onChange={onChange} />
+    </Stack>
+  );
+}
+
+function End({ cluster, canKeep, keep }: { cluster: Cluster; canKeep: boolean; keep: ReturnType<typeof useKeepCluster> }) {
+  const { expiresAt, expiryReason, idleTimeout, maxAge, volumes, lastActivity } = cluster;
+  const idle = expiryReason === 'Idle';
+  if (!expiresAt) {
+    return (
+      <Text size="sm" data-testid="end">
+        Never. It has no lifetime, so somebody has to delete it.
+      </Text>
+    );
+  }
+  return (
+    <Stack gap="xs" className="fc-break">
+      <div data-testid="end">
+        <Text fw={700} component="span">
+          {formatRelative(expiresAt)}
+        </Text>{' '}
+        <Text size="sm" component="span">
+          {formatDateTime(expiresAt)}, {idle ? `when nobody uses it for ${idleTimeout ?? 'a while'}` : `at its greatest age${maxAge ? `, ${maxAge}` : ''}`}
+        </Text>
+      </div>
+      {cluster.expiring && (
+        <Alert color="yellow" title="Ends soon" data-testid="ends-soon">
+          {idle
+            ? `Nobody uses this cluster. ${canKeep ? 'Keep it, or connect to it, and it stays.' : 'It stays when somebody who may use it keeps it or connects to it.'}`
+            : 'This cluster reaches its greatest age. Nothing moves this end, so copy what you still need.'}
+        </Alert>
+      )}
+      <Text size="sm">
+        {volumes === 'Delete' ? 'Its volumes and all its data are deleted with it.' : 'Its volumes are kept on the host.'}
+        {!cluster.expiring && idle && ' A kubectl command or Keep moves this end, at most to its greatest age.'}
+      </Text>
+      <Text size="sm" c="dimmed">
+        Last used: {lastActivity ? formatRelative(lastActivity) : 'never'}
+      </Text>
+      {canKeep && (
+        <Button variant="default" leftSection={<IconClockCheck size={16} />} onClick={() => keep.mutate()} loading={keep.isPending} style={{ alignSelf: 'flex-start' }}>
+          Keep
+        </Button>
+      )}
+      {keep.isSuccess && (
+        <Text size="sm" role="status">
+          Recorded that you still need this cluster.
+        </Text>
+      )}
+      {keep.isError && (
+        <Alert color="red" title="Not recorded" role="alert">
+          {errorMessage(keep.error)}
+        </Alert>
+      )}
+    </Stack>
+  );
+}
+
+function Answer({ title, children, testId }: { title: string; children: ReactNode; testId: string }) {
+  return (
+    <Card withBorder padding="md" component="section" aria-label={title} data-testid={testId}>
+      <Stack gap="sm">
+        <Title order={2} fz={16}>
+          {title}
+        </Title>
+        {children}
+      </Stack>
     </Card>
   );
 }
 
-function EndFact({ cluster }: { cluster: Cluster }) {
-  if (!cluster.expiresAt) return 'never';
-  const why = cluster.expiryReason === 'Idle' ? `when nobody uses it for ${cluster.idleTimeout ?? 'a while'}` : `at its greatest age${cluster.maxAge ? `, ${cluster.maxAge}` : ''}`;
+/** Closed at first, and read from the server only when somebody opens it. */
+function Raw({ cluster, interval }: { cluster: Cluster; interval: number }) {
+  const [open, setOpen] = useState(false);
   return (
-    <span data-testid="end">
-      {formatDateTime(cluster.expiresAt)} ({formatRelative(cluster.expiresAt)}), {why}
-    </span>
-  );
-}
-
-function EndsSoon({ cluster, canKeep }: { cluster: Cluster; canKeep: boolean }) {
-  const when = `${formatDateTime(cluster.expiresAt)} (${formatRelative(cluster.expiresAt)})`;
-  const data = cluster.volumes === 'Delete' ? ' with all its data' : '';
-  return (
-    <Alert color="yellow" title="Ends soon" data-testid="ends-soon">
-      {cluster.expiryReason === 'Idle'
-        ? `Nobody uses this cluster. It is deleted${data} at ${when}. ${canKeep ? 'Keep it, or connect to it, and it stays.' : 'It stays when somebody who may use it keeps it or connects to it.'}`
-        : `This cluster reaches its greatest age. It is deleted${data} at ${when}. Nothing moves this end, so copy what you still need.`}
-    </Alert>
+    <details onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="raw">
+      <summary className="fc-summary">
+        <IconChevronRight size={18} className="fc-chevron" aria-hidden />
+        <Text fw={700}>Raw details: conditions and events</Text>
+      </summary>
+      {open && (
+        <Stack gap="lg" mt="sm">
+          <Section title="Conditions">
+            {cluster.conditions.length ? (
+              <Records label="Conditions" testId="condition-row" columns={CONDITIONS} rows={cluster.conditions} rowKey={(c) => c.type} />
+            ) : (
+              <Text size="sm" c="dimmed">
+                No conditions yet.
+              </Text>
+            )}
+          </Section>
+          <Section title="Events">
+            <Events name={cluster.name} interval={interval} />
+          </Section>
+        </Stack>
+      )}
+    </details>
   );
 }
 
 function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Cluster; deleteRequested: boolean; onDeleteRequested: () => void }) {
-  const [dialog, setDialog] = useState<'delete' | 'connect' | 'owner' | null>(null);
-  const close = useCallback(() => setDialog(null), []);
+  const [params, setParams] = useSearchParams();
+  const [dialog, setDialog] = useState<'delete' | 'connect' | 'owner' | null>(params.has('connect') ? 'connect' : null);
+  const close = useCallback(() => {
+    setDialog(null);
+    setParams({}, { replace: true });
+  }, [setParams]);
+  const administrator = useCan('clusters:admin');
+  const auditor = useCan('audit:read');
+  const again = useAnywhere('clusters:create') ? againPath(cluster) : null;
   const actions = { ...cluster.actions, keep: cluster.actions.keep && Boolean(cluster.idleTimeout) };
   const keep = useKeepCluster(cluster.name);
+  const interval = pollInterval([cluster]);
   const facts: [string, ReactNode][] = [
     ['Owner', ownerText(cluster)],
+    ['Team', cluster.team ?? 'none'],
     ['Profile', cluster.profile ?? '—'],
     ['Kubernetes', cluster.kubernetesVersion ?? '—'],
     ['Pod security', cluster.podSecurity ?? '—'],
     ['Created', formatDateTime(cluster.createdAt)],
-    ['Team', cluster.team ?? 'none'],
-    ['Last used', cluster.lastActivity ? formatRelative(cluster.lastActivity) : 'never'],
+    ['Greatest age', cluster.maxAge ?? 'none'],
     ['Volumes on deletion', cluster.volumes === 'Delete' ? 'deleted' : 'kept'],
-    ['Ends', <EndFact key="end" cluster={cluster} />],
-    ['API endpoint', cluster.endpoint ?? '—'],
   ];
   return (
     <>
@@ -358,16 +426,16 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         title={cluster.name}
         badges={<PhaseBadge cluster={cluster} />}
         actions={
-          (actions.kubeconfig || actions.keep || actions.delete) && (
+          (actions.kubeconfig || actions.delete || again) && (
             <>
               {actions.kubeconfig && (
                 <Button leftSection={<IconKey size={16} />} onClick={() => setDialog('connect')}>
                   Connect
                 </Button>
               )}
-              {actions.keep && (
-                <Button variant="default" leftSection={<IconClockCheck size={16} />} onClick={() => keep.mutate()} loading={keep.isPending}>
-                  Keep
+              {again && (
+                <Button variant="default" leftSection={<IconCopyPlus size={16} />} component={Link} to={again}>
+                  Create another
                 </Button>
               )}
               {actions.delete && (
@@ -380,70 +448,57 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         }
       />
       <Stack gap="lg">
-        {keep.isSuccess && !cluster.deleting && (
-          <Text size="sm" role="status">
-            Recorded that you still need this cluster. {cluster.expiresAt && `It now ends ${formatDateTime(cluster.expiresAt)}${cluster.expiryReason === 'Idle' ? ' if nobody uses it before' : ''}.`}
-          </Text>
-        )}
-        {keep.isError && (
-          <Alert color="red" title="Not recorded" role="alert">
-            {errorMessage(keep.error)}
-          </Alert>
-        )}
         {(cluster.deleting || deleteRequested) && (
           <Alert color="orange" title="Deleting">
             The cluster and its workloads are being removed.
           </Alert>
         )}
-        {cluster.expiring && !cluster.deleting && <EndsSoon cluster={cluster} canKeep={actions.keep} />}
-        {!cluster.deleting && <Access cluster={cluster} onChange={() => setDialog('owner')} />}
-        <Card withBorder padding="md" data-testid="facts">
-          <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="md">
-            {facts.map(([label, value]) => (
-              <div key={label} className="fc-break">
-                <Text size="xs" c="dimmed">
-                  {label}
-                </Text>
-                <Text size="sm">{value}</Text>
-              </div>
-            ))}
-          </SimpleGrid>
-        </Card>
+        {!cluster.deleting && (
+          <div className="fc-answers">
+            <Answer title="Is it healthy" testId="health">
+              <Health cluster={cluster} administrator={administrator} />
+            </Answer>
+            <Answer title="How to use it" testId="use">
+              <Use cluster={cluster} onConnect={() => setDialog('connect')} onChange={() => setDialog('owner')} />
+            </Answer>
+            <Answer title="How full it is" testId="budget">
+              <Usage cluster={cluster} />
+            </Answer>
+            <Answer title="When it ends" testId="lifetime">
+              <End cluster={cluster} canKeep={actions.keep} keep={keep} />
+            </Answer>
+          </div>
+        )}
         {cluster.refused.length > 0 && (
           <Section title="Refused by the host" testId="refused">
             <Text size="sm">The cluster has these objects, but the host does not take them because of the field. Change a Pod in the object that creates it, such as its Deployment.</Text>
             <Records label="Refused fields" testId="refused-row" columns={REFUSED} rows={cluster.refused} rowKey={(f) => `${f.kind} ${f.field}`} />
           </Section>
         )}
-        {cluster.applications && (
-          <Section title="Application addresses" testId="applications">
-            <Applications cluster={cluster} applications={cluster.applications} />
-          </Section>
-        )}
+        <Section title="What has happened" testId="timeline">
+          <Timeline cluster={cluster} interval={interval} auditor={auditor} />
+        </Section>
         {cluster.egress && (
           <Section title="Network">
             <EgressProblem cluster={cluster} />
             <Network egress={cluster.egress} routing={{ gateway: cluster.applications ? 'Shared' : 'None' }} />
           </Section>
         )}
-        <Section title="Budget use">
-          <Usage cluster={cluster} />
-          <Text size="xs" c="dimmed">
-            The sum of the limits of running Pods and of requested storage. It is not a measurement.
-          </Text>
+        <Section title="Settings">
+          <Card withBorder padding="md" data-testid="facts">
+            <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
+              {facts.map(([label, value]) => (
+                <div key={label} className="fc-break">
+                  <Text size="xs" c="dimmed">
+                    {label}
+                  </Text>
+                  <Text size="sm">{value}</Text>
+                </div>
+              ))}
+            </SimpleGrid>
+          </Card>
         </Section>
-        <Section title="Conditions">
-          {cluster.conditions.length ? (
-            <Records label="Conditions" testId="condition-row" columns={CONDITIONS} rows={cluster.conditions} rowKey={(c) => c.type} />
-          ) : (
-            <Text size="sm" c="dimmed">
-              No conditions yet.
-            </Text>
-          )}
-        </Section>
-        <Section title="Events">
-          <Events name={cluster.name} interval={pollInterval(inTransition(cluster) ? [cluster] : [])} />
-        </Section>
+        <Raw cluster={cluster} interval={interval} />
       </Stack>
       {dialog === 'delete' && actions.delete && <DeleteDialog cluster={cluster} onClose={close} onDeleted={onDeleteRequested} />}
       {dialog === 'owner' && cluster.actions.owner.length > 0 && <OwnerDialog clusters={[cluster]} onClose={close} />}

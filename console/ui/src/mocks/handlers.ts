@@ -1,8 +1,8 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, ReservedName, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialNames, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
+import type { HealthNote, HealthState, LimitedResource, Cluster, Timeline, TimelineEntry, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, RefusedSignIn, ReservedName, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import { infoFor, initialAudit, initialClusters, initialNames, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, SUPPORT, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
-import { phaseOf } from '../lib/phase';
+import HEALTH from './health.json';
 import { parseMilli } from '../lib/quantity';
 
 const API = '/api/v1';
@@ -28,10 +28,11 @@ interface State {
   staleSince: string | null;
   loginPending: boolean;
   loginSameAddress: boolean | null;
+  refusedSignIn: RefusedSignIn | null;
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), names: initialNames(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), names: initialNames(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true, refusedSignIn: null };
 }
 
 export let state: State = fresh();
@@ -43,7 +44,7 @@ export function resetMockState(): void {
 }
 
 /** Keeps the mock data across page loads in the browser; unused in unit tests. */
-export function persistMockState(init: Partial<Pick<State, 'role' | 'signedOut' | 'ssoOff'>>): void {
+export function persistMockState(init: Partial<Pick<State, 'role' | 'signedOut' | 'ssoOff' | 'clusters' | 'refusedSignIn'>>): void {
   const saved = window.sessionStorage.getItem(STATE_KEY);
   if (saved) state = JSON.parse(saved) as State;
   Object.assign(state, init);
@@ -83,6 +84,51 @@ function newOwners(c: StoredCluster): OwnerKind[] {
   return kinds;
 }
 
+const ORDER: HealthState[] = ['Broken', 'Attention', 'Updating', 'Starting', 'Ok'];
+
+/** As `health.rs`; a test there compares the texts. */
+function healthOf(c: StoredCluster): Cluster['health'] {
+  if (c.deleting) return { state: 'Deleting', notes: [] };
+  const notes: HealthNote[] = [];
+  if (c.phase === 'Provisioning') notes.push({ state: 'Starting', condition: 'Ready', summary: 'The cluster is starting.', advice: 'This normally takes about a minute. The page shows when it is ready.', who: 'Nobody', since: null });
+  for (const x of c.conditions) {
+    const known = HEALTH.find((h) => h.condition === x.type && h.status === x.status && h.reason === x.reason);
+    const explained = x.type === 'Ready' && (c.phase !== 'Ready' || c.conditions.some((o) => o.reason === 'Updating'));
+    if (known && !explained) notes.push({ state: known.state as HealthState, condition: x.type, summary: known.summary, advice: known.advice, who: known.who as HealthNote['who'], since: x.lastTransitionTime ?? null });
+  }
+  if (c.refused.length) notes.push({ state: 'Attention', condition: null, summary: 'The host refuses fields of objects in the cluster.', advice: 'The list of refused fields says what to change in each.', who: 'You', since: null });
+  notes.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+  return { state: notes[0]?.state ?? 'Ok', notes };
+}
+
+const ACTIONS: Record<string, TimelineEntry['kind']> = { 'cluster.create': 'Created', 'cluster.keep': 'Kept', 'cluster.owner': 'OwnerChanged', 'cluster.delete': 'DeletionRequested', 'credential.issue': 'CredentialIssued' };
+
+/** As `timeline.rs`: without audit:read nobody else has a name, and only the own credentials are there. */
+function timelineOf(c: StoredCluster): Timeline {
+  const auditor = me().permissions.global.includes('audit:read');
+  const blank = { firstAt: null, count: 1, you: false, by: null, toKind: null, toName: null, warning: false, reason: null, message: null };
+  const items: TimelineEntry[] = state.audit
+    .filter((r) => r.cluster === c.name && ACTIONS[r.action] && r.action !== 'cluster.create' && (auditor || r.action !== 'credential.issue' || r.principal === me().name))
+    .map((r) => {
+      const { newOwner, newOwnerKind } = r.detail as { newOwner?: string; newOwnerKind?: OwnerKind };
+      return { ...blank, kind: ACTIONS[r.action] ?? 'Other', at: r.at, you: r.principal === me().name, by: auditor ? r.principal : null, toKind: newOwnerKind ?? null, toName: auditor || newOwnerKind === 'Team' ? (newOwner ?? null) : null };
+    });
+  const made = state.audit.find((r) => r.cluster === c.name && r.action === 'cluster.create');
+  if (c.createdAt) items.push({ ...blank, kind: 'Created', at: c.createdAt, you: made?.principal === me().name, by: auditor ? (made?.principal ?? null) : null });
+  for (const e of eventsOf(c)) items.push({ ...blank, kind: 'Event', at: e.lastSeen, count: e.count, warning: e.type === 'Warning', reason: e.reason, message: e.message });
+  return { items: items.sort((a, b) => b.at.localeCompare(a.at)), more: false, eventsMissing: false };
+}
+
+/** The operator writes an event when the condition Ready changes, and when the end comes near. */
+function eventsOf(c: StoredCluster) {
+  const is = c.conditions.find((x) => x.type === 'Ready');
+  const events = is?.lastTransitionTime && c.phase !== 'Provisioning' ? [{ type: is.status === 'True' ? 'Normal' : 'Warning', reason: is.reason, message: is.status === 'True' ? 'the virtual cluster is ready' : is.message || 'the control plane is not ready', count: 1, lastSeen: is.lastTransitionTime }] : [];
+  const end = c.conditions.find((x) => x.type === 'Expiring');
+  if (end?.lastTransitionTime) events.push({ type: 'Warning', reason: 'Expiring', message: end.message, count: 1, lastSeen: end.lastTransitionTime });
+  // The host forgets its events after an hour.
+  return events.filter((e) => Date.now() - Date.parse(e.lastSeen) < 3_600_000);
+}
+
 function view(c: StoredCluster): Cluster {
   const rest: StoredCluster = { ...c };
   delete rest.readyAt;
@@ -90,7 +136,7 @@ function view(c: StoredCluster): Cluster {
   delete rest.idleDays;
   const own = owns(c);
   const may = (p: string) => !c.deleting && me().permissions.global.includes(p) && (own || admin() || member(c) || leads(c));
-  return { ...rest, own, actions: { keep: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('clusters:connect') && (own || member(c)), owner: newOwners(c) } };
+  return { ...rest, health: healthOf(c), own, actions: { keep: may('clusters:update'), delete: may('clusters:delete'), kubeconfig: may('clusters:connect') && (own || member(c)), owner: newOwners(c) } };
 }
 
 function found(name: string): StoredCluster | undefined {
@@ -98,8 +144,8 @@ function found(name: string): StoredCluster | undefined {
   return visible().find((c) => c.name === name);
 }
 
-function record(action: string, cluster: string | null): void {
-  state.audit.unshift({ id: (state.audit[0]?.id ?? 0) + 1, at: new Date().toISOString(), principal: me().name, principalKind: 'user', roles: state.role, action, cluster, detail: { auth: 'browser', channel: 'rest' } });
+function record(action: string, cluster: string | null, more: Record<string, unknown> = {}): void {
+  state.audit.unshift({ id: (state.audit[0]?.id ?? 0) + 1, at: new Date().toISOString(), principal: me().name, principalKind: 'user', roles: state.role, action, cluster, detail: { auth: 'browser', channel: 'rest', ...more } });
   save();
 }
 
@@ -153,7 +199,7 @@ function totals() {
 function clusterUsage(c: StoredCluster): ClusterUsage {
   const granted = sum([c], (x) => ({ ...x.budget, pods: '' }));
   const used = usedBy([c]);
-  return { name: c.name, owner: c.owner, ownerKind: c.ownerKind, team: c.team, state: phaseOf(c), expiresAt: c.expiresAt, idleSince: c.idleDays ? new Date(Date.now() - c.idleDays * 86_400_000).toISOString() : null, granted, used, ...highest(amounts(used, granted)), open: visible().includes(c) };
+  return { name: c.name, owner: c.owner, ownerKind: c.ownerKind, team: c.team, profile: c.profile, state: c.deleting ? 'Deleting' : (c.phase ?? 'Pending'), health: healthOf(c).state, expiring: c.expiring, expiresAt: c.expiresAt, idleSince: c.idleDays ? new Date(Date.now() - c.idleDays * 86_400_000).toISOString() : null, granted, used, ...highest(amounts(used, granted)), open: visible().includes(c) };
 }
 
 function usage(scope: string): UsageReport | null {
@@ -202,6 +248,7 @@ function newToken(body: CreateToken, owner: string, n: number): Token {
 }
 
 export const handlers = [
+  http.get(`${API}/sign-in-help`, () => HttpResponse.json({ support: SUPPORT, refused: state.refusedSignIn })),
   http.all(`${API}/*`, async ({ request }) => {
     const url = new URL(request.url);
     const body: unknown = request.method === 'GET' ? null : await request.clone().json().catch(() => null);
@@ -271,7 +318,7 @@ export const handlers = [
     if (kind === 'User' && ownedBy(owner).length >= LIMITS.clusters) return fail(409, 'limit_exceeded', 'the limit on clusters per owner would be exceeded');
     if (kind === 'Team') c.team = owner;
     Object.assign(c, { ownerKind: kind, owner });
-    record('cluster.owner', c.name);
+    record('cluster.owner', c.name, { newOwner: owner, newOwnerKind: kind });
     return HttpResponse.json(view(c));
   }),
   http.delete(`${API}/clusters/:name`, ({ params }) => {
@@ -285,12 +332,11 @@ export const handlers = [
   http.get(`${API}/clusters/:name/events`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
-    return HttpResponse.json({
-      items: [
-        { type: 'Normal', reason: c.phase === 'Ready' ? 'Ready' : 'Provisioning', message: c.phase === 'Ready' ? 'Virtual cluster is ready' : 'Creating the control plane', count: 1, lastSeen: new Date().toISOString() },
-        { type: 'Normal', reason: 'Created', message: 'Namespaces created', count: 2, lastSeen: c.createdAt },
-      ],
-    });
+    return HttpResponse.json({ items: eventsOf(c) });
+  }),
+  http.get(`${API}/clusters/:name/timeline`, ({ params }) => {
+    const c = found(String(params.name));
+    return c ? HttpResponse.json(timelineOf(c)) : fail(404, 'not_found', 'cluster not found');
   }),
   http.get(`${API}/clusters/:name/kubeconfig`, ({ params }) => {
     const c = found(String(params.name));

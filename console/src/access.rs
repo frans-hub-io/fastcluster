@@ -174,6 +174,41 @@ fn team_permissions(known: &BTreeSet<String>, grants: &Grants) -> BTreeMap<Strin
         .collect()
 }
 
+#[derive(Default)]
+pub struct Roles {
+    pub global: Vec<String>,
+    pub teams: BTreeMap<String, Vec<String>>,
+}
+
+/// The names of the roles, for display. A token has no bindings of its own, so its roles are only listed.
+pub fn roles(policy: &AccessPolicy, known: &BTreeSet<String>, caller: &Caller) -> Roles {
+    let mut roles = Roles::default();
+    if !caller.signed_in() {
+        roles.global = caller.principal.roles.clone();
+        return roles;
+    }
+    let add = |list: &mut Vec<String>, role: &String| {
+        if !list.contains(role) {
+            list.push(role.clone());
+        }
+    };
+    let p = &caller.principal;
+    for b in policy.bindings_for_user(&p.name, &p.groups) {
+        let teams: Vec<_> = match &b.scopes {
+            Scopes::Global => {
+                add(&mut roles.global, &b.role);
+                continue;
+            }
+            Scopes::List(list) => list.iter().filter(|t| known.contains(*t)).collect(),
+            Scopes::All => known.iter().collect(),
+        };
+        for team in teams {
+            add(roles.teams.entry(team.clone()).or_default(), &b.role);
+        }
+    }
+    roles
+}
+
 pub fn owner_name_supported(name: &str) -> bool {
     let b = name.as_bytes();
     (1..=253).contains(&b.len())

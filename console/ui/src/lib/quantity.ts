@@ -26,3 +26,26 @@ export function percent(used: string | null | undefined, total: string | number 
   if (u === null || t === null || t <= 0n) return null;
   return Math.min(100, Math.max(0, Number((u * 1000n) / t) / 10));
 }
+
+/** The same without an upper end, as text: budgets can be more than the nodes have. */
+export function ratio(part: string, whole: string): string {
+  const p = parseMilli(part);
+  const w = parseMilli(whole);
+  return p === null || w === null || w <= 0n ? '—' : `${String(Math.round(Number((p * 1000n) / w) / 10))} %`;
+}
+
+/** The same amount for reading and comparing: 3750m is 3.75, and 7680Mi is 7.5Gi. */
+export function readable(raw: string): string {
+  const cpu = /^(\d+)m$/.exec(raw);
+  if (cpu) return String(Math.round(Number(cpu[1]) / 10) / 100);
+  const bytes = /^(\d+)(Ki|Mi|Gi|Ti)$/.exec(raw);
+  if (!bytes) return raw;
+  const units = ['Ki', 'Mi', 'Gi', 'Ti', 'Pi'];
+  let n = Number(bytes[1]);
+  let i = units.indexOf(bytes[2] ?? '');
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${String(Math.round(n * 10) / 10)}${units[i] ?? ''}`;
+}

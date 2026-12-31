@@ -1,10 +1,17 @@
 import { Anchor, Card, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import type { ReactNode } from 'react';
+import { Link } from 'react-router';
 import { useConsoleMe, useInfo } from '../api/hooks';
+import type { Me } from '../api/types';
+import { Groups } from '../components/Groups';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
+import { Records, type Column } from '../components/Records';
+import { AskAdministrator } from '../components/Support';
+import { useAnywhere } from '../lib/access';
 import { DOCS_URL } from '../lib/links';
 
-function Facts({ title, rows }: { title: string; rows: [string, string][] }) {
+function Facts({ title, rows, children }: { title: string; rows: [string, ReactNode][]; children?: ReactNode }) {
   return (
     <Card withBorder padding="md" component="section">
       <Stack gap="xs">
@@ -16,25 +23,79 @@ function Facts({ title, rows }: { title: string; rows: [string, string][] }) {
             <Text size="xs" c="dimmed">
               {label}
             </Text>
-            <Text size="sm">{value}</Text>
+            <Text size="sm" component="div">
+              {value}
+            </Text>
           </div>
         ))}
+        {children}
       </Stack>
     </Card>
+  );
+}
+
+interface TeamRow {
+  name: string;
+  roles: string[];
+  permissions: string[];
+}
+
+const TEAMS: Column<TeamRow>[] = [
+  { label: 'Team', plain: true, render: (t) => <b>{t.name}</b> },
+  { label: 'Roles', render: (t) => t.roles.join(', ') || '—' },
+  { label: 'Permissions there', render: (t) => t.permissions.join(', ') || '—' },
+];
+
+function teamsOf(me: Me): TeamRow[] {
+  const names = [...new Set([...Object.keys(me.teamRoles), ...Object.keys(me.permissions.scopes)])].sort((a, b) => a.localeCompare(b));
+  return names.map((name) => ({ name, roles: me.teamRoles[name] ?? [], permissions: me.permissions.scopes[name] ?? [] }));
+}
+
+function Access({ me }: { me: Me }) {
+  const teams = teamsOf(me);
+  return (
+    <>
+      <Stack gap="xs" component="section" data-testid="teams">
+        <Title order={2} fz={18}>
+          Your teams
+        </Title>
+        {teams.length === 0 ? (
+          <Text size="sm">No access rule puts you in a team.</Text>
+        ) : (
+          <Records label="Your teams" testId="team-row" columns={TEAMS} rows={teams} rowKey={(t) => t.name} />
+        )}
+      </Stack>
+      <Stack gap={4}>
+        <AskAdministrator>Something is missing? Send your administrator your name and your groups. The access rules give roles to groups and names.</AskAdministrator>
+        <Text size="sm">After a change of your groups, sign out and in again.</Text>
+      </Stack>
+    </>
   );
 }
 
 export default function AboutPage() {
   const info = useInfo();
   const me = useConsoleMe();
+  const tokens = useAnywhere('tokens:read');
   return (
     <>
-      <PageHeader title="About" subtitle="This installation and your access." />
+      <PageHeader title="About" subtitle="Your access and this installation." />
       <QueryState query={info}>
         {() =>
           info.data && (
-            <Stack gap="md">
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+            <Stack gap="lg">
+              <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+                {me.data && (
+                  <Facts
+                    title="Your access"
+                    rows={[
+                      ['Name', me.data.name],
+                      ['Groups that the identity provider sent', <Groups key="groups" groups={me.data.groups} />],
+                      ['Roles everywhere', me.data.globalRoles.join(', ') || 'none'],
+                      ['Permissions everywhere', me.data.permissions.global.join(', ') || 'none'],
+                    ]}
+                  />
+                )}
                 <Facts
                   title="Console"
                   rows={[
@@ -42,21 +103,18 @@ export default function AboutPage() {
                     ['Kubernetes versions', info.data.kubernetesVersions.join(', ')],
                     ['MCP endpoint', `${window.location.origin}/mcp`],
                   ]}
-                />
-                {me.data && (
-                  <Facts
-                    title="Your access"
-                    rows={[
-                      ['Name', me.data.name],
-                      ['Roles', me.data.roles.join(', ') || 'none'],
-                      ['Permissions', me.data.permissions.global.join(', ') || 'none'],
-                    ]}
-                  />
-                )}
+                >
+                  {tokens && (
+                    <Anchor component={Link} to="/tokens" size="sm" className="fc-touch-link">
+                      Settings for an MCP client
+                    </Anchor>
+                  )}
+                  <Anchor href={DOCS_URL} target="_blank" rel="noopener noreferrer" size="sm" className="fc-touch-link">
+                    FastCluster documentation (opens in a new tab)
+                  </Anchor>
+                </Facts>
               </SimpleGrid>
-              <Anchor href={DOCS_URL} target="_blank" rel="noopener noreferrer" className="fc-touch-link">
-                FastCluster documentation (opens in a new tab)
-              </Anchor>
+              {me.data && <Access me={me.data} />}
             </Stack>
           )
         }

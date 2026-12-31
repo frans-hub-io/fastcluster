@@ -861,6 +861,72 @@
         }
       }
     },
+    "/api/v1/clusters/{name}/timeline": {
+      "get": {
+        "tags": [
+          "clusters"
+        ],
+        "description": "What has happened to the cluster since its creation, newest first, from the audit log and the events that the host still has. Credentials and keeping are one entry for each day and principal. Without audit:read you see your own credentials only, other people have no name, and a new owner has one only when it is a team. Messages are untrusted text. Needs clusters:read.",
+        "operationId": "cluster_timeline",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Timeline"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/info": {
       "get": {
         "tags": [
@@ -1865,6 +1931,29 @@
         }
       }
     },
+    "/api/v1/sign-in-help": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "description": "Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
+        "operationId": "sign_in_help",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInHelp"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/teams": {
       "get": {
         "tags": [
@@ -2387,6 +2476,7 @@
           "volumes",
           "egressApplied",
           "refused",
+          "health",
           "conditions",
           "actions"
         ],
@@ -2463,6 +2553,9 @@
                 "type": "null"
               }
             ]
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
           },
           "idleTimeout": {
             "type": [
@@ -2601,7 +2694,9 @@
           "granted",
           "used",
           "share",
-          "open"
+          "open",
+          "health",
+          "expiring"
         ],
         "properties": {
           "expiresAt": {
@@ -2611,8 +2706,15 @@
             ],
             "format": "date-time"
           },
+          "expiring": {
+            "type": "boolean"
+          },
           "granted": {
             "$ref": "#/components/schemas/Resources"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthState",
+            "description": "The state only; the notes are with the cluster."
           },
           "idleSince": {
             "type": [
@@ -2632,6 +2734,12 @@
           },
           "ownerKind": {
             "$ref": "#/components/schemas/OwnerKind"
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "share": {
             "type": "number",
@@ -3061,6 +3169,74 @@
           }
         }
       },
+      "Health": {
+        "type": "object",
+        "description": "What the conditions and the refused fields mean. state is that of the worst note, which comes first.",
+        "required": [
+          "state",
+          "notes"
+        ],
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HealthNote"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/HealthState"
+          }
+        }
+      },
+      "HealthNote": {
+        "type": "object",
+        "description": "One thing that is not as it should be, in fixed words. condition is the type of the condition behind it, whose message\nhas the details; null for refused fields.",
+        "required": [
+          "state",
+          "summary",
+          "advice",
+          "who"
+        ],
+        "properties": {
+          "advice": {
+            "type": "string"
+          },
+          "condition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "who": {
+            "$ref": "#/components/schemas/WhoActs"
+          }
+        }
+      },
+      "HealthState": {
+        "type": "string",
+        "description": "From good to bad. Ok can still have notes that need nothing. Deleting is a cluster that goes away.",
+        "enum": [
+          "Ok",
+          "Starting",
+          "Updating",
+          "Attention",
+          "Broken",
+          "Deleting"
+        ]
+      },
       "HostCapacity": {
         "type": "object",
         "description": "Allocatable resources of the nodes that take ordinary Pods. Other workloads of the host share them.",
@@ -3091,7 +3267,8 @@
           "kubernetesVersions",
           "mcpUrl",
           "lifetimeHourMinutes",
-          "tokens"
+          "tokens",
+          "support"
         ],
         "properties": {
           "features": {
@@ -3111,6 +3288,9 @@
           },
           "mcpUrl": {
             "type": "string"
+          },
+          "support": {
+            "$ref": "#/components/schemas/SupportContact"
           },
           "tokens": {
             "$ref": "#/components/schemas/TokenSettings"
@@ -3180,11 +3360,28 @@
           "authMethod",
           "ownerSupported",
           "roles",
-          "permissions"
+          "permissions",
+          "groups",
+          "globalRoles",
+          "teamRoles"
         ],
         "properties": {
           "authMethod": {
             "$ref": "#/components/schemas/AuthKind"
+          },
+          "globalRoles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The roles that count everywhere."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups that the identity provider gave. Empty for every kind of token."
           },
           "kind": {
             "$ref": "#/components/schemas/CallerKind"
@@ -3217,6 +3414,19 @@
           "roles": {
             "type": "array",
             "items": {
+              "type": "string"
+            }
+          },
+          "teamRoles": {
+            "type": "object",
+            "description": "The roles in each team, for a person. A token has only permissions there.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
               "type": "string"
             }
           }
@@ -3627,6 +3837,30 @@
           }
         }
       },
+      "RefusedSignIn": {
+        "type": "object",
+        "description": "The name and the groups that the identity provider gave for a person whom no binding fits. groupCount is how many\ngroups there were, because groups is bounded.",
+        "required": [
+          "name",
+          "groups",
+          "groupCount"
+        ],
+        "properties": {
+          "groupCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "ReservedName": {
         "type": "object",
         "description": "The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released.",
@@ -3849,6 +4083,29 @@
           "Shared"
         ]
       },
+      "SignInHelp": {
+        "type": "object",
+        "description": "What the page before the sign-in shows.",
+        "required": [
+          "support"
+        ],
+        "properties": {
+          "refused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RefusedSignIn",
+                "description": "The last sign-in of this browser, when it was refused a few minutes ago because no binding fits."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "support": {
+            "$ref": "#/components/schemas/SupportContact"
+          }
+        }
+      },
       "StartLogin": {
         "type": "object",
         "properties": {
@@ -3931,6 +4188,24 @@
           }
         }
       },
+      "SupportContact": {
+        "type": "object",
+        "description": "Who helps the users of this installation. Both can be missing. url is an https or a mailto address.",
+        "properties": {
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Team": {
         "type": "object",
         "description": "create, usage and lead say what the caller may do in the team: create clusters, see the members, lead it.",
@@ -3976,6 +4251,114 @@
             }
           }
         }
+      },
+      "Timeline": {
+        "type": "object",
+        "description": "more says that older entries are left out. eventsMissing says that the host did not give its events.",
+        "required": [
+          "items",
+          "more",
+          "eventsMissing"
+        ],
+        "properties": {
+          "eventsMissing": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineEntry"
+            }
+          },
+          "more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TimelineEntry": {
+        "type": "object",
+        "description": "at is the last time, firstAt the first one of count equal ones in the same day. you says that the caller did it. by is\nthe name of whoever did it, only with audit:read. toKind and toName are the new owner; toName is a team, or with\naudit:read any owner. warning, reason and message belong to Event; the message is untrusted text. reason of Other is\nthe action.",
+        "required": [
+          "kind",
+          "at",
+          "count",
+          "you",
+          "warning"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "firstAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TimelineKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "toKind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OwnerKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "you": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TimelineKind": {
+        "type": "string",
+        "description": "What happened. The first ones come from the audit log of the console, Event from the host.",
+        "enum": [
+          "Created",
+          "Kept",
+          "OwnerChanged",
+          "CredentialIssued",
+          "DeletionRequested",
+          "ControlPlaneCurrent",
+          "Event",
+          "Other"
+        ]
       },
       "Token": {
         "type": "object",
@@ -4234,6 +4617,15 @@
         "enum": [
           "Delete",
           "Retain"
+        ]
+      },
+      "WhoActs": {
+        "type": "string",
+        "description": "Who can do something about a note.",
+        "enum": [
+          "You",
+          "Administrator",
+          "Nobody"
         ]
       }
     },

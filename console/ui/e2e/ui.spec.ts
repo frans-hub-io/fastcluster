@@ -58,7 +58,8 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByTestId('phase')).toHaveText('Provisioning');
       await shot(page, 'cluster-provisioning');
       await expect(page.getByTestId('phase')).toHaveText('Ready');
-      await expect(page.getByTestId('event-row').first()).toContainText('Virtual cluster is ready');
+      await expect(page.getByTestId('timeline')).toContainText('the virtual cluster is ready');
+      await expect(page.getByTestId('health-state')).toHaveText('In order');
       await check(page, 'cluster');
       await shot(page, 'cluster-ready');
 
@@ -71,6 +72,11 @@ for (const theme of ['dark', 'light'] as const) {
       const file = await download;
       expect(file.suggestedFilename()).toBe('web-preview.kubeconfig.yaml');
       expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
+      for (const [way, name] of [['Pipeline', 'connect-pipeline'], ['Agent', 'connect-agent']] as const) {
+        await page.getByRole('dialog').getByText(way, { exact: true }).click();
+        await check(page, name);
+        await shot(page, name);
+      }
       await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
 
       await expect(page.getByTestId('end')).toContainText('when nobody uses it for 1d');
@@ -99,7 +105,7 @@ for (const theme of ['dark', 'light'] as const) {
         await shot(page, 'cluster-ends-soon');
       }
       await page.getByRole('button', { name: 'Keep' }).click();
-      await expect(page.getByText(/It now ends/)).toBeVisible();
+      await expect(page.getByText('Recorded that you still need this cluster.')).toBeVisible();
       await expect(page.getByTestId('ends-soon')).toHaveCount(0);
       await check(page, 'kept');
       await shot(page, 'cluster-kept');
@@ -115,6 +121,10 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByRole('link', { name: 'web--demo.apps.example.com' })).toHaveAttribute('href', 'https://web--demo.apps.example.com/');
       await check(page, 'addresses and refused fields');
       await shot(page, 'cluster-addresses');
+      await page.getByText('Raw details: conditions and events').click();
+      await expect(page.getByTestId('condition-row').first()).toBeVisible();
+      await check(page, 'raw details');
+      await shot(page, 'cluster-raw');
       await visit(page, '/new');
       await expect(page.getByTestId('network')).toContainText('Pods reach the internet, but no private network.');
       await page.getByRole('combobox', { name: 'Team' }).click();
@@ -123,6 +133,68 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByTestId('network')).toContainText('198.51.100.0/24, TCP 5432, UDP 8000–8099');
       await check(page, 'network of a profile');
       await shot(page, 'new-cluster-network');
+    });
+
+    test('the start page and the overview of a larger installation', async ({ page }) => {
+      const phone = (page.viewportSize()?.width ?? 0) < 500;
+      await visit(page, '/?mockScene=fleet');
+      await expect(page.getByTestId('attention-row')).toHaveCount(3);
+      await expect(page.getByTestId('quota-left')).toBeVisible();
+      await check(page, 'start page');
+      await shot(page, 'start-admin');
+      await page.getByRole('button', { name: 'Show all 6' }).click();
+      await expect(page.getByTestId('attention-row')).toHaveCount(6);
+      await page.getByRole('button', { name: 'Actions of demo' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('menuitem', { name: 'Connect' })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: 'Connect' })).toBeFocused();
+      await check(page, 'actions of a cluster');
+      await shot(page, 'cluster-menu');
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Actions of demo' }).click();
+      await page.getByRole('menuitem', { name: 'Create another like this' }).click();
+      await expect(page.getByTestId('like')).toContainText('The settings of demo are chosen.');
+      await check(page, 'another cluster');
+      await shot(page, 'new-cluster-like');
+      await visit(page, '/clusters/billing-migration');
+      await expect(page.getByTestId('health')).toContainText('The cluster is paused');
+      await check(page, 'paused cluster');
+      await shot(page, 'cluster-paused');
+      await visit(page, '/overview');
+      await expect(page.getByTestId('unused')).toBeVisible();
+      await check(page, 'overview of the fleet');
+      await shot(page, 'overview-fleet');
+      await visit(page, '/usage?scope=team%3Apayments');
+      await check(page, 'usage of a team, fleet');
+      await shot(page, 'usage-team-fleet');
+      if (phone) {
+        await page.setViewportSize({ width: 360, height: 800 });
+        for (const [url, name] of [['/', 'start-admin'], ['/overview', 'overview-fleet'], ['/clusters/billing-migration', 'cluster-paused'], ['/about', 'about'], ['/usage', 'usage-mine']] as const) {
+          await visit(page, url);
+          await check(page, `${name} at 360 px`);
+          await shot(page, name);
+        }
+      }
+    });
+
+    test('a developer at the start page', async ({ page }) => {
+      await visit(page, '/?mockRole=lead');
+      await expect(page.getByTestId('attention-row')).toHaveCount(1);
+      await check(page, 'start page of a person');
+      await shot(page, 'start-lead');
+      await visit(page, '/about');
+      await expect(page.getByTestId('team-row')).toHaveCount(1);
+      await check(page, 'about with teams');
+      await shot(page, 'about-lead');
+    });
+
+    test('a refused person sees the groups that arrived', async ({ page, consoleGuard }) => {
+      consoleGuard.allow(/status of 401/);
+      await visit(page, '/?mockRole=refused&loginError=no_access');
+      await expect(page.getByTestId('arrived')).toContainText('payments-interns');
+      await check(page, 'refused');
+      await shot(page, 'no-access');
     });
 
     test('create a token and revoke it', async ({ page }) => {
@@ -373,10 +445,10 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'clusters-search');
       await visit(page, '/overview');
       await shot(page, 'overview-many');
-      await page.getByRole('link', { name: 'and 31 more: Blocked' }).click();
-      await expect(page.getByRole('heading', { name: 'Blocked' })).toBeVisible();
-      await check(page, 'blocked list');
-      await shot(page, 'usage-blocked');
+      await page.getByRole('link', { name: 'and 32 more: Not in order' }).click();
+      await expect(page.getByRole('heading', { name: 'Not in order' })).toBeVisible();
+      await check(page, 'long list');
+      await shot(page, 'usage-disorder');
     });
 
     test('an auditor sees the usage and gets no link to a cluster', async ({ page }) => {
@@ -399,7 +471,7 @@ for (const theme of ['dark', 'light'] as const) {
     test('a viewer cannot create', async ({ page }) => {
       await visit(page, '/?mockRole=viewer');
       await expect(page.getByRole('link', { name: 'New cluster' })).toHaveCount(0);
-      await expect(page.getByText(/Ask an administrator for the developer role/)).toBeVisible();
+      await expect(page.getByText(/Ask your administrator for the developer role/)).toBeVisible();
       await check(page, 'viewer');
       await shot(page, 'viewer');
       await visit(page, '/new');

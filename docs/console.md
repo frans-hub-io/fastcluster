@@ -436,7 +436,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create
+- **Console events**: sign-in with the `sub`, a refusal with the groups that arrived, the first use of a user name by an account, cluster create
   (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
   that was not delivered, token create and revoke, robot create and delete, end of access,
   release of a user name, a freed cluster name, a person whom the provider refuses, a confirmed or refused sign-in of the
@@ -451,23 +451,67 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, refused fields, addresses of
-applications, budget use, conditions, events, how to connect, change of owner, delete),
-New cluster, Tokens, Sign in a program, Robots, People, Reserved names, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
-takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
-Playwright and axe.
+Pages: Clusters, Cluster, New cluster, Tokens, Sign in a program, Robots, People, Reserved names, Usage, Overview, Audit,
+About. Long lists have pages of 25. On phones a cluster takes two lines of the list. Dark by default with a remembered light
+theme, usable from 360 px width, checked with Playwright and axe.
+
+- **Clusters** starts with what needs attention, the worst first: a cluster that does not work, one that ends soon, refused
+  objects, a budget that is used from 90 %, an update. Then comes what is left for the person and for each team where they
+  may create clusters, then the list. The address of the page keeps search, filters and sorting, so a link shows the same
+  list. The menu of a row copies the command for `kubectl` and the endpoint, keeps the cluster, and creates another one with
+  the same settings. Several clusters are never deleted at once.
+- **Cluster** answers four questions first: is it healthy, how to use it, how full is it, when does it end. Below are the
+  refused fields, what has happened, the network and the settings. The conditions and events of the host are under **Raw
+  details**.
+- **Connect** has the commands for a computer (macOS, Linux, Windows), for a pipeline, and the settings of an MCP client.
+- **Overview** counts the clusters of the installation by state, team and profile, and lists those that are not in order,
+  end soon, are idle, or have the largest unused budget now.
+
+### Health
+
+The console explains the conditions of a cluster in fixed words: what is wrong, what helps, and who acts, the person or an
+administrator. REST and MCP give the same in `health`. `health.state` is `Ok`, `Starting`, `Updating`, `Attention`, `Broken`
+or `Deleting`, the worst of its notes. A condition that the console does not know adds no note and stays visible under
+**Raw details**. The message of the host is shown beside a note, as text.
+
+### What has happened
+
+The page of a cluster, and `GET /api/v1/clusters/{name}/timeline`, join the audit log of the console with the events of the
+host: created, kept, owner changed, credentials, a request to delete it, an update of the control plane, warnings. Only
+records with the UID of this cluster count, so an earlier cluster of the same name does not appear. Credentials and **Keep**
+are one line for each day and person. The host keeps its events for about an hour, and the audit log ends with
+`audit.retentionDays`.
+
+| Reader | Sees |
+|---|---|
+| Whoever may read the cluster | What happened and when, "you" or "somebody else", their own credentials, the team that received it |
+| With `audit:read` | Also who did it, the credentials of everybody, and the name of every new owner |
+
+Addresses, names of tokens and refused attempts are only on the page **Audit**.
+
+### Whom to ask
+
+`support.text` and `support.url` of the configuration (`console.support` in the chart) name the people who help: up to 200
+characters in one line, and an `https` or `mailto` address. The interface shows them wherever it says to ask an administrator,
+in the footer, and on the sign-in page. Everybody who can open the sign-in page can read them.
+
+When a person signs in and no access rule fits, the page shows them the user name and the groups that the identity provider
+sent, so that they can tell an administrator what is missing. Only that browser can see them, for ten minutes. The audit log
+keeps them with `auth.login_failed`. **About** shows a signed-in person the same, with their roles and those in each team.
 
 ## 9. REST API
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/info`, `GET /api/v1/me` | Version, features, the caller |
+| `GET /api/v1/info`, `GET /api/v1/me` | Version, features, whom to ask; the caller with groups, and roles everywhere and in each team |
+| `GET /api/v1/sign-in-help` | Whom to ask, and what this browser's refused sign-in brought. Without authentication |
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
 | `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use. Moves an end for `Idle` |
 | `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, with a name when the cluster has no team, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
-| `GET /api/v1/clusters/{name}/events` | History |
+| `GET /api/v1/clusters/{name}/events` | Events of the host |
+| `GET /api/v1/clusters/{name}/timeline` | What has happened, section 8 |
 | `GET /api/v1/clusters/{name}/kubeconfig` | The kubeconfig, without a secret |
 | `POST /api/v1/clusters/{name}/credential` | A credential for ten minutes. POST, because it is audited and must not be cached |
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
@@ -550,12 +594,12 @@ administrators; a request for a team goes to administrators only. Nobody approve
 
 | Place | Content |
 |---|---|
-| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share, which names its resource; end and "no Pod since" of each cluster; what the schedulable nodes can allocate, shared with other workloads of the host; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
+| **Usage**, tabs *Mine*, *Team*, *All* | Bars with limit, granted and used; rows sorted by the highest share, which names its resource, or by CPU, memory or storage; used of granted for each resource; end and "no Pod since" of each cluster; what the schedulable nodes can allocate, shared with other workloads of the host; filter; warning from 80 %, error from 95 %. Deferred: CSV export |
 | **Usage**, history (deferred) | Granted and used over 7, 30 and 90 days, one sample per hour, kept 90 days |
 | **Usage**, a person or team | Their clusters, the limit and its origin. Deferred: requests |
-| **Clusters** | Columns team and used share, search by name, filters by team, owner and state, sorting |
+| **Clusters** | What is left for the person and each team; columns team and used share, search by name, filters by team, owner, profile and state, sorting |
 | **New cluster** | What is left for the person and the team before and after, and which limit refuses |
-| **Overview** for administrators and auditors | Clusters by state, expiring in 24 hours, blocked, idle (no Pod for 7 days), quotas from 80 %; ten of each and a link to all. Deferred: open requests |
+| **Overview** for administrators and auditors | Clusters by state, not in order, expiring in 24 hours, idle (no Pod for 7 days), quotas from 80 %, ten of each and a link to all; budgets against the nodes; sums by team and profile; the five largest unused budgets. Deferred: open requests |
 
 Compared with cloud consoles: the list with a utilization share, sorting by the most used quota, a view of quotas at risk,
 adjustment requests and history are taken over (the last two deferred). Prices, regions and account hierarchies deeper than team and

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, TeamList, Token, TokenList, UsageReport } from './types';
+import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, SignInHelp, TeamList, Timeline, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -12,6 +12,8 @@ export const qk = {
   clusters: ['clusters'] as const,
   cluster: (name: string) => ['cluster', name] as const,
   events: (name: string) => ['events', name] as const,
+  timeline: (name: string) => ['timeline', name] as const,
+  help: ['sign-in-help'] as const,
   kubeconfig: (name: string) => ['kubeconfig', name] as const,
   tokens: ['tokens'] as const,
   teams: ['teams'] as const,
@@ -66,8 +68,9 @@ export async function fetchAllClusters(): Promise<{ items: Cluster[]; truncated:
   return { items, truncated: true, staleSince };
 }
 
-export function useClusters() {
+export function useClusters(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: qk.clusters,
     queryFn: fetchAllClusters,
     staleTime: 0,
@@ -99,6 +102,21 @@ export function useEvents(name: string, interval: number) {
   });
 }
 
+export function useTimeline(name: string, interval: number) {
+  return useQuery({
+    queryKey: qk.timeline(name),
+    queryFn: () => request<Timeline>(`${clusterPath(name)}/timeline`),
+    staleTime: 0,
+    refetchInterval: interval,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Works without a session: it says whom to ask and why this browser was refused. */
+export function useSignInHelp(enabled = true) {
+  return useQuery({ queryKey: qk.help, queryFn: () => request<SignInHelp>(`${API}/sign-in-help`), enabled, staleTime: 0, retry: false });
+}
+
 export function useCreateCluster() {
   const qc = useQueryClient();
   return useMutation({
@@ -119,6 +137,7 @@ export function useKeepCluster(name: string) {
     onSuccess: (c) => {
       qc.setQueryData(qk.cluster(name), c);
       void qc.invalidateQueries({ queryKey: qk.clusters });
+      void qc.invalidateQueries({ queryKey: qk.timeline(name) });
     },
   });
 }
@@ -142,7 +161,7 @@ export function useChangeOwner() {
     mutationFn: ({ name, owner }: { name: string; owner: OwnerRef }) => request<Cluster>(`${clusterPath(name)}/owner`, { method: 'PUT', json: owner }),
     onSuccess: (c) => {
       qc.setQueryData(qk.cluster(c.name), c);
-      for (const queryKey of [qk.clusters, qk.profiles, qk.teams, qk.robots, qk.people]) void qc.invalidateQueries({ queryKey });
+      for (const queryKey of [qk.timeline(c.name), qk.clusters, qk.profiles, qk.teams, qk.robots, qk.people]) void qc.invalidateQueries({ queryKey });
     },
   });
 }

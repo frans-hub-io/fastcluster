@@ -680,6 +680,22 @@
           "description": "Shows what the nodes can allocate. `false` needs no right to list nodes.",
           "type": "boolean"
         },
+        "support": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[^\\n\\r]*$"
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^((https://|mailto:).+)?$"
+            }
+          }
+        },
         "limits": {
           "description": "Limits for each person and team.",
           "type": "object",

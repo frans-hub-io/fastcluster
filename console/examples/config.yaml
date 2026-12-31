@@ -73,3 +73,6 @@ limits:
       memory: 80Gi
       storage: 200Gi
 hostCapacity: true
+support:
+  text: Ask the platform team in the channel "clusters"
+  url: https://help.example.com/fastcluster

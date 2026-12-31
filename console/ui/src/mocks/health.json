@@ -1,0 +1,65 @@
+[
+  {
+    "condition": "NamespaceConflict",
+    "status": "True",
+    "reason": "NamespaceRetained",
+    "state": "Broken",
+    "who": "You",
+    "summary": "The cluster cannot start: the host still keeps volumes of an earlier cluster with this name.",
+    "advice": "Delete this cluster and create one with another name. To use this name, an administrator has to remove the kept volumes first."
+  },
+  {
+    "condition": "SyncPaused",
+    "status": "True",
+    "reason": "DatabaseUnknown",
+    "state": "Broken",
+    "who": "Administrator",
+    "summary": "The cluster is paused: changes that you make in it do not reach the host, so new Pods do not start.",
+    "advice": "Pods that run already go on. Do not delete the cluster before its data is safe; an administrator has to look at its control plane."
+  },
+  {
+    "condition": "ControlPlaneCurrent",
+    "status": "False",
+    "reason": "Updating",
+    "state": "Updating",
+    "who": "Nobody",
+    "summary": "The control plane is being updated. kubectl can fail for about a minute.",
+    "advice": "Wait and try again. Your applications go on running."
+  },
+  {
+    "condition": "ControlPlaneCurrent",
+    "status": "False",
+    "reason": "Stalled",
+    "state": "Attention",
+    "who": "Administrator",
+    "summary": "An update of the control plane does not finish.",
+    "advice": "An administrator has to look at the control plane on the host."
+  },
+  {
+    "condition": "Ready",
+    "status": "False",
+    "reason": "ControlPlaneNotReady",
+    "state": "Broken",
+    "who": "Administrator",
+    "summary": "The control plane does not answer, so kubectl can fail.",
+    "advice": "It normally comes back by itself within some minutes. If not, an administrator has to look at it."
+  },
+  {
+    "condition": "EgressApplied",
+    "status": "False",
+    "reason": "EntryNotApplied",
+    "state": "Attention",
+    "who": "Administrator",
+    "summary": "The network rules of the profile are not in force for every Pod.",
+    "advice": "Connections that the profile allows can fail. An administrator has to look at the message."
+  },
+  {
+    "condition": "RoutingReady",
+    "status": "False",
+    "reason": "NoGateway",
+    "state": "Attention",
+    "who": "Administrator",
+    "summary": "Applications get no address.",
+    "advice": "Applications still answer inside the cluster and with kubectl port-forward. An administrator has to look at the Gateway of the installation."
+  }
+]

@@ -1,13 +1,14 @@
 import { ErrorState, useCan } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Radio, SegmentedControl, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
+import { Alert, Anchor, Button, Card, Group, Radio, SegmentedControl, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { errorMessage } from '../api/client';
 import { useConsoleMe, useCreateCluster, useProfiles, useTeams } from '../api/hooks';
 import type { Profile, ProfileList, Quota, Team } from '../api/types';
 import { Network } from '../components/Network';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
+import { AskAdministrator } from '../components/Support';
 import { useAnywhere } from '../lib/access';
 import { after, blockers } from '../lib/budget';
 import { clusterNameError } from '../lib/names';
@@ -77,17 +78,22 @@ const NO_TEAM = '/none';
 function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; personal: boolean }) {
   const navigate = useNavigate();
   const create = useCreateCluster();
-  const [chosenTeam, setChosenTeam] = useState<string | null>(null);
+  // The form of `Create another like this`. Only a choice that this person has is taken over.
+  const [params] = useSearchParams();
+  const like = params.get('like');
+  const wantedTeam = params.get('team');
+  const [chosenTeam, setChosenTeam] = useState<string | null>(() => (teams.some((t) => t.name === wantedTeam) ? wantedTeam : like && !wantedTeam && personal ? NO_TEAM : null));
   const team = teams.find((t) => t.name === chosenTeam);
   const undecided = teams.length > 0 && !team && chosenTeam !== NO_TEAM;
-  const [shared, setShared] = useState(false);
+  const [shared, setShared] = useState(params.get('for') === 'team');
   const forTeam = !!team && shared;
   const why = (p: Profile) => [...(forTeam ? [] : blockers(p, list.remaining)), ...(team ? blockers(p, team.quota.remaining, team.name) : [])];
   const firstFit = list.items.find((p) => why(p).length === 0);
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(params.get('profile'));
   const profile = list.items.find((p) => p.name === chosen) ?? firstFit;
+  const missing = like && !list.items.some((p) => p.name === params.get('profile'));
   const [name, setName] = useState('');
-  const [version, setVersion] = useState<string | null>(null);
+  const [version, setVersion] = useState<string | null>(params.get('version'));
   const versionValue = version && profile?.versions.includes(version) ? version : (profile?.versions[0] ?? null);
   const nameProblem = clusterNameError(name);
   const blocked = profile ? why(profile) : [];
@@ -104,6 +110,13 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
 
   return (
     <Stack gap="md" maw={760}>
+      {like && (
+        <Text size="sm" className="fc-break" data-testid="like">
+          The settings of {like} are chosen. Its data and its applications are not copied.
+          {missing && ' Its profile is not offered any more, so choose another one.'}
+          {wantedTeam && !teams.some((t) => t.name === wantedTeam) && ` You may not create clusters in the team ${wantedTeam}, so choose another one.`}
+        </Text>
+      )}
       {teams.length > 0 && (
         <Select
           label="Team"
@@ -147,7 +160,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
       </Text>
       {!firstFit && (
         <Alert color="yellow" title={forTeam ? 'No profile fits the budget of the team' : team ? 'No profile fits both budgets' : 'No profile fits your remaining budget'}>
-          {team ? 'Delete a cluster, choose another team, or ask an administrator.' : 'Delete a cluster to free budget, or ask an administrator.'}
+          <AskAdministrator>{team ? 'Delete a cluster, choose another team, or ask your administrator for more.' : 'Delete a cluster to free budget, or ask your administrator for more.'}</AskAdministrator>
         </Alert>
       )}
       <form onSubmit={submit} noValidate>
@@ -223,6 +236,18 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
   );
 }
 
+function Refused({ title, message }: { title: string; message: string }) {
+  return (
+    <Stack gap="sm">
+      <ErrorState title={title} message={message} />
+      <AskAdministrator />
+      <Anchor component={Link} to="/about" size="sm" className="fc-touch-link">
+        Your groups and roles
+      </Anchor>
+    </Stack>
+  );
+}
+
 export default function NewClusterPage() {
   const personal = useCan('clusters:create');
   const allowed = useAnywhere('clusters:create');
@@ -230,14 +255,14 @@ export default function NewClusterPage() {
   const me = useConsoleMe();
   const profiles = useProfiles(allowed);
   let body;
-  if (!allowed) body = <ErrorState title="You cannot create clusters" message="Your role does not include clusters:create. Ask an administrator." />;
-  else if (me.data && !me.data.ownerSupported) body = <ErrorState title="You cannot own a cluster" message="Your user name has characters that a cluster owner cannot have. Ask an administrator." />;
+  if (!allowed) body = <Refused title="You cannot create clusters" message="Your role does not include clusters:create." />;
+  else if (me.data && !me.data.ownerSupported) body = <Refused title="You cannot own a cluster" message="Your user name has characters that a cluster owner cannot have." />;
   else body = (
       <QueryState query={teams}>
         {() => <QueryState query={profiles}>{() => {
           const mine = teams.data?.items.filter((t) => t.create) ?? [];
           if (!profiles.data) return null;
-          if (profiles.data.requireTeam && mine.length === 0) return <ErrorState title="You need a team" message="Every cluster belongs to a team here, and you may create clusters in none. Ask an administrator." />;
+          if (profiles.data.requireTeam && mine.length === 0) return <Refused title="You need a team" message="Every cluster belongs to a team here, and you may create clusters in none." />;
           return <Form list={profiles.data} teams={mine} personal={personal && !profiles.data.requireTeam} />;
         }}</QueryState>}
       </QueryState>

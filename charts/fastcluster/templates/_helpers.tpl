@@ -70,4 +70,11 @@ profiles:
 limits:
   {{- toYaml .Values.console.limits | nindent 2 }}
 hostCapacity: {{ .Values.console.hostCapacity }}
+{{- with .Values.console.support }}
+{{- if or .text .url }}
+support:
+  text: {{ .text | default "" | quote }}
+  url: {{ .url | default "" | quote }}
+{{- end }}
+{{- end }}
 {{- end -}}
