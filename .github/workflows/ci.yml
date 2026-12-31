@@ -20,6 +20,12 @@ jobs:
       - name: One version in every file
         run: python3 .github/scripts/release.py check
       - run: python3 -m unittest discover -s .github/scripts
+      - name: A candidate could be tagged
+        if: hashFiles('CHANGELOG.md') != ''
+        run: |
+          version=$(python3 .github/scripts/release.py check)
+          python3 .github/scripts/release.py meta "v$version-rc.1"
+          python3 .github/scripts/release.py notes "$version"
       - run: shellcheck -x -S warning .github/scripts/*.sh
       - name: Workflows
         run: |
