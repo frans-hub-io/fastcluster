@@ -1,4 +1,9 @@
 FastCluster {{ .Chart.AppVersion }} runs in the namespace {{ .Release.Namespace }}.
+{{- if lt (int .Values.testing.lifetimeHourMinutes) 60 }}
+
+REHEARSAL: an hour of every lifetime lasts {{ .Values.testing.lifetimeHourMinutes }} min. Clusters are deleted with their data long before the time that
+people chose. Remove the values under testing before anybody works here.
+{{- end }}
 {{- if .Values.console.enabled }}
 
 Console: {{ .Values.console.publicUrl }}

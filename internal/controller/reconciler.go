@@ -157,7 +157,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	for _, obj := range children() {
 		b = b.Watches(obj, toCluster)
 	}
-	if err := errors.Join(mgr.Add(manager.RunnableFunc(r.keepCredentialKey)), metrics.Registry.Register(updateMetrics{r})); err != nil {
+	if err := errors.Join(mgr.Add(manager.RunnableFunc(r.keepCredentialKey)), metrics.Registry.Register(updateMetrics{r}), metrics.Registry.Register(hourMetric{r})); err != nil {
 		return err
 	}
 	return b.Complete(r)

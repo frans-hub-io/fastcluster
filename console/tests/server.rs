@@ -852,6 +852,7 @@ async fn no_token_reaches_beyond_the_clusters_of_its_owner() {
         "usage:read",
     ];
     let info = app.get("/api/v1/info", &admin).await;
+    assert_eq!(info.body["lifetimeHourMinutes"], 60);
     let offered: Vec<_> = info.body["tokens"]["permissions"]
         .as_array()
         .unwrap()

@@ -52,7 +52,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `limits.teams.<name>` | none | `clusters`, `cpu`, `memory` and `storage` of one team, instead of the two defaults |
 | `limits.reservedNamesPerOwner` | `200` | How many names of deleted clusters one person, team or robot keeps for seven days. At the bound the owner gets no further name |
 | `limits.requireTeam` | `false` | Refuses a cluster without a team, for everybody |
-| `lifetimeHourMinutes` | `60` | How many minutes an hour of a lifetime lasts, 1 to 60, to rehearse the end of clusters. Set it with `testing.lifetimeHourMinutes` of the chart, because the operator needs the same value |
+| `lifetimeHourMinutes` | `60` | How many minutes an hour of a lifetime lasts, 1 to 60, to rehearse the end of clusters. Set it with `testing.lifetimeHourMinutes` and `testing.deletesClustersEarly` of the chart, because the operator needs the same value |
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 
 OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account

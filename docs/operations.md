@@ -87,12 +87,15 @@ A cluster ends after days, and you may want to see the warnings, the webhook and
 for tests set
 
 ```yaml
-testing: {lifetimeHourMinutes: 1}
+testing: {lifetimeHourMinutes: 1, deletesClustersEarly: true}
 ```
+
+The chart refuses the first value without the second.
 
 An hour in every lifetime, notice period and warning then lasts one minute: `idleTimeout: 8h` ends a cluster after eight
 minutes without use. The console still writes 8h. Never set this on an installation with clusters that matter: their ends come nearer at
-once, and what is over is deleted.
+once, and what is over is deleted. While a rehearsal is on, every page of the console says so, the operator writes it to its log at the start, and
+`fastcluster_lifetime_hour_seconds` is below 3600. Set an alert on that for installations that people work with.
 
 ## Remove FastCluster
 

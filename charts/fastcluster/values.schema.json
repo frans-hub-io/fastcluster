@@ -71,6 +71,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 60
+        },
+        "deletesClustersEarly": {
+          "type": "boolean"
         }
       }
     },

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -153,6 +154,20 @@ func TestLongPeriod(t *testing.T) {
 	a := newAging(t, "long-period", "999998d", "999999d")
 	if vc := a.alive(400 * day); vc.Status.ExpiresAt.Year() < 2200 {
 		t.Errorf("end %s", vc.Status.ExpiresAt)
+	}
+}
+
+func TestMetricOfTheHour(t *testing.T) {
+	for set, want := range map[time.Duration]float64{0: 3600, time.Hour: 3600, 2 * time.Minute: 120} {
+		registry := prometheus.NewRegistry()
+		registry.MustRegister(hourMetric{&Reconciler{LifetimeHour: set}})
+		families, err := registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := families[0]; f.GetName() != "fastcluster_lifetime_hour_seconds" || f.GetMetric()[0].GetGauge().GetValue() != want {
+			t.Errorf("%s: %v", set, f)
+		}
 	}
 }
 

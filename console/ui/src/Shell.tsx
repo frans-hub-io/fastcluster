@@ -1,5 +1,5 @@
 import { AppShellLayout, useMe, type CommandItem, type NavItem } from '@franshub/ui-shell';
-import { Anchor } from '@mantine/core';
+import { Alert, Anchor } from '@mantine/core';
 import { IconChartBar, IconGauge, IconInfoCircle, IconKey, IconListSearch, IconRobot, IconStack2, IconTag, IconUsers } from '@tabler/icons-react';
 import { useMemo, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -17,6 +17,17 @@ function Footer() {
         Documentation
       </Anchor>
     </footer>
+  );
+}
+
+/** Everybody sees it on every page, because clusters go long before the time that their page and their profile name. */
+function Rehearsal() {
+  const minutes = useInfo().data?.lifetimeHourMinutes ?? 60;
+  if (minutes >= 60) return null;
+  return (
+    <Alert color="yellow" title="This installation rehearses the end of clusters" role="alert" mb="md" data-testid="rehearsal">
+      An hour of every lifetime lasts {minutes} min. Clusters are deleted with their data long before the time that was chosen for them. Keep nothing here that you need.
+    </Alert>
   );
 }
 
@@ -49,6 +60,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
   return (
     <AppShellLayout productName="FastCluster" logo={<ClusterMark />} navItems={navItems} commands={commands} onNavigate={(href) => void navigate(href)}>
+      <Rehearsal />
       {children}
       <Footer />
     </AppShellLayout>

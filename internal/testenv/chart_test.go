@@ -116,14 +116,21 @@ func TestBothPartsMeasureLifetimesAlike(t *testing.T) {
 			"--set", "console.access[0].subject=group:developers,console.access[0].role=developer,console.access[0].global=true", "--set", set).CombinedOutput()
 		return string(out)
 	}
-	if out := render("testing.lifetimeHourMinutes=2"); !strings.Contains(out, "- --lifetime-hour=2m\n") || !strings.Contains(out, "lifetimeHourMinutes: 2\n") {
+	if out := render("testing.lifetimeHourMinutes=2,testing.deletesClustersEarly=true"); !strings.Contains(out, "- --lifetime-hour=2m\n") || !strings.Contains(out, "lifetimeHourMinutes: 2\n") {
 		t.Error("the operator and the console do not have the same hour")
 	}
 	if out := render("testing.lifetimeHourMinutes=60"); strings.Contains(out, "--lifetime-hour") || !strings.Contains(out, "lifetimeHourMinutes: 60\n") {
 		t.Error("an hour is not an hour without a rehearsal")
 	}
+	for _, minutes := range []string{"1", "59"} {
+		for _, second := range []string{"", ",testing.deletesClustersEarly=false"} {
+			if out := render("testing.lifetimeHourMinutes=" + minutes + second); !strings.Contains(out, "set testing.deletesClustersEarly: true as well") || strings.Contains(out, "kind: Deployment") {
+				t.Errorf("clusters end early without the second value: %s minutes%s", minutes, second)
+			}
+		}
+	}
 	for _, minutes := range []string{"0", "61"} {
-		if out := render("testing.lifetimeHourMinutes=" + minutes); !strings.Contains(out, "lifetimeHourMinutes") || strings.Contains(out, "kind: Deployment") {
+		if out := render("testing.deletesClustersEarly=true,testing.lifetimeHourMinutes=" + minutes); !strings.Contains(out, "lifetimeHourMinutes") || strings.Contains(out, "kind: Deployment") {
 			t.Errorf("%s minutes are accepted", minutes)
 		}
 	}
@@ -178,5 +185,39 @@ func TestChartTakesTheValuesOfTheInstallationGuide(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "helm", "template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.36.0", "-n", "fastcluster", "-f", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%.1000s", err, out)
+	}
+}
+
+// TestNotesOfTheChart renders what helm prints after an installation. Helm itself shows that text only with a cluster, so the
+// test puts it into a manifest of a copy of the chart.
+func TestNotesOfTheChart(t *testing.T) {
+	chart := t.TempDir()
+	if err := os.CopyFS(chart, os.DirFS("../../charts/fastcluster")); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(chart, "templates", "NOTES.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"_notes.tpl": `{{ define "notes" }}` + string(text) + `{{ end }}`,
+		"notes.yaml": `notes: {{ include "notes" . | quote }}`,
+	} {
+		if err := os.WriteFile(filepath.Join(chart, "templates", name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := func(sets ...string) string {
+		out, err := exec.CommandContext(t.Context(), "helm", append([]string{"template", "fastcluster", chart, "--kube-version", "1.37.0", "--show-only", "templates/notes.yaml"}, sets...)...).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "runs in the namespace") {
+			t.Fatalf("%v\n%.500s", err, out)
+		}
+		return string(out)
+	}
+	if text := notes("--set", "testing.lifetimeHourMinutes=2,testing.deletesClustersEarly=true"); !strings.Contains(text, "REHEARSAL: an hour of every lifetime lasts 2 min.") {
+		t.Errorf("a rehearsal:\n%s", text)
+	}
+	if text := notes(); strings.Contains(text, "REHEARSAL") {
+		t.Errorf("without values:\n%s", text)
 	}
 }

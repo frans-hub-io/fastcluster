@@ -388,6 +388,9 @@ pub struct Info {
     pub features: Features,
     pub kubernetes_versions: Vec<String>,
     pub mcp_url: String,
+    /// How many minutes an hour of a lifetime lasts. Below 60 the administrator rehearses the end of clusters, and they are
+    /// deleted long before the time that people chose.
+    pub lifetime_hour_minutes: u32,
     pub tokens: TokenSettings,
 }
 

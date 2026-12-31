@@ -2,7 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { calls, MOCK_CODE, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
-import { NAMES, SCOPES } from '../mocks/fixtures';
+import { infoFor, NAMES, SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
 
@@ -50,6 +50,18 @@ describe('clusters', () => {
     state.staleSince = new Date(Date.now() - 5 * 60_000).toISOString();
     renderApp('/');
     expect(await screen.findByText(/what it knew 5 min/)).toBeInTheDocument();
+  });
+
+  it('tells everybody on every page that the end of clusters is rehearsed', async () => {
+    renderApp('/');
+    await screen.findByRole('link', { name: 'demo' });
+    expect(screen.queryByTestId('rehearsal')).not.toBeInTheDocument();
+    for (const path of ['/', '/about', '/clusters/demo']) {
+      cleanup();
+      server.use(http.get('/api/v1/info', () => HttpResponse.json({ ...infoFor('viewer'), lifetimeHourMinutes: 1 })));
+      renderApp(path);
+      expect(await screen.findByTestId('rehearsal')).toHaveTextContent('An hour of every lifetime lasts 1 min.');
+    }
   });
 
   it('lists all clusters for an administrator and narrows to their own', async () => {

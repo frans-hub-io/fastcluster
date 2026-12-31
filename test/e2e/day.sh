@@ -123,7 +123,7 @@ section "the administrator installs FastCluster"
 cat > "$WORK/values.yaml" <<YAML
 image: {repository: $IMAGE_REPOSITORY, tag: "$IMAGE_TAG"}
 hostCIDRs: [10.244.0.0/16]
-testing: {lifetimeHourMinutes: 1}
+testing: {lifetimeHourMinutes: 1, deletesClustersEarly: true}
 apiGateway: {listener: gateway/shared/api, domain: $APIS, pods: gateway/app.kubernetes.io/name=traefik}
 appGateway: {listener: gateway/shared/apps, domain: $APPS, pods: gateway/app.kubernetes.io/name=traefik}
 console:

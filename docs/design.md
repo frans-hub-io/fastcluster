@@ -1250,7 +1250,9 @@ without `lifetime` does not end by itself.
 An administrator can rehearse the end of a cluster: with `testing.lifetimeHourMinutes` below 60, an hour of every
 lifetime, of the notice periods and of the warnings lasts so many minutes, in the operator and in the console. Clocks,
 the Lease and the pause between two activities stay as they are. It is for an installation without clusters that matter:
-the ends of the existing ones come nearer at once, and what is over then is deleted.
+the ends of the existing ones come nearer at once, and what is over then is deleted. So the chart wants the second value
+`testing.deletesClustersEarly: true`, and the log and the metric `fastcluster_lifetime_hour_seconds` of the operator, the notes of the
+chart, `GET /api/v1/info` and every page of the console show a rehearsal.
 
 ### What counts as activity
 

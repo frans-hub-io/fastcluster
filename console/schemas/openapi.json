@@ -3085,6 +3085,7 @@
           "features",
           "kubernetesVersions",
           "mcpUrl",
+          "lifetimeHourMinutes",
           "tokens"
         ],
         "properties": {
@@ -3096,6 +3097,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "lifetimeHourMinutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many minutes an hour of a lifetime lasts. Below 60 the administrator rehearses the end of clusters, and they are\ndeleted long before the time that people chose.",
+            "minimum": 0
           },
           "mcpUrl": {
             "type": "string"

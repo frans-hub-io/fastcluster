@@ -46,6 +46,7 @@ export function infoFor(role: MockRole): Info {
     features: { oidc: true, mcp: true },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
+    lifetimeHourMinutes: 60,
     tokens: {
       prefix: 'fc_',
       maxDays: 90,

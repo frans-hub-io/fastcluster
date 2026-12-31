@@ -10,6 +10,7 @@ hostCIDRs: []
 maxConcurrentUpdates: 5
 testing:
   lifetimeHourMinutes: 60
+  deletesClustersEarly: false
 apiGateway:
   listener: ""
   domain: ""

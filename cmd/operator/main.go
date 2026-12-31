@@ -90,6 +90,9 @@ func run() error {
 	if hour < time.Minute || hour > time.Hour {
 		return errors.New("--lifetime-hour must be 1m to 1h")
 	}
+	if hour < time.Hour {
+		ctrl.Log.Info("REHEARSAL: clusters are deleted long before the time that people chose", "lifetimeHour", hour.String())
+	}
 	var err error
 	if settings.HostCIDRs, err = controlplane.ParseCIDRs(hostCIDRs); err != nil {
 		return fmt.Errorf("--host-cidrs: %w", err)

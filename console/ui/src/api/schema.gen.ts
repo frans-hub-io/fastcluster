@@ -711,6 +711,12 @@ export interface components {
         Info: {
             features: components["schemas"]["Features"];
             kubernetesVersions: string[];
+            /**
+             * Format: int32
+             * @description How many minutes an hour of a lifetime lasts. Below 60 the administrator rehearses the end of clusters, and they are
+             *     deleted long before the time that people chose.
+             */
+            lifetimeHourMinutes: number;
             mcpUrl: string;
             tokens: components["schemas"]["TokenSettings"];
             version: string;

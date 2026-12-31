@@ -48,6 +48,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
             .map(|v| v.to_string())
             .collect(),
         mcp_url: format!("{}{}", s.cfg.origin(), crate::mcp::ROUTE),
+        lifetime_hour_minutes: s.cfg.lifetime_hour_minutes,
         tokens: TokenSettings {
             prefix: tokens::PREFIX.into(),
             max_days: s.cfg.tokens.max_days,
