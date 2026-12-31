@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/../e2e/context.sh"
 
 MODE=${1:-parallel}
 OUT=${2:-conformance-results}

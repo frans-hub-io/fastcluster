@@ -1,0 +1,22 @@
+name: Interface packages
+description: Installs Node.js, the shared interface package and the packages of console/ui
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: 24.22.3
+        cache: npm
+        cache-dependency-path: console/ui/package-lock.json
+    - name: Build the shared interface package
+      shell: bash
+      run: |
+        rev=$(sed -n 's/^franshub-[a-z-]* = { git = "[^"]*", rev = "\([0-9a-f]\{40\}\)".*/\1/p' console/Cargo.toml | sort -u)
+        git init -q ../franshub-platform
+        git -C ../franshub-platform fetch -q --depth 1 https://github.com/frans-hub-io/franshub-platform "$rev"
+        git -C ../franshub-platform checkout -q FETCH_HEAD
+        npm --prefix ../franshub-platform/packages/ui-shell ci
+        npm --prefix ../franshub-platform/packages/ui-shell run build
+    - shell: bash
+      working-directory: console/ui
+      run: npm ci

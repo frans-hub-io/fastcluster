@@ -42,40 +42,73 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 1.27.5
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: v3.22.1
       - run: make vet
       - run: make generate && git diff --exit-code
       - run: make test
       - run: make load
       - run: make lint-chart
-  e2e:
+  race:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 1.27.5
-      - name: Install kind
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: v3.22.1
+      - run: make race
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.27.5
+      - name: Install Rust
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
-          sudo install kind /usr/local/bin/kind
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - run: .github/scripts/cargo-deny.sh
+      - run: make vulncheck
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: clusters, scripts: stage1 stage2 stage3 stage4}
+          - {part: hosts, scripts: egress updates warnings credentials routes}
+    name: e2e (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.27.5
+      - uses: ./.github/actions/cluster-tools
       - run: make image
       - run: test/e2e/setup.sh
-      - run: test/e2e/stage1.sh
-      - run: test/e2e/stage2.sh
-      - run: test/e2e/stage3.sh
-      - run: test/e2e/stage4.sh
-      - run: test/e2e/egress.sh
-      - run: test/e2e/updates.sh
-      - run: test/e2e/warnings.sh
-      - run: test/e2e/credentials.sh
-      - run: test/e2e/routes.sh
+      - name: The tests name their cluster
+        run: kubectl config unset current-context
+      - name: Run
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          read -ra scripts <<< "$SCRIPTS"
+          for script in "${scripts[@]}"; do
+            echo "::group::$script"
+            "test/e2e/$script.sh"
+            echo "::endgroup::"
+          done
       - name: Diagnostics
         if: failure()
-        run: |
-          kubectl get vc,pods,events -A || true
-          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
+        uses: ./.github/actions/diagnostics
   e2e-failures:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -84,21 +117,43 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 1.27.5
-      - name: Install kind
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
-          sudo install kind /usr/local/bin/kind
+      - uses: ./.github/actions/cluster-tools
       - run: make image
       - run: test/e2e/setup.sh
+      - name: The tests name their cluster
+        run: kubectl config unset current-context
       - run: test/e2e/failures.sh
       - run: test/e2e/identities.sh
         if: success() || failure()
       - name: Diagnostics
         if: failure()
-        run: |
-          kubectl get vc,pods,events -A || true
-          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
+        uses: ./.github/actions/diagnostics
+  interface:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/interface
+      - name: The API types are the ones of the OpenAPI document
+        run: npm run gen:api && git diff --exit-code
+        working-directory: console/ui
+      - run: npm run typecheck
+        working-directory: console/ui
+      - run: npm run lint
+        working-directory: console/ui
+      - run: npm test
+        working-directory: console/ui
+      - run: npx playwright install --with-deps chromium
+        working-directory: console/ui
+      - run: npm run e2e
+        working-directory: console/ui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: interface-test-results
+          path: console/ui/test-results
+          retention-days: 3
+          if-no-files-found: ignore
   console:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -107,11 +162,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 1.27.5
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24.22.3
-          cache: npm
-          cache-dependency-path: console/ui/package-lock.json
+      - uses: ./.github/actions/interface
+      - run: npm run build
+        working-directory: console/ui
       - name: Install Rust
         run: |
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
@@ -119,24 +172,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: console
-      - name: Build the shared interface package
-        run: |
-          rev=$(sed -n 's/^franshub-[a-z-]* = { git = "[^"]*", rev = "\([0-9a-f]\{40\}\)".*/\1/p' console/Cargo.toml | sort -u)
-          git init -q ../franshub-platform
-          git -C ../franshub-platform fetch -q --depth 1 https://github.com/frans-hub-io/franshub-platform "$rev"
-          git -C ../franshub-platform checkout -q FETCH_HEAD
-          npm --prefix ../franshub-platform/packages/ui-shell ci
-          npm --prefix ../franshub-platform/packages/ui-shell run build
-      - run: npm ci
-        working-directory: console/ui
-      - run: npm run typecheck
-        working-directory: console/ui
-      - run: npm run lint
-        working-directory: console/ui
-      - run: npm test
-        working-directory: console/ui
-      - run: npm run build
-        working-directory: console/ui
       - run: cargo fmt --all --check
         working-directory: console
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -153,11 +188,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 1.27.5
-      - name: Install kind
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          curl -fsSL --retry 5 --retry-all-errors https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum | awk '{print $1"  kind"}' | sha256sum -c
-          sudo install kind /usr/local/bin/kind
+      - uses: ./.github/actions/cluster-tools
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - name: Build the console image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
@@ -174,11 +205,26 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal
           cargo +1.99.1 build --locked --profile cli -p fastcluster --manifest-path console/Cargo.toml
       - run: test/e2e/setup.sh
+      - name: The tests name their cluster
+        run: kubectl config unset current-context
       - run: test/e2e/console.sh
       - name: Diagnostics
         if: failure()
-        run: |
-          kubectl get vc,pods,events -A || true
-          kubectl -n fastcluster logs deploy/fastcluster-operator --tail=200 || true
-          kubectl -n fastcluster logs -l app.kubernetes.io/name=fastcluster-console --prefix --tail=200 || true
-          kubectl -n console-e2e logs deploy/idp --tail=100 || true
+        uses: ./.github/actions/diagnostics
+  upgrade:
+    uses: ./.github/workflows/upgrade.yml
+    permissions:
+      contents: read
+  passed:
+    name: ci passed
+    needs: [release-scripts, test, race, dependencies, e2e, e2e-failures, interface, console, console-e2e, upgrade]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/needs.py
+        env:
+          NEEDS: ${{ toJSON(needs) }}

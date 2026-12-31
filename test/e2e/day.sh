@@ -127,7 +127,7 @@ console:
     clustersPerTeam: 5
     totalPerTeam: {cpu: "10", memory: 20Gi, storage: 20Gi}
 YAML
-check "the chart installs" helm --kube-context "$CONTEXT" upgrade --install fastcluster "$ROOT/charts/fastcluster" -n fastcluster \
+check "the chart installs" helm upgrade --install fastcluster "$ROOT/charts/fastcluster" -n fastcluster \
   -f "$WORK/values.yaml" --wait --timeout 4m
 kubectl apply -f "$ROOT/examples/gateway-egress.yaml" > /dev/null
 kubectl -n "$NS" run visitor --image="$TOOLS" -- pause > /dev/null

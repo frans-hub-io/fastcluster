@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/context.sh"
 
 A=e2e-e
 B=e2e-f

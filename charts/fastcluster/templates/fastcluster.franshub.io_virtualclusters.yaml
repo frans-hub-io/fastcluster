@@ -21,8 +21,14 @@ spec:
     - jsonPath: .spec.owner.name
       name: Owner
       type: string
+    - jsonPath: .spec.team
+      name: Team
+      type: string
     - jsonPath: .status.phase
       name: Phase
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
       type: string
     - jsonPath: .spec.budget.cpu
       name: CPU
@@ -30,9 +36,20 @@ spec:
     - jsonPath: .spec.budget.memory
       name: Memory
       type: string
+    - jsonPath: .status.expiresAt
+      name: Expires
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .status.conditions[?(@.type=="ControlPlaneCurrent")].status
+      name: Current
+      priority: 1
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="SyncPaused")].status
+      name: Paused
+      priority: 1
+      type: string
     name: v1beta1
     schema:
       openAPIV3Schema:
