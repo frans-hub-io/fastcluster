@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -274,7 +274,16 @@ impl Env {
     }
 
     pub async fn replica(&self, database: &str, idp: &Idp) -> App {
-        self.start(database, idp, |_| {}, Faults::default()).await
+        self.replica_with(database, idp, |_| {}).await
+    }
+
+    pub async fn replica_with(
+        &self,
+        database: &str,
+        idp: &Idp,
+        edit: impl FnOnce(&mut Config),
+    ) -> App {
+        self.start(database, idp, edit, Faults::default()).await
     }
 
     async fn start(
@@ -480,6 +489,18 @@ impl App {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("{names:?} did not reach the cache");
+    }
+
+    /// Waits until the watch cache has this version of a cluster.
+    pub async fn has_version(&self, name: &str, version: Option<&str>) {
+        for _ in 0..200 {
+            let cached = self.state.clusters.cached_get(name);
+            if cached.is_some_and(|c| c.metadata.resource_version.as_deref() == version) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{version:?} of {name} did not reach the cache");
     }
 
     /// Creates a cluster the way kubectl does, past the console.
@@ -689,6 +710,9 @@ pub struct Directory {
     /// Answers this instead of tokens.
     pub fails: Option<(u16, &'static str)>,
     pub delay: Duration,
+    /// Serves no discovery document, or, when it hangs, gives no answer at all.
+    pub away: bool,
+    pub hangs: bool,
     /// Puts another `sub` into the next ID tokens.
     pub mix_up: Option<String>,
     pub refreshes: usize,
@@ -797,7 +821,7 @@ impl Idp {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok()?.split(';').next())
-            .find(|c| c.starts_with("__Host-fastcluster_session=") && !c.ends_with('='))
+            .find(|c| c.contains("fastcluster_session=") && !c.ends_with('='))
             .expect("a session cookie")
             .to_string()
     }
@@ -826,7 +850,17 @@ impl Idp {
     }
 }
 
-async fn discovery(State(idp): State<Idp>) -> impl IntoResponse {
+async fn discovery(State(idp): State<Idp>) -> Response {
+    let (away, hangs) = {
+        let d = idp.directory.lock().unwrap();
+        (d.away, d.hangs)
+    };
+    if hangs {
+        std::future::pending::<()>().await;
+    }
+    if away {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     axum::Json(json!({
         "issuer": idp.url,
         "authorization_endpoint": format!("{}/authorize", idp.url),
@@ -836,6 +870,7 @@ async fn discovery(State(idp): State<Idp>) -> impl IntoResponse {
         "id_token_signing_alg_values_supported": ["ES256"],
         "code_challenge_methods_supported": ["S256"],
     }))
+    .into_response()
 }
 
 async fn jwks(State(idp): State<Idp>) -> impl IntoResponse {

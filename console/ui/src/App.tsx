@@ -21,6 +21,7 @@ const PersonPage = lazy(() => import('./pages/Person'));
 const AuditPage = lazy(() => import('./pages/Audit'));
 const AboutPage = lazy(() => import('./pages/About'));
 const NotFoundPage = lazy(() => import('./pages/NotFound'));
+const LoginPage = lazy(() => import('./pages/Login'));
 const SignInPage = lazy(() => import('./pages/SignIn'));
 
 const nonce = cspNonce();
@@ -39,6 +40,7 @@ export function AppRoutes() {
         <Route path="robots" element={<RobotsPage />} />
         <Route path="people" element={<PeoplePage />} />
         <Route path="people/:name" element={<PersonPage />} />
+        <Route path="login" element={<LoginPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="about" element={<AboutPage />} />
         <Route path="*" element={<NotFoundPage />} />

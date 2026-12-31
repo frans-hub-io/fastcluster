@@ -52,6 +52,25 @@ kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
 kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
 ```
 
+## With the console
+
+The [console](docs/console.md) lets people create clusters themselves. The program `fastcluster` connects `kubectl` to them:
+
+```sh
+fastcluster login --console https://console.example.com
+fastcluster create demo --wait
+fastcluster kubeconfig demo
+kubectl get nodes
+```
+
+`login` shows a code that you enter in the browser. The kubeconfig has no secret; `kubectl` runs `fastcluster` for a
+credential that lasts ten minutes, so the program must be in the `PATH`. A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves
+out `login`. There is no release yet. Build the program with Rust 1.99:
+
+```sh
+cargo install --locked --path console/cli
+```
+
 ## Good to know as a developer
 
 Finished Pods count: a cluster holds at most the Pods of its budget and 500 more that have ended. When that many are left, no new Pod

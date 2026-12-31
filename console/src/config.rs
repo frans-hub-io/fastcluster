@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::crd::KUBERNETES_VERSIONS;
-use crate::model::{Budget, StorageClass, VolumePolicy};
+use crate::model::{Budget, Sensitive, StorageClass, VolumePolicy};
 use crate::quantity::parse_milli;
 
 pub const ENV_CONFIG: &str = "FASTCLUSTER_CONSOLE_CONFIG";
@@ -32,6 +32,9 @@ pub struct Config {
     pub audit: Audit,
     #[serde(default)]
     pub log: Log,
+    #[serde(default)]
+    #[serde(deserialize_with = "notifications")]
+    pub notifications: Notifications,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
     /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
@@ -146,6 +149,55 @@ impl Default for Log {
         Self {
             format: "json".into(),
         }
+    }
+}
+
+/// An address in the wrong place must not get into an error, so none of the text does.
+fn notifications<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Notifications, D::Error> {
+    let value = serde_yaml_ng::Value::deserialize(d)?;
+    serde_yaml_ng::from_value(value).map_err(|_| {
+        serde::de::Error::custom(
+            "notifications: takes `webhook` with `url`, `secretFile` and, if needed, `caFile`",
+        )
+    })
+}
+
+fn sensitive<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Sensitive, D::Error> {
+    String::deserialize(d).map(Sensitive::new)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Notifications {
+    pub webhook: Option<Webhook>,
+}
+
+/// Where the console says that a cluster ends soon or has ended.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Webhook {
+    /// May hold a secret, so no error shows it.
+    #[serde(deserialize_with = "sensitive")]
+    pub url: Sensitive,
+    /// The key of the signature. Read again for every message.
+    pub secret_file: PathBuf,
+    /// Further certificate authorities as PEM.
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Webhook {
+    pub fn address(&self) -> anyhow::Result<Url> {
+        let Ok(u) = Url::parse(self.url.expose()) else {
+            bail!("notifications.webhook.url: is not an address");
+        };
+        let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
+            bail!("notifications.webhook.url: must be https (http only for localhost)");
+        }
+        if !u.username().is_empty() || u.password().is_some() {
+            bail!("notifications.webhook.url: must not have credentials");
+        }
+        Ok(u)
     }
 }
 
@@ -279,9 +331,10 @@ impl Config {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         let u = &self.server.public_url;
-        let loopback = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        // Not localhost: the program does not send a token to a name without https.
+        let loopback = matches!(u.host_str(), Some("127.0.0.1" | "[::1]"));
         if !(u.scheme() == "https" || (u.scheme() == "http" && loopback)) {
-            bail!("server.publicUrl: must be https (http only for localhost)");
+            bail!("server.publicUrl: must be https (http only for 127.0.0.1 and [::1])");
         }
         if u.path() != "/" || u.query().is_some() || !u.username().is_empty() {
             bail!("server.publicUrl: must be an origin without path, query or credentials");
@@ -294,6 +347,9 @@ impl Config {
         }
         if self.audit.retention_days == 0 {
             bail!("audit.retentionDays: at least 1");
+        }
+        if let Some(w) = &self.notifications.webhook {
+            w.address()?;
         }
         if self.profiles.is_empty() {
             bail!("profiles: at least one is needed");
@@ -413,12 +469,9 @@ impl Config {
         v
     }
 
-    pub fn database_url(
-        &self,
-        env: &dyn Fn(&str) -> Option<String>,
-    ) -> anyhow::Result<crate::model::Sensitive> {
+    pub fn database_url(&self, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Sensitive> {
         if let Some(v) = env(ENV_DATABASE_URL).filter(|v| !v.is_empty()) {
-            return Ok(crate::model::Sensitive::new(v));
+            return Ok(Sensitive::new(v));
         }
         let file = env(ENV_DATABASE_URL_FILE)
             .map(PathBuf::from)
@@ -426,7 +479,7 @@ impl Config {
             .with_context(|| format!("set {ENV_DATABASE_URL} or database.urlFile"))?;
         let text = std::fs::read_to_string(&file)
             .with_context(|| format!("reading {}", file.display()))?;
-        Ok(crate::model::Sensitive::new(text.trim().to_string()))
+        Ok(Sensitive::new(text.trim().to_string()))
     }
 }
 
@@ -463,6 +516,31 @@ mod tests {
     }
 
     #[test]
+    fn the_public_url_is_one_that_the_program_accepts() {
+        let check = |url: &str| {
+            let text = format!(
+                "{{server: {{publicUrl: '{url}'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: []}}"
+            );
+            let config: Config = serde_yaml_ng::from_str(&text).unwrap();
+            config.validate().unwrap_err().to_string()
+        };
+        for url in [
+            "https://a.example",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(!check(url).contains("publicUrl"), "{url}");
+        }
+        for url in [
+            "http://localhost:8080",
+            "http://a.example",
+            "https://a.example/b",
+        ] {
+            assert!(check(url).contains("publicUrl"), "{url}");
+        }
+    }
+
+    #[test]
     fn the_idle_timeout_is_not_above_the_age() {
         profile("0", "idleTimeout: 24h").unwrap();
         for bad in [
@@ -472,6 +550,45 @@ mod tests {
             "defaultTtl: 1d",
         ] {
             assert!(profile("0", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_webhook_is_encrypted_and_its_address_has_no_credentials() {
+        let check = |webhook: &str| {
+            let yaml = format!(
+                "{{server: {{publicUrl: 'https://a.example'}}, access: {{file: x}}, limits: {{clustersPerOwner: 1, totalPerOwner: {{cpu: '1', memory: 1Gi, storage: 1Gi}}}}, profiles: [{{name: p, maxAge: 1d, budget: {{cpu: '1', memory: 1Gi, storage: '0', pods: 1}}}}], notifications: {{webhook: {webhook}}}}}"
+            );
+            serde_yaml_ng::from_str::<Config>(&yaml)?.validate()
+        };
+        check("{url: 'https://hooks.example.com/a?b=c', secretFile: x}").unwrap();
+        check("{url: 'http://127.0.0.1:8080', secretFile: x}").unwrap();
+        for bad in [
+            "{url: 'http://hooks.example.com', secretFile: x}",
+            "{url: 'ftp://hooks.example.com', secretFile: x}",
+            "{url: 'https://a:b@hooks.example.com', secretFile: x}",
+            "{url: 'https://hooks.example.com'}",
+            "{url: 'https://hooks.example.com', secretFile: x, secret: y}",
+            "{secretFile: x}",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "{url: 'https//hooks.example.com/PRIVATE', secretFile: x}",
+            "{url: 'https://hooks.example.com:PRIVATE/', secretFile: x}",
+            "{url: 'PRIVATE://hooks.example.com', secretFile: x}",
+            "{url: ['PRIVATE'], secretFile: x}",
+            "{url: {PRIVATE: x}, secretFile: x}",
+            "{url: x, secretFile: [PRIVATE]}",
+            "{PRIVATE: x}",
+            "'https://hooks.example.com/PRIVATE'",
+            "['https://hooks.example.com/PRIVATE']",
+        ] {
+            let e = format!("{:?}", check(bad).unwrap_err());
+            assert!(
+                e.contains("notifications") && !e.to_lowercase().contains("private"),
+                "{e}"
+            );
         }
     }
 

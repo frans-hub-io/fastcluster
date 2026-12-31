@@ -43,6 +43,7 @@ RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY cli ./cli
 COPY schemas ./schemas
 COPY --from=ui /src/fastcluster/console/ui/dist ./ui/dist
 ENV CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never

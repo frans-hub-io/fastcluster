@@ -44,6 +44,17 @@ tokens:
   maxDays: {{ .Values.console.tokens.maxDays }}
 audit:
   retentionDays: {{ .Values.console.audit.retentionDays }}
+{{- with .Values.console.notifications.webhook }}
+{{- if .url }}
+notifications:
+  webhook:
+    url: {{ .url | quote }}
+    secretFile: /etc/fastcluster-console/webhook/{{ .key }}
+    {{- with .caKey }}
+    caFile: /etc/fastcluster-console/webhook/{{ . }}
+    {{- end }}
+{{- end }}
+{{- end }}
 profiles:
   {{- toYaml .Values.console.profiles | nindent 2 }}
 limits:

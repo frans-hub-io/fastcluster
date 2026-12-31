@@ -19,6 +19,19 @@ async function nav(page: Page, name: string): Promise<void> {
   }
 }
 
+/** Enters the code of a program that runs somewhere else. */
+async function otherAddress(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const key = 'fastcluster-mock-state';
+    window.sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(window.sessionStorage.getItem(key) ?? '{}'), loginSameAddress: false }));
+  });
+  await visit(page, '/login');
+  await page.getByRole('textbox', { name: /^Code/ }).fill('BCDFGHJK');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The program runs at another address' })).toContainText('203.0.113.24');
+  await expect(page.getByRole('button', { name: 'Confirm sign-in' })).toBeDisabled();
+}
+
 for (const theme of ['dark', 'light'] as const) {
   test.describe(`${theme} theme`, () => {
     test.beforeEach(async ({ page }) => {
@@ -60,7 +73,7 @@ for (const theme of ['dark', 'light'] as const) {
       expect(await readFile(await file.path(), 'utf8')).toContain('kind: Config');
       await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
 
-      await expect(page.getByRole('button', { name: 'Keep' })).toHaveCount(0);
+      await expect(page.getByTestId('end')).toContainText('when nobody uses it for 1d');
       await page.getByRole('button', { name: 'Delete' }).click();
       await page.getByRole('textbox', { name: /Type the cluster name/ }).fill('web-preview');
       await check(page, 'delete');
@@ -70,6 +83,26 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'cluster-deleting');
       await expect(page.getByText('web-preview is deleted')).toBeVisible();
       await check(page, 'deleted');
+    });
+
+    test('a cluster that nobody uses ends soon and is kept', async ({ page }) => {
+      await visit(page, '/');
+      await expect(page.getByText('if unused').filter({ visible: true }).first()).toBeVisible();
+      await check(page, 'clusters with an end');
+      await visit(page, '/clusters/demo');
+      await expect(page.getByTestId('ends-soon')).toContainText('Nobody uses this cluster.');
+      await check(page, 'ends soon');
+      await shot(page, 'cluster-ends-soon');
+      if ((page.viewportSize()?.width ?? 0) < 500) {
+        await page.setViewportSize({ width: 360, height: 800 });
+        await check(page, 'ends soon at 360 px');
+        await shot(page, 'cluster-ends-soon');
+      }
+      await page.getByRole('button', { name: 'Keep' }).click();
+      await expect(page.getByText(/It now ends/)).toBeVisible();
+      await expect(page.getByTestId('ends-soon')).toHaveCount(0);
+      await check(page, 'kept');
+      await shot(page, 'cluster-kept');
     });
 
     test('create a token and revoke it', async ({ page }) => {
@@ -104,6 +137,34 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, 'revoke');
       await page.getByRole('button', { name: 'Revoke token' }).click();
       await expect(page.getByRole('button', { name: 'Revoke agent' })).toHaveCount(0);
+    });
+
+    test('sign in a program with its code', async ({ page }) => {
+      await visit(page, '/login');
+      await check(page, 'login');
+      await shot(page, 'login');
+      await page.getByRole('textbox', { name: /^Code/ }).fill('bcdf ghjk');
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByRole('table', { name: 'Sign-in' })).toContainText('203.0.113.24');
+      await check(page, 'login details');
+      await shot(page, 'login-details');
+      expect(await stored(page)).not.toContain('BCDF');
+      await page.getByRole('button', { name: 'Confirm sign-in' }).click();
+      await expect(page.getByText('The program is signed in')).toBeVisible();
+      await check(page, 'login confirmed');
+      await shot(page, 'login-confirmed');
+      await visit(page, '/tokens');
+      await expect(page.getByText('fastcluster on sams-laptop')).toBeVisible();
+    });
+
+    test('a program at another address needs one more step', async ({ page }) => {
+      await visit(page, '/login');
+      await otherAddress(page);
+      await check(page, 'login elsewhere');
+      await shot(page, 'login-elsewhere');
+      await page.getByRole('checkbox', { name: /I ran fastcluster login myself/ }).check();
+      await page.getByRole('button', { name: 'Confirm sign-in' }).click();
+      await expect(page.getByText('The program is signed in')).toBeVisible();
     });
 
     test('audit and about as an administrator', async ({ page }) => {
@@ -362,10 +423,18 @@ test('header controls take a 44 px touch on a phone', async ({ page }, info) => 
 
 test('360 px: no sideways scroll, and the theme choice is remembered', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
+  for (const url of ['/', '/new', '/clusters/demo', '/clusters/payments-integration-environment-eu', '/overview', '/usage', '/usage?scope=team%3Apayments', '/usage?scope=all', '/tokens', '/login', '/robots', '/people', '/people/sam%40example.com', '/audit', '/about']) {
     await visit(page, url);
     await check(page, `360 ${url}`);
   }
+  await visit(page, '/login');
+  await page.getByRole('textbox', { name: /^Code/ }).fill('BCDFGHJK');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('button', { name: 'Confirm sign-in' })).toBeInViewport();
+  await check(page, '360 login details');
+  await otherAddress(page);
+  await check(page, '360 login elsewhere');
+  await shot(page, 'login-elsewhere');
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
   await page.getByRole('button', { name: /light|dark|theme|scheme/i }).first().click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');

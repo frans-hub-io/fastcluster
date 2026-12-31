@@ -57,6 +57,12 @@ console:
     maxDays: 90
   audit:
     retentionDays: 180
+  notifications:
+    webhook:
+      url: ""
+      existingSecret: ""
+      key: key
+      caKey: ""
   profiles:
     - name: small
       description: One developer, short experiments

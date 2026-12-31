@@ -12,10 +12,11 @@ use crate::access::{
 use crate::app::AppState;
 use crate::crd::VirtualCluster;
 use crate::error::{ErrorCode, error, not_found, unavailable};
+use crate::lifetime::ending;
 use crate::limits::{Amount, belongs, effective, total};
 use crate::model::{self, LimitKind, bounded};
 use crate::quantity::{format_bytes, format_count};
-use crate::service::{created_at, expires_at, name_of, uid_of};
+use crate::service::{created_at, name_of, uid_of};
 
 const WATCH_EVERY: Duration = Duration::from_secs(60);
 
@@ -154,7 +155,7 @@ fn cluster(
         owner_kind: vc.spec.owner.kind,
         team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         state: state(vc),
-        expires_at: expires_at(vc),
+        expires_at: ending(vc, Utc::now()).map(|e| e.at),
         idle_since: pods_seen.get(uid_of(vc)).copied().filter(|_| !has_pods(vc)),
         granted: granted.resources(),
         used: used.resources(),
@@ -374,7 +375,7 @@ pub async fn watch(s: AppState) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use metrics::{
@@ -384,7 +385,7 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Seen(Arc<Mutex<Vec<(String, f64)>>>);
+    pub(crate) struct Seen(pub Arc<Mutex<Vec<(String, f64)>>>);
 
     struct One(String, Seen);
 

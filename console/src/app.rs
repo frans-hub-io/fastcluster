@@ -30,16 +30,23 @@ use crate::credential::Issuer;
 use crate::db::Db;
 use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
+use crate::notices::{self, Webhook};
 use crate::provider::Provider;
 use crate::{api, lease, mcp, signin, tokens, ui, usage};
 
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
 const LOGIN_WINDOW_SECONDS: f64 = 600.0;
+/// Codes that a person looks at in the same time. Each sign-in of a program takes two.
+const LOGIN_CODES_PER_WINDOW: u32 = 20;
+/// Questions of programs that wait for a person, for each address.
+const LOGIN_POLLS_PER_SECOND: u32 = 10;
 /// Credential checks at a time for all addresses that failed too often.
 const SUSPECT_CHECKS: usize = 4;
 /// New credentials of one principal for one cluster, on each replica.
 const CREDENTIALS_PER_MINUTE: u32 = 30;
+/// How long a console that stops waits for its last messages.
+const MESSAGES_END: Duration = Duration::from_secs(12);
 const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
@@ -52,11 +59,15 @@ pub struct AppState {
     pub oidc: Option<Arc<OidcRuntime>>,
     pub provider: Option<Arc<Provider>>,
     pub issuer: Arc<Issuer>,
+    pub webhook: Option<Arc<Webhook>>,
     pub credentials: Arc<Buckets>,
     pub hosts: Arc<Vec<String>>,
     pub failures: Arc<Buckets>,
     pub failure_audit: Arc<Buckets>,
     pub logins: Arc<Buckets>,
+    pub login_starts: Arc<Buckets>,
+    pub login_polls: Arc<Buckets>,
+    pub login_guesses: Arc<Buckets>,
     pub suspects: Arc<Semaphore>,
     pub teams: Arc<BTreeSet<String>>,
     pub create_lock: Arc<tokio::sync::Mutex<()>>,
@@ -73,6 +84,7 @@ pub struct Inputs {
     pub policy: Arc<AccessPolicy>,
     pub static_tokens: StaticTokens,
     pub oidc: Option<OidcConfig>,
+    pub webhook: Option<Webhook>,
 }
 
 pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Inputs> {
@@ -101,6 +113,10 @@ pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Res
         policy: Arc::new(policy),
         static_tokens,
         oidc,
+        webhook: match &cfg.notifications.webhook {
+            Some(w) => Some(Webhook::new(w)?),
+            None => None,
+        },
     })
 }
 
@@ -175,14 +191,18 @@ pub async fn build(
     }
     let platform = Arc::new(builder.build()?);
     let per_minute = cfg.server.auth_failures_per_minute.max(1);
+    let in_window = |n: u32| Arc::new(Buckets::new(f64::from(n) / LOGIN_WINDOW_SECONDS, n));
     let state = AppState {
         hosts: Arc::new(allowed_hosts(&cfg)),
         failures: Arc::new(Buckets::new(f64::from(per_minute) / 60.0, per_minute)),
         failure_audit: Arc::new(Buckets::new(2.0, 100)),
-        logins: Arc::new(Buckets::new(
-            f64::from(LOGINS_PER_WINDOW) / LOGIN_WINDOW_SECONDS,
-            LOGINS_PER_WINDOW,
+        logins: in_window(LOGINS_PER_WINDOW),
+        login_starts: in_window(LOGINS_PER_WINDOW),
+        login_polls: Arc::new(Buckets::new(
+            f64::from(LOGIN_POLLS_PER_SECOND),
+            LOGIN_POLLS_PER_SECOND * 10,
         )),
+        login_guesses: in_window(LOGIN_CODES_PER_WINDOW),
         suspects: Arc::new(Semaphore::new(SUSPECT_CHECKS)),
         teams,
         create_lock: Arc::default(),
@@ -194,6 +214,7 @@ pub async fn build(
         oidc,
         provider,
         issuer: Arc::default(),
+        webhook: inputs.webhook.map(Arc::new),
         credentials: Arc::new(Buckets::new(
             f64::from(CREDENTIALS_PER_MINUTE) / 60.0,
             CREDENTIALS_PER_MINUTE,
@@ -219,6 +240,9 @@ async fn maintain(s: AppState) {
         }
         if let Err(e) = s.db.purge_people().await {
             tracing::warn!(error = %e, "purging refresh tokens failed");
+        }
+        if let Err(e) = s.db.purge_logins().await {
+            tracing::warn!(error = %e, "purging sign-ins of programs failed");
         }
         let cutoff = Utc::now() - chrono::Duration::days(i64::from(s.cfg.audit.retention_days));
         if let Err(e) = s.audit.purge_older_than(cutoff).await {
@@ -314,6 +338,7 @@ pub async fn serve(
         stop_ops.clone().cancelled_owned(),
         ServeOptions::default(),
     ));
+    let messages = tokio::spawn(notices::run(state.clone()));
     let stop = state.stop.clone();
     tracing::info!(listen = %cfg.server.listen, ops = %cfg.server.ops_listen, version = crate::VERSION, "the console is serving");
     let signal = async move {
@@ -321,6 +346,8 @@ pub async fn serve(
         stop.cancel();
     };
     franshub_http::serve(main, router(state), tls, signal, ServeOptions::default()).await;
+    // A message that is on its way is not sent again by another replica.
+    let _ = tokio::time::timeout(MESSAGES_END, messages).await;
     stop_ops.cancel();
     let _ = ops_task.await;
     Ok(())

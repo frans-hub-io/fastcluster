@@ -48,12 +48,47 @@ pub async fn renew(api: &Api<Lease>, name: &str, now: DateTime<Utc>) -> kube::Re
     }
 }
 
+/// Renews the Lease, unless the identity provider is away: then nobody can sign in to keep a cluster.
+pub async fn turn(
+    s: &AppState,
+    api: &Api<Lease>,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<(), &'static str> {
+    if let Some(provider) = &s.provider
+        && !provider.answers().await
+    {
+        return Err("the identity provider does not answer");
+    }
+    match tokio::time::timeout(CALL_TIMEOUT, renew(api, name, now)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err("the Kubernetes API does not take it"),
+    }
+}
+
+/// Logs a change once.
+fn report(before: &mut Option<&'static str>, done: Result<(), &'static str>) {
+    let now = done.err();
+    if now != *before {
+        match now {
+            Some(why) => tracing::warn!(
+                why,
+                "the Lease of the console is not renewed; no idle cluster ends until it is again"
+            ),
+            None => tracing::info!("the Lease of the console is renewed again"),
+        }
+    }
+    *before = now;
+    let renewed = if now.is_none() { 1.0 } else { 0.0 };
+    metrics::gauge!("fastcluster_console_lease_renewed").set(renewed);
+}
+
 /// Only a console that can do its work is alive.
 pub async fn keep(s: AppState) {
     let api: Api<Lease> = Api::default_namespaced(s.clusters.client());
     let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut failing = false;
+    let mut failing = None;
     loop {
         tokio::select! {
             _ = s.stop.cancelled() => return,
@@ -62,21 +97,35 @@ pub async fn keep(s: AppState) {
         if !s.ready().await {
             continue;
         }
-        let done = tokio::time::timeout(CALL_TIMEOUT, renew(&api, NAME, Utc::now())).await;
-        let failed = !matches!(done, Ok(Ok(())));
-        if failed && !failing {
-            tracing::warn!(
-                "renewing the Lease of the console failed; no idle cluster ends until it works again"
-            );
-        }
-        failing = failed;
-        metrics::gauge!("fastcluster_console_lease_renewed").set(if failed { 0.0 } else { 1.0 });
+        report(&mut failing, turn(&s, &api, NAME, Utc::now()).await);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::tests::Seen;
+
+    #[test]
+    fn the_metric_says_whether_the_lease_is_renewed() {
+        let mut state = None;
+        for (done, want) in [
+            (Ok(()), 1.0),
+            (Err("away"), 0.0),
+            (Err("away"), 0.0),
+            (Ok(()), 1.0),
+        ] {
+            let seen = Seen::default();
+            metrics::with_local_recorder(&seen, || report(&mut state, done));
+            assert_eq!(state, done.err());
+            let seen = seen.0.lock().unwrap();
+            let [(name, value)] = &seen[..] else {
+                panic!("{seen:?}");
+            };
+            assert!(name.starts_with("fastcluster_console_lease_renewed"));
+            assert_eq!(*value, want);
+        }
+    }
 
     #[test]
     fn a_new_acquire_time_comes_after_a_gap_and_only_then() {

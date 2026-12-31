@@ -171,7 +171,7 @@ async fn create_inner(
     })?;
     let req = request?;
     let holder = Holder::Person(&owner);
-    issue(s, caller, holder, req, recorded).await
+    issue(s, caller, holder, req, None, recorded).await
 }
 
 /// Whom a new token acts for.
@@ -195,12 +195,13 @@ pub fn description(text: Option<String>) -> Result<Option<String>, ApiError> {
 }
 
 /// The caller has been checked: a signed-in person for themselves, or somebody who manages the robot. `recorded` gets the
-/// id as soon as the audit log has it.
+/// id as soon as the audit log has it. `lasts` replaces the days of the request.
 pub async fn issue(
     s: &AppState,
     caller: &Caller,
     holder: Holder<'_>,
     req: model::CreateToken,
+    lasts: Option<Duration>,
     recorded: &mut Option<Uuid>,
 ) -> Result<model::CreatedToken, ApiError> {
     let bad = |m: &str| error(ErrorCode::BadRequest, m);
@@ -320,7 +321,7 @@ pub async fn issue(
         description,
         created_by: caller.principal.name.clone(),
         created_at: now,
-        expires_at: now + Duration::days(i64::from(days)),
+        expires_at: now + lasts.unwrap_or(Duration::days(i64::from(days))),
         last_used_at: None,
         revoked_at: None,
         revoked: false,
@@ -384,11 +385,14 @@ pub async fn revoke(s: AppState, caller: Caller, id: String) -> Result<(), ApiEr
 }
 
 async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), ApiError> {
+    let id = Uuid::parse_str(id).map_err(|_| not_found("token"));
+    // Whoever holds a token can end it, whatever it may do otherwise.
+    let itself = matches!((&caller.token, &id), (Some((own, _)), Ok(id)) if own == id);
     // A lead without tokens of their own still revokes those of the robots.
-    if !robots::manages_any(caller) {
+    if !itself && !robots::manages_any(caller) {
         caller.require_anywhere(TOKENS_WRITE)?;
     }
-    let id = Uuid::parse_str(id).map_err(|_| not_found("token"))?;
+    let id = id?;
     let grant = s.db.grant(id).await.map_err(store_error)?;
     let grant = grant
         .filter(|g| {
@@ -396,7 +400,7 @@ async fn revoke_inner(s: &AppState, caller: &Caller, id: &str) -> Result<(), Api
                 Some(robot) => robots::manages(caller, &robot.team),
                 None => caller.owns(&g.owner) && caller.anywhere(TOKENS_WRITE),
             };
-            mine || caller.has(TOKENS_ADMIN)
+            itself || mine || caller.has(TOKENS_ADMIN)
         })
         .ok_or_else(|| not_found("token"))?;
     let svc = service(s)?;

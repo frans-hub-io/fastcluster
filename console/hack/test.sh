@@ -110,4 +110,7 @@ export FASTCLUSTER_TEST_CONSOLE_KUBECONFIG="$work/console.kubeconfig"
 export FASTCLUSTER_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$pg_port/postgres"
 
 cd "$root"
+cargo build --locked -p fastcluster
+target=$(cargo metadata --locked --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
+export FASTCLUSTER_TEST_PROGRAM="$target/debug/fastcluster"
 cargo test "$@"

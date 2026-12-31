@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { calls, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
+import { calls, MOCK_CODE, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
 import { NAMES, SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
@@ -32,6 +32,14 @@ describe('clusters', () => {
     expect(rows('cluster-row')).toHaveLength(10);
     expect(rows('cluster-row')[0]).toHaveTextContent('web-00');
     expect(screen.queryByTestId('page-range')).not.toBeInTheDocument();
+  });
+
+  it('says which clusters end because nobody uses them', async () => {
+    renderApp('/');
+    const row = (name: string) => rows('cluster-row').find((r) => r.textContent.includes(name));
+    await screen.findByRole('link', { name: 'demo' });
+    expect(row('demo')).toHaveTextContent('if unused');
+    expect(row('ranking')).not.toHaveTextContent('if unused');
   });
 
   it('says that the list may be out of date', async () => {
@@ -100,7 +108,7 @@ describe('clusters', () => {
 describe('new cluster', () => {
   it('says how long the profile lets it live, validates and creates', async () => {
     const { user } = renderApp('/new');
-    expect(await screen.findByTestId('lifetime')).toHaveTextContent('The cluster ends 7d after it is created. Its volumes and all data are deleted with it.');
+    expect(await screen.findByTestId('lifetime')).toHaveTextContent('The cluster is deleted 7d after it is created, or earlier when nobody uses it for 1d. Its volumes and all data are deleted with it.');
     const submit = screen.getByRole('button', { name: 'Create cluster' });
     expect(submit).toBeDisabled();
     await choose(user, 'Team', 'No team');
@@ -193,7 +201,8 @@ describe('cluster', () => {
     expect(await screen.findByRole('button', { name: /Delete/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
-    expect(screen.getByTestId('facts')).not.toHaveTextContent('Last kept');
+    expect(screen.getByTestId('end')).toHaveTextContent('at its greatest age, 30d');
+    expect(screen.queryByTestId('ends-soon')).not.toBeInTheDocument();
   });
 
   it('explains in two steps how to connect and gives a file without a secret', async () => {
@@ -209,7 +218,7 @@ describe('cluster', () => {
     expect(within(ready).getByTestId('kubeconfig-commands')).toHaveTextContent('export KUBECONFIG=~/Downloads/demo.kubeconfig.yaml kubectl get pods --all-namespaces');
     await user.click(within(ready).getByRole('button', { name: 'Download file' }));
     expect(create).toHaveBeenCalledOnce();
-    expect(within(dialog).getByTestId('connect-robot')).toHaveTextContent('FC_TOKEN');
+    expect(within(dialog).getByTestId('connect-robot')).toHaveTextContent(`FC_CONSOLE to ${window.location.origin} and FC_TOKEN`);
     expect(within(dialog).getByRole('link', { name: 'Open Robots' })).toHaveAttribute('href', '/robots');
     expect(calls.filter((c) => c.path.includes('/credential'))).toEqual([]);
   });
@@ -224,11 +233,13 @@ describe('cluster', () => {
     expect(screen.getByTestId('connect-robot')).toHaveTextContent('A lead of your team creates robots');
   });
 
-  it('keeps, where the server shows it, and deletes with a typed name', async () => {
-    state.keep = true;
+  it('keeps an unused cluster and deletes with a typed name', async () => {
     const { user } = renderApp('/clusters/demo');
-    await user.click(await screen.findByRole('button', { name: 'Keep' }));
-    expect(await screen.findByText(/It still ends/)).toBeInTheDocument();
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent(/Nobody uses this cluster\. It is deleted with all its data at .* Keep it, or connect to it/);
+    expect(screen.getByTestId('end')).toHaveTextContent('when nobody uses it for 1d');
+    await user.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText(/It now ends .* if nobody uses it before/)).toBeInTheDocument();
+    expect(screen.queryByTestId('ends-soon')).not.toBeInTheDocument();
     expect(calls.some((c) => c.method === 'POST' && c.path === '/api/v1/clusters/demo/keep')).toBe(true);
 
     state.transitionMs = 100;
@@ -242,6 +253,19 @@ describe('cluster', () => {
     await user.type(within(dialog).getByRole('textbox'), 'o');
     await user.click(confirm);
     expect(await screen.findByText('demo is deleted', {}, { timeout: 12_000 })).toBeInTheDocument();
+  });
+
+  it('offers no way around the greatest age, and none to a person who may not keep', async () => {
+    state.clusters = state.clusters.map((c) => (c.name === 'ranking' ? { ...c, idleTimeout: null, expiring: true } : c));
+    renderApp('/clusters/ranking');
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent('Nothing moves this end');
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
+    cleanup();
+    state.role = 'viewer';
+    state.clusters = state.clusters.map((c) => (c.name === 'demo' ? { ...c, owner: NAMES.viewer } : c));
+    renderApp('/clusters/demo');
+    expect(await screen.findByTestId('ends-soon')).toHaveTextContent('when somebody who may use it keeps it');
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
   });
 
   it('names the owner and the team of a foreign cluster, and says that it keeps its volumes', async () => {
@@ -628,5 +652,85 @@ describe('overview', () => {
     renderApp('/overview');
     expect(await screen.findByText('Access denied')).toBeInTheDocument();
     expect(calls.some((c) => c.path.startsWith('/api/v1/usage'))).toBe(false);
+  });
+});
+
+describe('sign-in of a program', () => {
+  const enter = async (user: User, code: string) => {
+    await user.type(await screen.findByRole('textbox', { name: /^Code/ }), code);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+  };
+  const decisions = () => calls.filter((c) => c.path.endsWith('/logins/decide'));
+
+  it('shows what is confirmed and decides nothing before the button', async () => {
+    const { user } = renderApp('/login');
+    await enter(user, 'bcdfghjk');
+    const table = await screen.findByRole('table', { name: 'Sign-in' });
+    expect(table).toHaveTextContent('203.0.113.24');
+    expect(table).toHaveTextContent('sams-laptop (as the program says)');
+    expect(table).toHaveTextContent('clusters:connect');
+    expect(screen.queryByText(/another address/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(decisions()).toHaveLength(0);
+    expect(storageDump() + window.location.href).not.toContain('BCDF');
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('The program is signed in')).toBeInTheDocument();
+    expect(decisions().map((c) => [c.body, c.csrf])).toEqual([[{ code: MOCK_CODE, confirm: true }, '1']]);
+  });
+
+  it('asks once more when the program runs at another address', async () => {
+    state.loginSameAddress = false;
+    const { user } = renderApp('/login');
+    await enter(user, MOCK_CODE);
+    const box = (await screen.findByText('The program runs at another address')).closest('[role="alert"]');
+    expect(box).toHaveTextContent('203.0.113.24');
+    const confirm = screen.getByRole('button', { name: 'Confirm sign-in' });
+    expect(confirm).toBeDisabled();
+    const own = screen.getByRole('checkbox', { name: 'I ran fastcluster login myself on the machine at 203.0.113.24' });
+    await user.click(own);
+    expect(confirm).toBeEnabled();
+    await user.click(own);
+    expect(confirm).toBeDisabled();
+    expect(decisions()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Refuse' }));
+    expect(await screen.findByText('The sign-in is refused')).toBeInTheDocument();
+    expect(decisions().map((c) => c.body)).toEqual([{ code: MOCK_CODE, confirm: false }]);
+  });
+
+  it('does not take an unknown address for the own one', async () => {
+    state.loginSameAddress = null;
+    const { user } = renderApp('/login');
+    await enter(user, MOCK_CODE);
+    expect(await screen.findByText('The console cannot tell where the program runs')).toBeInTheDocument();
+    expect(screen.queryByText(/203\.0\.113\.24/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm sign-in' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'I ran fastcluster login myself' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('The program is signed in')).toBeInTheDocument();
+  });
+
+  it('says that a code does not work and takes another one', async () => {
+    const { user } = renderApp('/login');
+    await enter(user, 'ZZZZZZZZ');
+    expect(await screen.findByText('This code does not work')).toBeInTheDocument();
+    await user.clear(screen.getByRole('textbox', { name: /^Code/ }));
+    await enter(user, MOCK_CODE);
+    await screen.findByRole('table', { name: 'Sign-in' });
+    state.loginPending = false;
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }));
+    expect(await screen.findByText('This code does not work')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm sign-in' })).not.toBeInTheDocument();
+  });
+
+  it('takes no code from the address', async () => {
+    renderApp(`/login?code=${MOCK_CODE}`);
+    expect(await screen.findByRole('textbox', { name: /^Code/ })).toHaveValue('');
+    expect(calls.filter((c) => c.path.includes('/logins'))).toHaveLength(0);
+  });
+
+  it('is not for somebody who cannot create tokens', async () => {
+    state.role = 'auditor';
+    renderApp('/login');
+    expect(await screen.findByText('You cannot sign in a program')).toBeInTheDocument();
   });
 });

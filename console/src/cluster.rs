@@ -143,7 +143,7 @@ pub struct Clusters {
     capacity: CachedCapacity,
 }
 
-fn version(meta: &ObjectMeta) -> u64 {
+pub fn version(meta: &ObjectMeta) -> u64 {
     let raw = meta.resource_version.as_deref();
     raw.and_then(|v| v.parse().ok()).unwrap_or(0)
 }

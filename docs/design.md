@@ -802,7 +802,7 @@ Inside the virtual cluster the user is `fastcluster:<sub>` and the group `fastcl
 
 **The console needs an https URL.** Kubernetes accepts only an `https` issuer, and with another one the API server would
 not start. The chart refuses `console.publicUrl` with `http://` and names this reason, and so does the operator at its
-start. This includes `http://localhost`, which the console itself accepts for development.
+start. This includes `http://127.0.0.1`, which the console itself accepts for development.
 
 The virtual API server accepts three kinds of credentials and no other: certificates
 signed by the operator (the components and the kubeconfig of the host administrator), credentials of the console, and
@@ -872,13 +872,22 @@ secret in it, so it may be stored, pasted and shown to a model. The console has 
 the operator deletes the RoleBinding `console` that earlier versions made in the system namespaces, with or without a
 console.
 
-`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person confirms it in the
-console, and the program stores a session token that is valid for 12 hours, is listed on the Tokens page and can be
-revoked there. A pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person. kubectl
-starts the plugin anew for every command, so the program keeps the credential in a file that only the user can read,
-until one minute before its end. That file is the only place where a credential rests, and it is worthless after
-minutes. The program is a Rust binary built from `console/`, because it speaks only to the console and shares its
-types.
+`fastcluster` signs a person in through the browser: `fastcluster login` shows a code, the person enters and confirms
+it in a signed-in session of the console, and the program stores a token of that person. The token is valid for 12
+hours, has the cluster permissions of the person, is listed on the Tokens page and can be revoked there. The program
+asks for the token with a secret of its own that it never shows, so somebody who only sees the code gets no access of
+that person; they can at most confirm it with an account of their own, and the program shows whose it is. Code and
+secret work once and for ten minutes, and the end of the access of the person also ends a sign-in that waits. A
+pipeline or an agent sets `FC_TOKEN` or `FC_TOKEN_FILE` to a token of a robot or of a person, and `FC_CONSOLE` to its
+console, the only one that gets it. kubectl starts the plugin anew for every command, so the program keeps the
+credential in a file that only the user can read, until one minute before its end. That file is the only place where a
+credential rests, and it is worthless after minutes. The token of `fastcluster login` is in the same file. The program
+sends a token only over HTTPS, or to the machine itself, and follows no redirect. It takes only the address and the
+certificate authority from the kubeconfig of the console and writes the rest itself, because kubectl runs the command
+in that file. Every text in it has quotes, because kubectl reads YAML 1.1, where `yes` and `0123` are no texts. In the
+file of the person the program changes only the lines of its own entry and the current context. It is a Rust binary of
+its own in `console/cli`, tested against the real console. It shares no code with the server, because a small program
+must not contain one.
 
 ### Address from outside
 
@@ -1275,7 +1284,12 @@ leaves, and `maxAge` bounds it.
   new `acquireTime` after every gap of more than three minutes, also when the same process renews it again, and no new one
   otherwise. The usual leader election does not keep this contract, because it leaves `acquireTime` as it is when the
   holder returns, so it must not use this Lease. The chart creates the Lease, and every replica of the console renews it
-  while it reaches the Kubernetes API and its database. Its only right on Leases is to read and update this one.
+  while it reaches the Kubernetes API and its database, and the identity provider, if there is one, serves its discovery
+  document. Its only right on Leases is to read and update this one.
+- While the provider is away nobody can sign in to keep a cluster, so no cluster ends for idleness, also none of a robot,
+  and afterwards every notice period starts again. An outage of less than three minutes changes nothing. The console asks
+  before every renewal and waits five seconds at most. It does not see a provider that serves the document but signs nobody
+  in. `maxAge` does not depend on the Lease.
 - Before a notice period starts, before a change of the lifetime is recorded, and before any deletion for age or idleness,
   the operator compares the time that it decides with, not a later one, with the clock of the API server, which sets the
   creation time of an object in a dry run.
@@ -1288,19 +1302,35 @@ leaves, and `maxAge` bounds it.
 So a console that is down for a weekend deletes nothing: nobody could have connected or asked to keep a cluster
 during that time, and no warning could be sent.
 
-### Notifications [C4]
+### Notifications
 
-The console warns 7 days, 24 hours and 1 hour before `expiresAt`, leaving out those longer than the lifetime itself,
-once for each cluster, threshold and end time. When activity moves the end, earlier warnings are forgotten.
+The console warns 7 days, 24 hours and 1 hour before the end, once for each cluster, threshold and end time. It leaves out
+a warning that is as long as the lifetime or longer, because it would come at the creation. When activity moves the end,
+earlier warnings are forgotten, also those that are not delivered yet.
+
+- For `Idle` the end is the later of `expiresAt` and a full notice period from `status.idleNoticeSince`. While `expiresAt` is
+  over and no notice period runs, nobody deletes the cluster, so there is no end to warn of.
+- Two ends less than 30 minutes apart are the same end. The start of a notice period moves an end by a few minutes, and
+  nobody needs a second warning for that.
+- When several warnings are due at once, for example after an outage of the console, only the shortest is sent.
+- `cluster.expired` comes once, when the cluster is gone and its end had come. A cluster that somebody deleted before gets
+  none, and after more than a day without a console nobody hears of it any more.
+- One replica at a time looks at the clusters, with a lock in PostgreSQL. It stores the warning and the message in one
+  transaction, and any replica sends the message. A replica that dies between the answer of the receiver and its own record
+  makes another one send the message again, with the same `id`. A receiver that must not act twice compares the `id`.
+- A receiver refuses a message that is older than two hours, because it can be a copy. So the console gives up one that it
+  could not send for so long, for example because it was away itself, and records that as a failed delivery.
 
 | Channel | Content |
 |---|---|
-| Webhook of the administrator | `POST` with JSON: event (`cluster.expiring`, `cluster.expired`), cluster, owner, team, end time, reason, link to keep. Signed with HMAC-SHA256 over the body. Five tries with growing pauses |
+| Webhook of the administrator | `POST` with JSON: `id`, event (`cluster.expiring`, `cluster.expired`), cluster, owner, team, end time, reason, warning, link to the cluster page. Signed with HMAC-SHA256 over the body. Five tries, with pauses of 1, 5, 15 and 30 minutes |
 | Console and MCP | The cluster page, the list, and `get_cluster` show the end, the reason and what to do |
 | `fastcluster` | One line on standard error when it fetches a credential for a cluster that is `Expiring` |
 
 Who receives a message is the matter of the receiving system; the payload names owner and team. A delivery that
-fails is counted and audited and does not postpone the deletion. Without the console the condition `Expiring` and an
+fails is counted and audited and does not postpone the deletion. The address comes only from the configuration of the
+console and needs HTTPS, except on the same machine. The console follows no redirect, waits ten seconds at most, and
+does not read the body of the answer. No message, log line or audit record shows the address or the key. Without the console the condition `Expiring` and an
 Event are the only notice.
 
 | What somebody can try | What stops it |
@@ -1310,11 +1340,12 @@ Event are the only notice.
 | Write the annotation from the virtual cluster | It is on the host object |
 | Outlive `maxAge` | Only the profile of the administrator sets it |
 | End somebody else's cluster early | Activity only moves an end later, and all clocks are the host's |
-| Stop the console to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
+| Stop the console or the identity provider to end clusters without a warning | Without its Lease no cluster ends for idleness, and afterwards the notice period starts again |
 
 Tests, with a clock that the test moves: an idle cluster is deleted after its time plus the notice period and not
 before; an annotation moves the end, a broken or future one does not; with a stale Lease nothing is deleted for
-idleness, and after the Lease returns a full notice period passes first; a shorter or a new lifetime on an old cluster
+idleness, and after the Lease returns a full notice period passes first; the console renews no Lease while the identity
+provider is away; a shorter or a new lifetime on an old cluster
 deletes after 24 hours and not before, also when the owner changes in between; `maxAge` deletes with a stale Lease; a clock
 that jumps deletes nothing; a new operator goes on with the notice period; a
 request to the virtual API with a ServiceAccount token leaves `lastActivity` unchanged; the console writes the

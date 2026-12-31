@@ -8,7 +8,7 @@ import { QueryState } from '../components/QueryState';
 import { Records, type Column } from '../components/Records';
 import { formatDateTime, toInstant } from '../lib/format';
 
-const ACTIONS = ['auth.*', 'auth.login', 'auth.account', 'auth.denied', 'cluster.*', 'cluster.create', 'cluster.update', 'cluster.delete', 'credential.*', 'credential.issue', 'access.*', 'token.*', 'token.create', 'token.revoke'];
+const ACTIONS = ['auth.*', 'auth.login', 'auth.account', 'auth.denied', 'cluster.*', 'cluster.create', 'cluster.update', 'cluster.delete', 'credential.*', 'credential.issue', 'access.*', 'login.*', 'login.confirm', 'login.refuse', 'token.*', 'token.create', 'token.revoke'];
 const NONE: AuditFilters = { action: '', principal: '', cluster: '', since: '', until: '' };
 
 const COLUMNS: Column<AuditRecord>[] = [

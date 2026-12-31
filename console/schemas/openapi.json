@@ -462,7 +462,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. Issuing one counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
+        "description": "A bearer token for the API server of the cluster, valid for ten minutes, for a person or a robot that may connect. A request soon after another can get the same token again; it has at least five minutes left. clusterEnds is set when the cluster itself is deleted soon. Issuing a credential counts as activity and is audited, and fails when that is not possible. At most 30 new ones per minute, principal and cluster. The answer is not cacheable. Needs clusters:connect.",
         "operationId": "issue_credential",
         "parameters": [
           {
@@ -616,7 +616,7 @@
         "tags": [
           "clusters"
         ],
-        "description": "Records that the cluster is still in use, at most once in five minutes. It does not move expiresAt, which is fixed at creation. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
+        "description": "Records that the cluster is still in use, at most once in five minutes. That moves expiresAt when expiryReason is Idle, at most to maxAge of the cluster, and nothing else moves it. For a cluster of somebody else it fails when it cannot be audited. Needs clusters:update.",
         "operationId": "keep_cluster",
         "parameters": [
           {
@@ -888,6 +888,336 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/logins": {
+      "post": {
+        "tags": [
+          "logins"
+        ],
+        "description": "Starts the sign-in of a program without a browser. The program shows userCode, a signed-in person enters it on the page /login within ten minutes, and the program asks for the token with secret. Without authentication, limited for each address, and not for a page in a browser: a request with Origin is refused.",
+        "operationId": "start_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartedLogin"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sso_disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/logins/decide": {
+      "post": {
+        "tags": [
+          "logins"
+        ],
+        "description": "Confirms or refuses the sign-in that waits for a code. It works once. Only in a browser session. Needs tokens:write.",
+        "operationId": "decide_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Decided"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, sign_in_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: unknown, over or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logins/find": {
+      "post": {
+        "tags": [
+          "logins"
+        ],
+        "description": "Which sign-in waits for a code. POST, because a code does not belong into an address. Only in a browser session, 20 codes in ten minutes together with decisions. Needs tokens:write.",
+        "operationId": "find_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingLogin"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, sign_in_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: unknown, over or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logins/token": {
+      "post": {
+        "tags": [
+          "logins"
+        ],
+        "description": "The token for a confirmed sign-in, once. It acts for the person who confirmed it, has their permissions for clusters, lasts 12 hours and is on their page Tokens. The secret is the authentication.",
+        "operationId": "redeem_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Nobody has decided yet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized, sign_in_again: the access of the person ended meanwhile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "login_refused, forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: unknown, over or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "token_limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/api/v1/me": {
@@ -1637,7 +1967,7 @@
         "tags": [
           "tokens"
         ],
-        "description": "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin.",
+        "description": "Revokes a token: your own with tokens:write, that of a robot as a lead of its team or an administrator, or any with tokens:admin. A token can always revoke itself.",
         "operationId": "revoke_token",
         "parameters": [
           {
@@ -1901,7 +2231,7 @@
       },
       "Cluster": {
         "type": "object",
-        "description": "expiresAt is a fixed end. lastActivity is when somebody last asked to keep the cluster; it does not move the end.",
+        "description": "expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a\ncredential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the\ntwo.",
         "required": [
           "name",
           "owner",
@@ -1909,6 +2239,7 @@
           "own",
           "budget",
           "deleting",
+          "expiring",
           "volumes",
           "conditions",
           "actions"
@@ -1949,6 +2280,25 @@
             ],
             "format": "date-time"
           },
+          "expiring": {
+            "type": "boolean"
+          },
+          "expiryReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExpiryReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "idleTimeout": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kubernetesVersion": {
             "type": [
               "string",
@@ -1961,6 +2311,12 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "maxAge": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": "string"
@@ -2010,6 +2366,22 @@
           },
           "volumes": {
             "$ref": "#/components/schemas/VolumePolicy"
+          }
+        }
+      },
+      "ClusterEnd": {
+        "type": "object",
+        "required": [
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExpiryReason"
           }
         }
       },
@@ -2256,6 +2628,17 @@
           "expiresAt"
         ],
         "properties": {
+          "clusterEnds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClusterEnd",
+                "description": "Set when the cluster itself is deleted soon."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expiresAt": {
             "type": "string",
             "format": "date-time"
@@ -2264,6 +2647,23 @@
             "type": "string"
           }
         }
+      },
+      "DecideLogin": {
+        "type": "object",
+        "required": [
+          "code",
+          "confirm"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "False refuses it."
+          }
+        },
+        "additionalProperties": false
       },
       "EndedAccess": {
         "type": "object",
@@ -2325,6 +2725,7 @@
           "owner_not_allowed",
           "owner_name_not_supported",
           "sign_in_required",
+          "login_refused",
           "not_found",
           "method_not_allowed",
           "conflict",
@@ -2393,18 +2794,21 @@
           }
         }
       },
+      "ExpiryReason": {
+        "type": "string",
+        "description": "MaxAge: the cluster reaches the greatest age of its profile, and nothing moves that end. Idle: nobody uses it; a\ncredential or keeping it moves the end.",
+        "enum": [
+          "MaxAge",
+          "Idle"
+        ]
+      },
       "Features": {
         "type": "object",
         "required": [
           "oidc",
-          "mcp",
-          "keep"
+          "mcp"
         ],
         "properties": {
-          "keep": {
-            "type": "boolean",
-            "description": "Whether keeping a cluster has an effect that is worth showing."
-          },
           "mcp": {
             "type": "boolean"
           },
@@ -2504,6 +2908,18 @@
           "memory",
           "storage"
         ]
+      },
+      "LoginCode": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "Me": {
         "type": "object",
@@ -2659,6 +3075,54 @@
         },
         "additionalProperties": false
       },
+      "PendingLogin": {
+        "type": "object",
+        "required": [
+          "address",
+          "startedAt",
+          "expiresAt",
+          "permissions",
+          "tokenHours"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the program says about itself. Nobody has checked it."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sameAddress": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the program and the browser have the same address, for IPv6 the same /64. Missing when the console sees\nonly the address of a proxy."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tokenHours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "PermissionChoice": {
         "type": "object",
         "required": [
@@ -2752,8 +3216,16 @@
           "description": {
             "type": "string"
           },
+          "idleTimeout": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A cluster that nobody uses for so long is deleted earlier."
+          },
           "maxAge": {
-            "type": "string"
+            "type": "string",
+            "description": "The greatest age of a cluster."
           },
           "name": {
             "type": "string"
@@ -2851,6 +3323,18 @@
             "$ref": "#/components/schemas/Resources"
           }
         }
+      },
+      "RedeemLogin": {
+        "type": "object",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "Resources": {
         "type": "object",
@@ -3000,6 +3484,49 @@
           },
           "team": {
             "type": "string"
+          }
+        }
+      },
+      "StartLogin": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the machine, for the person who confirms."
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartedLogin": {
+        "type": "object",
+        "required": [
+          "secret",
+          "userCode",
+          "expiresInSeconds",
+          "intervalSeconds"
+        ],
+        "properties": {
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "intervalSeconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How often the program should ask for the token.",
+            "minimum": 0
+          },
+          "secret": {
+            "type": "string",
+            "description": "Only for the program: it gets the token for it."
+          },
+          "userCode": {
+            "type": "string",
+            "description": "What the person enters on the page /login."
           }
         }
       },

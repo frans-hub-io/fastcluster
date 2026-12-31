@@ -66,7 +66,7 @@ function Remaining({ title, quota, profile }: { title: string; quota: Limits; pr
 
 function summary(p: Profile): string {
   const b = p.budget;
-  return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · ends after ${p.maxAge}`;
+  return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · ends after ${p.maxAge}${p.idleTimeout ? `, or ${p.idleTimeout} without use` : ''}`;
 }
 
 /** A team name cannot have a slash. */
@@ -195,7 +195,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
           )}
           {profile && (
             <Text size="sm" data-testid="lifetime">
-              The cluster ends {profile.maxAge} after it is created. {profile.volumes === 'Delete' ? 'Its volumes and all data are deleted with it.' : 'Its volumes are kept.'}
+              The cluster is deleted {profile.maxAge} after it is created{profile.idleTimeout && `, or earlier when nobody uses it for ${profile.idleTimeout}`}. {profile.volumes === 'Delete' ? 'Its volumes and all data are deleted with it.' : 'Its volumes are kept.'}
             </Text>
           )}
           {create.isError && (

@@ -14,7 +14,12 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
     let app = env.app().await;
     let doc: Value = serde_json::from_str(&fastcluster_console::openapi::json()).unwrap();
     let mut seen = 0;
+    // A program without a token starts here. tests/cli.rs checks what these two refuse.
+    let open = ["/api/v1/logins", "/api/v1/logins/token"];
     for (path, item) in doc["paths"].as_object().unwrap() {
+        if open.contains(&path.as_str()) {
+            continue;
+        }
         let path = path
             .replace("{name}", "x")
             .replace("{id}", "x")
@@ -34,7 +39,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 27);
+    assert_eq!(seen, 29);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;
@@ -594,7 +599,7 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap()
         - created;
-    assert_eq!(days.num_days(), 7, "the maxAge of the profile: {}", r.text);
+    assert_eq!(days.num_days(), 1, "the profile sets it: {}", r.text);
     let r = app
         .post(
             "/api/v1/clusters",
@@ -632,9 +637,15 @@ async fn lifecycle_events_keeping_and_limits_of_requests() {
     let keep = format!("{path}/keep");
     let first = app.post(&keep, &judy, json!({})).await;
     assert!(first.body["lastActivity"].is_string(), "{}", first.text);
+    let time = |field: &str| {
+        let text = first.body[field].as_str().unwrap();
+        text.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+    };
     assert_eq!(
-        first.body["expiresAt"], end,
-        "keeping does not move the end"
+        (time("expiresAt") - time("lastActivity")).num_seconds(),
+        86_400,
+        "the end moves with the activity: {}",
+        first.text
     );
     let r = app.mcp(&judy, "keep_cluster", json!({"name": name})).await;
     let again = &r.body["result"]["structuredContent"];

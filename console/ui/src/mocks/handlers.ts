@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
-import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
+import type { LimitedResource, Cluster, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import { infoFor, initialAudit, initialClusters, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import { phaseOf } from '../lib/phase';
 import { parseMilli } from '../lib/quantity';
@@ -9,6 +9,7 @@ const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
 
 export const MOCK_TOKEN_VALUE = 'fc_mock-token-value-0123456789abcdef';
+export const MOCK_CODE = 'BCDF-GHJK';
 export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-demo\n  cluster:\n    server: https://demo.clusters.example.com\nusers:\n- name: fastcluster-demo\n  user:\n    exec:\n      command: fastcluster\n';
 
 interface State {
@@ -22,13 +23,14 @@ interface State {
   accounts: string[];
   transitionMs: number;
   audit: ReturnType<typeof initialAudit>;
-  keep: boolean;
   requireTeam: boolean;
   staleSince: string | null;
+  loginPending: boolean;
+  loginSameAddress: boolean | null;
 }
 
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), keep: false, requireTeam: false, staleSince: null };
+  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true };
 }
 
 export let state: State = fresh();
@@ -213,10 +215,7 @@ export const handlers = [
   }),
 
   http.get(`${API}/me`, () => HttpResponse.json(me())),
-  http.get(`${API}/info`, () => {
-    const info = infoFor(state.role);
-    return HttpResponse.json({ ...info, features: { ...info.features, keep: state.keep } });
-  }),
+  http.get(`${API}/info`, () => HttpResponse.json(infoFor(state.role))),
   http.get(`${API}/profiles`, () => HttpResponse.json({ items: PROFILES, requireTeam: state.requireTeam, ...totals() })),
 
   http.get(`${API}/usage`, ({ request }) => {
@@ -242,8 +241,9 @@ export const handlers = [
     if (state.requireTeam && !body.team) return fail(400, 'team_required', 'choose a team: this installation has no clusters without one');
     if (state.clusters.some((c) => c.name === body.name && owns(c))) return fail(409, 'already_yours', 'you already have a cluster with this name', { cluster: body.name, deleting: false });
     if (state.clusters.some((c) => c.name === body.name)) return fail(409, 'name_taken', 'this cluster name is not available');
-    const hours = Number.parseInt(profile.maxAge, 10) * 24;
-    const cluster = { ...makeCluster(body.name, me().name, profile, hours, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
+    const cluster = { ...makeCluster(body.name, me().name, profile, Number.parseInt(profile.maxAge, 10) * 24, 0, body.team ?? null), readyAt: Date.now() + state.transitionMs };
+    markUsed(cluster);
+    cluster.lastActivity = null;
     if (body.owner?.kind === 'Team' && body.team) Object.assign(cluster, { owner: body.team, ownerKind: 'Team' });
     state.clusters.push(cluster);
     record('cluster.create', body.name);
@@ -256,7 +256,7 @@ export const handlers = [
   http.post(`${API}/clusters/:name/keep`, ({ params }) => {
     const c = found(String(params.name));
     if (!c) return fail(404, 'not_found', 'cluster not found');
-    c.lastActivity = new Date().toISOString();
+    markUsed(c);
     record('cluster.keep', c.name);
     return HttpResponse.json(view(c));
   }),
@@ -296,6 +296,29 @@ export const handlers = [
     if (!c) return fail(404, 'not_found', 'cluster not found');
     if (c.phase !== 'Ready') return fail(409, 'kubeconfig_not_ready', 'the kubeconfig is not ready; try again later');
     return HttpResponse.json({ kubeconfig: MOCK_KUBECONFIG });
+  }),
+
+  http.post(`${API}/logins/find`, async ({ request }) => {
+    const { code } = (await request.json()) as { code: string };
+    if (!state.loginPending || code !== MOCK_CODE) return fail(404, 'not_found', 'no sign-in waits for this code: it has a typing error, is older than ten minutes or was used');
+    const now = Date.now();
+    return HttpResponse.json({
+      client: 'sams-laptop',
+      address: '203.0.113.24',
+      sameAddress: state.loginSameAddress,
+      startedAt: new Date(now - 30_000).toISOString(),
+      expiresAt: new Date(now + 570_000).toISOString(),
+      permissions: ROBOT_PERMISSIONS.map((p) => p.name),
+      tokenHours: 12,
+    } satisfies PendingLogin);
+  }),
+  http.post(`${API}/logins/decide`, async ({ request }) => {
+    const { code, confirm } = (await request.json()) as { code: string; confirm: boolean };
+    if (!state.loginPending || code !== MOCK_CODE) return fail(404, 'not_found', 'no sign-in waits for this code: it has a typing error, is older than ten minutes or was used');
+    state.loginPending = false;
+    if (confirm) state.tokens.push(newToken({ name: 'fastcluster on sams-laptop', permissions: ROBOT_PERMISSIONS.map((p) => p.name) }, me().name, state.tokens.length + 1));
+    record(confirm ? 'login.confirm' : 'login.refuse', null);
+    return new HttpResponse(null, { status: 204 });
   }),
 
   http.get(`${API}/tokens`, () => HttpResponse.json({ items: state.tokens.filter((t) => admin() || t.owner === me().name) })),

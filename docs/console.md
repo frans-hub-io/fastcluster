@@ -134,11 +134,83 @@ does not answer a create in time, the console looks for the cluster and reports 
 
 ### Lifetime
 
-The profile sets it, not the caller. `maxAge` becomes `spec.lifetime.maxAge`: the cluster is deleted at that age and
-nothing moves the end. **Keep** records in the annotation `fastcluster.franshub.io/last-activity` that somebody still needs
-the cluster, at most once in five minutes. `idleTimeout` of a profile is checked but not yet passed to the operator, so
-the interface shows no such deadline and no **Keep** button. `features.keep` of `GET /api/v1/info` switches both on; REST
-and MCP have the action already.
+The profile sets it, not the caller. A profile needs `maxAge`, the greatest age, and can have `idleTimeout`, the time without
+use, which is not above `maxAge`. Both go into `spec.lifetime` when the cluster is created. A later change of the profile
+changes no existing cluster.
+
+| `expiryReason` | The cluster is deleted | What helps |
+|---|---|---|
+| `MaxAge` | at its greatest age | Nothing moves this end. Copy what you need |
+| `Idle` | when nobody has used it for `idleTimeout`, after a notice period | A new credential, **Keep**, or a new owner. That moves the end, at most to the greatest age |
+
+**Keep** (`POST /api/v1/clusters/{name}/keep`, MCP `keep_cluster`, `fastcluster keep`) and the other two record the activity in
+the annotation `fastcluster.franshub.io/last-activity`, at most once in five minutes. Reading does not count, and nothing that
+happens in the cluster does. The interface shows **Keep** for a cluster with `idleTimeout`.
+
+The page of the cluster, the list, REST and MCP show `expiresAt`, `expiryReason` and `expiring`, which is true when the end is
+near. `fastcluster credential` then writes one line on standard error, when it gets a new credential. Standard output has only
+the credential.
+
+No cluster ends for `Idle` while the console is away, or while the identity provider does not serve its discovery document
+(`/.well-known/openid-configuration`), because nobody could sign in to keep it. After an outage of more than three minutes
+every notice period starts again. `fastcluster_console_lease_renewed` is 0 during that time, and the log says why. Two
+limits: the console does not see a provider that serves the document but signs nobody in, and `MaxAge` goes on during every
+outage.
+
+### Notifications
+
+With `notifications.webhook.url` the console sends a `POST` 7 days, 24 hours and 1 hour before a cluster ends, and one when it
+has ended. A warning that is as long as the lifetime of the cluster or longer is left out. When somebody uses the cluster and
+its end moves, the warnings begin again.
+
+```json
+{
+  "id": "0199b0a4-7c1e-7d52-9a53-0d6f1f1f2a11",
+  "event": "cluster.expiring",
+  "at": "2026-03-01T09:00:00Z",
+  "cluster": "demo",
+  "uid": "5f0c2a0e-6f0b-4d43-8a55-6a1f0f3c2b1d",
+  "owner": "ann@example.com",
+  "ownerKind": "User",
+  "team": "payments",
+  "endsAt": "2026-03-02T09:00:00Z",
+  "reason": "Idle",
+  "warning": "24h",
+  "link": "https://console.example.com/clusters/demo"
+}
+```
+
+`warning` is `7d`, `24h` or `1h`. For `cluster.expired`, `warning` and `link` are `null`. `ownerKind` is `User`, `Team` or
+`Robot`, and `team` can be `null`. The receiver decides whom to tell.
+
+A receiver has to:
+
+1. Compute HMAC-SHA256 over the **raw** body with the shared key, before it parses anything, and compare
+   `sha256=<hex>` with the header `X-FastCluster-Signature` in constant time. Refuse the request when they differ.
+2. Refuse a message whose `at` is more than two hours old. A copy of an old message has a valid signature.
+3. Remember the `id` for that time and ignore a message that it has seen. After a crash the console can send one twice.
+4. Answer with a 2xx status within ten seconds. Redirects are not followed, and the body of the answer is not read.
+5. Escape `cluster`, `owner` and `team` before it puts them into HTML or a chat message. They come from other people and from
+   the identity provider, and can hold markup.
+
+Give each console a key of its own. The key is all that says which console a message comes from.
+
+```python
+import hashlib, hmac
+
+def genuine(key: bytes, body: bytes, header: str) -> bool:
+    want = "sha256=" + hmac.new(key, body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want.encode(), header.encode())
+```
+
+The key is the content of the file without spaces and line ends around it, at least 32 characters, for example from
+`openssl rand -hex 32`. The console reads the file for every message, so a new key needs no restart; let the receiver accept
+both keys during the change.
+
+After a failure the console tries again after 1, 5, 15 and 30 minutes, five times in all. A message that is almost two hours old
+is not sent any more. In both cases the console writes `notification.failed` to
+the audit log. `fastcluster_console_notifications_total` counts `delivered`, `retry` and `failed`. A failed message never holds a
+deletion back.
 
 ## 4. Kubeconfig
 
@@ -147,9 +219,45 @@ The kubeconfig has the address of the cluster (`status.endpoint`), its certifica
 interface give the same text. It needs `clusters:connect`.
 
 For every command kubectl asks the program `fastcluster` for a credential, and the program gets one from
-`POST /api/v1/clusters/{name}/credential` with the sign-in of the person, or with the token in `FC_TOKEN`. It is valid for ten
+`POST /api/v1/clusters/{name}/credential` with the sign-in of the person, or with the token in `FC_TOKEN` when `FC_CONSOLE` names the console. It is valid for ten
 minutes and for this cluster only. Issuing is audited without the token and counts as activity of the cluster. Section 19 of
 [design.md](design.md) has the details.
+
+### The program `fastcluster`
+
+| Command | What it does |
+|---|---|
+| `login --console https://console.example.com` | Shows a code to enter on the page `/login`. The sign-in lasts 12 hours. A new one replaces the old one |
+| `logout` | Revokes the token and deletes it with the credentials |
+| `kubeconfig NAME` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output |
+| `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
+| `keep NAME` | Records that the cluster is still in use, and says when it ends now |
+| `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
+| `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
+
+Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
+the sign-in, for pipelines and agents. Such a token goes only to the console in `FC_CONSOLE`, whatever `--console` or a
+kubeconfig says, so set both variables. Without `FC_CONSOLE` a command that needs the token ends with exit code 2.
+
+The program takes the address and the certificate authority of a cluster from the console and writes the rest of the
+kubeconfig itself. The address needs https and the authority has to be certificates. In a file with other clusters it
+changes only the lines of its own entry and `current-context`; everything else stays to the letter, with its comments. When
+that is not possible, for example in a file in JSON, the program leaves the file as it is and names `--output`.
+
+The sign-in and the credentials are in `$XDG_CACHE_HOME/fastcluster/credentials.json`, or in `~/.cache`, on Windows in
+`%LOCALAPPDATA%`. Only the user can read the file; one that others can read is not used. No other file and no message has a
+secret, and there is no option for a token, because other users of a machine see arguments. The program trusts the
+certificate authorities of the system, and `SSL_CERT_FILE` on Linux. Without https it talks only to an address of this
+machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
+
+| Exit code | Meaning |
+|---|---|
+| 1 | Something else failed |
+| 2 | Wrong usage, also a variable without a token |
+| 3 | Sign in: no sign-in, one that has ended, or `sign_in_again` |
+| 4 | The person or token may not do this |
+| 5 | No such cluster |
+| 6 | Try again later: too many requests, a busy console, no network, not ready in time |
 
 ## 5. Tokens
 
@@ -173,6 +281,34 @@ replica. The page also shows a ready MCP client configuration.
 A failed authentication counts against the client address, and above `server.authFailuresPerMinute` the answer is `429`. A
 valid credential from the same address keeps working.
 
+### Sign-in of the program
+
+`fastcluster login` starts a sign-in without authentication and gets a **secret** and a **code** of eight letters. It shows
+only the code. A person who is signed in opens **/login**, enters the code and sees the address and the machine that started
+the sign-in, what the token allows and how long it lasts. **Confirm sign-in** or **Refuse** decides. The program then gets the
+token for its secret.
+
+- The token is one of the person as above: 12 hours, the cluster permissions that the person has, on the page **Tokens**.
+  Confirming needs `tokens:write`.
+- Only a browser session confirms, with the header of the interface like every change. A token cannot make another one here.
+- Code and secret are different random values, stored as hashes, and work once and for ten minutes. The console never fills the
+  code in from an address, so a link alone confirms nothing.
+- The end of access, a release of the name or a person whom the identity provider refuses also ends a sign-in between
+  confirmation and token.
+- When the program runs at another address than the browser, the page shows that address in a red box, and the person has to
+  tick that they ran the command there. Addresses of one IPv6 /64 count as the same; IPv4 and IPv6 do not. When a request
+  comes through a proxy that `server.trustedProxies` does not name, the console says that it does not know the address and asks
+  for the same tick. It recognizes such a proxy only by its forwarding header, so a load balancer in front must pass on the
+  address of the client.
+- A person can look at 20 codes in ten minutes. Starts, questions and wrong secrets are limited for each client address,
+  starts over IPv6 for each /48. Requests from web pages (`Origin`) are refused. When 10 000 sign-ins wait, new ones get `503`, with a
+  line in the log and the metric `fastcluster_console_logins_full_total`.
+- A confirmation needs its audit record, like a new token.
+- A token can always revoke itself, so `fastcluster logout` needs no further permission.
+
+The person must check that they started the sign-in themselves: whoever confirms the code of somebody else gives that person their
+own access.
+
 ## 6. MCP
 
 `POST /mcp`, Streamable HTTP, stateless, the same bearer tokens and the same permission checks as REST.
@@ -189,14 +325,14 @@ valid credential from the same address keeps working.
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (no secret inside) | no | `clusters:connect` |
 
-An agent works inside the cluster with `kubectl`, the kubeconfig and a token in `FC_TOKEN`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
+An agent works inside the cluster with `kubectl`, the kubeconfig, a token in `FC_TOKEN` and the console in `FC_CONSOLE`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
 virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
 - **Console events**: sign-in with the `sub` and refusal, the first use of a user name by an account, cluster create,
-  update, change of owner and delete, new credentials, token create and revoke, robot create and delete, end of access,
-  release of a name, a person whom the provider refuses, each with time, principal, how it authenticated (browser, token,
+  update, change of owner and delete, new credentials, a notification that was not delivered, token create and revoke, robot create and delete, end of access,
+  release of a name, a person whom the provider refuses, a confirmed or refused sign-in of the program, each with time, principal, how it authenticated (browser, token,
   MCP), client address and target. They go to standard output as JSON, to OTLP when configured, and to PostgreSQL, where the
   **Audit** page searches them. `audit.retentionDays` limits their age.
   The record comes before the change for a new token, for a cluster that is created for another owner, and for every change
@@ -207,8 +343,8 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 8. Interface
 
-Pages: Clusters, Cluster (who can connect, state, budget use, conditions, events, how to connect, change of owner, delete),
-New cluster, Tokens, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
+Pages: Clusters, Cluster (who can connect, state, when and why it ends, keep, budget use, conditions, events, how to connect, change of owner, delete),
+New cluster, Tokens, Sign in a program, Robots, People, Usage, Overview, Audit, About. Long lists have pages of 25. On phones a cluster
 takes two lines of the list. Dark by default with a remembered light theme, usable from 360 px width, checked with
 Playwright and axe.
 
@@ -220,7 +356,7 @@ Playwright and axe.
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
-| `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use |
+| `POST /api/v1/clusters/{name}/keep` | Record that the cluster is still in use. Moves an end for `Idle` |
 | `PUT /api/v1/clusters/{name}/owner` | `{"kind": "Team"}`, with a name when the cluster has no team, `{"kind": "Robot", "name": …}` or `{"kind": "User", "name": …}` |
 | `GET /api/v1/clusters/{name}/events` | History |
 | `GET /api/v1/clusters/{name}/kubeconfig` | The kubeconfig, without a secret |
@@ -228,6 +364,8 @@ Playwright and axe.
 | `GET /api/v1/usage`, `GET /api/v1/teams` | Quotas and usage, section 11 |
 | `GET, POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` | Tokens |
 | `DELETE /api/v1/tokens?owner=<name>` | Revoke all active tokens of a person, or of a robot named `robot:<team>/<name>`. `kind=User` or `kind=Robot` says which one when a person has such a name |
+| `POST /api/v1/logins`, `POST /api/v1/logins/token` | For a program without a browser: start a sign-in, and get the token. Without authentication |
+| `POST /api/v1/logins/find`, `POST /api/v1/logins/decide` | Which sign-in waits for a code; confirm or refuse it. Only in a browser session |
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
 | `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens, with those that the person created for robots |
