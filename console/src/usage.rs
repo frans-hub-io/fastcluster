@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use franshub_http::ApiError;
 
 use crate::access::{
@@ -145,6 +145,7 @@ fn cluster(
     caller: &Caller,
     vc: &VirtualCluster,
     pods_seen: &HashMap<String, DateTime<Utc>>,
+    hour: TimeDelta,
 ) -> model::ClusterUsage {
     let granted = Amount::granted(vc);
     let used = Amount::used(vc);
@@ -155,7 +156,7 @@ fn cluster(
         owner_kind: vc.spec.owner.kind,
         team: vc.spec.team.as_deref().map(|t| bounded(t, 63)),
         state: state(vc),
-        expires_at: ending(vc, Utc::now()).map(|e| e.at),
+        expires_at: ending(vc, Utc::now(), hour).map(|e| e.at),
         idle_since: pods_seen.get(uid_of(vc)).copied().filter(|_| !has_pods(vc)),
         granted: granted.resources(),
         used: used.resources(),
@@ -223,7 +224,11 @@ pub async fn report(
             unavailable("the usage")
         })?;
         let seen = seen.into_iter().collect();
-        clusters = inside.iter().map(|vc| cluster(caller, vc, &seen)).collect();
+        let hour = s.cfg.lifetime_hour();
+        clusters = inside
+            .iter()
+            .map(|vc| cluster(caller, vc, &seen, hour))
+            .collect();
         clusters.sort_by(|a, b| a.name.cmp(&b.name));
         by_share(&mut clusters, |c| c.share);
     }

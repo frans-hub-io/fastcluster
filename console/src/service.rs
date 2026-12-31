@@ -160,7 +160,7 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         }
     });
     let deleting = vc.metadata.deletion_timestamp.is_some();
-    let end = ending(vc, Utc::now());
+    let end = ending(vc, Utc::now(), s.cfg.lifetime_hour());
     let lifetime = vc.spec.lifetime.as_ref();
     model::Cluster {
         name: name_of(vc).to_string(),
@@ -1121,7 +1121,12 @@ async fn credential_inner(
     }
     let issued = s.issuer.keep(draft);
     let noted = note_activity(s, &vc).await;
-    let end = ending(noted.as_ref().unwrap_or(&vc), Utc::now()).filter(|e| e.soon);
+    let end = ending(
+        noted.as_ref().unwrap_or(&vc),
+        Utc::now(),
+        s.cfg.lifetime_hour(),
+    )
+    .filter(|e| e.soon);
     Ok(model::Credential {
         token: model::Sensitive::new(issued.token),
         expires_at: issued.expires_at,

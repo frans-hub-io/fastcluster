@@ -76,6 +76,8 @@ type Reconciler struct {
 	VirtualDynamic func(vc *v1beta1.VirtualCluster, pki map[string][]byte) (dynamic.Interface, error)
 	// ConsoleLease in the namespace of the operator shows that the console is alive. Empty means no console.
 	ConsoleLease string
+	// LifetimeHour is how long an hour of a lifetime lasts, for a rehearsal. Zero means an hour.
+	LifetimeHour time.Duration
 	// ServerNow returns the time of the API server. No notice period starts and no cluster is deleted at its end
 	// while Now is far from it.
 	ServerNow func(context.Context) (time.Time, error)

@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
+use chrono::TimeDelta;
 use ipnet::IpNet;
 use serde::Deserialize;
 use url::Url;
@@ -37,6 +38,9 @@ pub struct Config {
     #[serde(default)]
     #[serde(deserialize_with = "notifications")]
     pub notifications: Notifications,
+    /// How long an hour of a lifetime lasts. Less than 60 only to rehearse the end of clusters; the operator has the same.
+    #[serde(default = "full_hour")]
+    pub lifetime_hour_minutes: u32,
     pub profiles: Vec<Profile>,
     pub limits: Limits,
     /// Shows administrators what the nodes can allocate. Needs the right to list nodes.
@@ -44,6 +48,9 @@ pub struct Config {
     pub host_capacity: bool,
 }
 
+fn full_hour() -> u32 {
+    60
+}
 fn yes() -> bool {
     true
 }
@@ -396,6 +403,11 @@ impl Config {
         Ok(c)
     }
 
+    /// How long an hour of a lifetime lasts.
+    pub fn lifetime_hour(&self) -> TimeDelta {
+        TimeDelta::minutes(i64::from(self.lifetime_hour_minutes))
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         let u = &self.server.public_url;
         // Not localhost: the program does not send a token to a name without https.
@@ -428,6 +440,9 @@ impl Config {
         }
         if let Some(w) = &self.notifications.webhook {
             w.address()?;
+        }
+        if !(1..=60).contains(&self.lifetime_hour_minutes) {
+            bail!("lifetimeHourMinutes: 1 to 60");
         }
         if self.profiles.is_empty() {
             bail!("profiles: at least one is needed");

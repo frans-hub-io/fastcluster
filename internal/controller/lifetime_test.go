@@ -156,6 +156,22 @@ func TestLongPeriod(t *testing.T) {
 	}
 }
 
+// TestRehearsal shortens the hour of the lifetimes, not the clocks: nothing ends without a full notice.
+func TestRehearsal(t *testing.T) {
+	a := newAging(t, "rehearsal", "4h", "30d")
+	a.LifetimeHour = 2 * time.Minute
+	vc := a.alive(4*time.Minute - time.Second)
+	a.wantEnd(vc, v1beta1.ExpiryIdle, 8*time.Minute)
+	if a.expiring(vc) != "" {
+		t.Error("the notice begins too early")
+	}
+	if a.expiring(a.alive(4*time.Minute)) == "" {
+		t.Error("no notice")
+	}
+	a.alive(8*time.Minute - time.Second)
+	a.deleted(8 * time.Minute)
+}
+
 func TestIdleEndHasAFullNotice(t *testing.T) {
 	a := newAging(t, "idle", "10d", "90d")
 	a.wantEnd(a.alive(time.Hour), v1beta1.ExpiryIdle, 10*day)

@@ -46,6 +46,7 @@ func run() error {
 		hostCIDRs   string
 		consoleURL  string
 		lease       string
+		hour        time.Duration
 		updates     int
 		apiGateway  gatewayFlags
 		appGateway  gatewayFlags
@@ -62,6 +63,7 @@ func run() error {
 	flag.StringVar(&hostCIDRs, "host-cidrs", "", "Pod and node ranges of the host, separated by commas; developer Pods never reach them")
 	flag.IntVar(&updates, "max-concurrent-updates", 5, "virtual clusters updated at one time")
 	flag.StringVar(&lease, "console-lease", "", "Lease that the console renews in the namespace of the operator; no cluster ends for idleness while it is old")
+	flag.DurationVar(&hour, "lifetime-hour", time.Hour, "how long an hour of a lifetime lasts, 1m to 1h; less than 1h only to rehearse the end of clusters")
 	flag.StringVar(&consoleURL, "console-url", "", "public URL of the console, https only; virtual API servers accept its credentials")
 	apiGateway.register("api", "virtual API servers")
 	appGateway.register("app", "applications")
@@ -84,6 +86,9 @@ func run() error {
 	}
 	if updates < 1 {
 		return errors.New("--max-concurrent-updates must be at least 1")
+	}
+	if hour < time.Minute || hour > time.Hour {
+		return errors.New("--lifetime-hour must be 1m to 1h")
 	}
 	var err error
 	if settings.HostCIDRs, err = controlplane.ParseCIDRs(hostCIDRs); err != nil {
@@ -141,6 +146,7 @@ func run() error {
 		VirtualClient:        controller.ConnectVirtual,
 		VirtualDynamic:       controller.ConnectVirtualDynamic,
 		ConsoleLease:         lease,
+		LifetimeHour:         hour,
 		ServerNow:            controller.ServerTime(mgr.GetClient(), namespace),
 		MaxConcurrentUpdates: updates,
 		Events:               mgr.GetEventRecorder("fastcluster"),

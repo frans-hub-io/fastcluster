@@ -59,6 +59,7 @@ notifications:
 applications:
   domain: {{ .Values.appGateway.domain | quote }}
 {{- end }}
+lifetimeHourMinutes: {{ .Values.testing.lifetimeHourMinutes }}
 profiles:
   {{- toYaml .Values.console.profiles | nindent 2 }}
 limits:

@@ -41,9 +41,7 @@ const TAKEN_MINUTES: i64 = 1;
 /// The pauses after a failed try. After the last one there is one more try.
 const PAUSES_MINUTES: [i64; 4] = [1, 5, 15, 30];
 /// Hours before the end, the shortest first.
-const WARNINGS: [(i64, &str); 3] = [(1, "1h"), (24, "24h"), (7 * 24, "7d")];
-/// The start of a notice period moves an end by minutes, an activity after a warning by about an hour at least.
-const SAME_END: TimeDelta = TimeDelta::minutes(30);
+const WARNINGS: [(i32, &str); 3] = [(1, "1h"), (24, "24h"), (7 * 24, "7d")];
 /// How much the clocks may differ, as in the operator.
 const CLOCKS: TimeDelta = TimeDelta::minutes(3);
 /// A receiver refuses a message after two hours. The rest is for the clocks and for the way.
@@ -160,9 +158,9 @@ fn notice(r: &sqlx::postgres::PgRow) -> sqlx::Result<Notice> {
 }
 
 /// The shortest warning whose time has come. One that is as long as the lifetime would come after every use.
-fn due(remaining: TimeDelta, length: TimeDelta) -> Option<(i64, &'static str)> {
-    let fits = |hours: i64| {
-        let ahead = TimeDelta::hours(hours);
+fn due(remaining: TimeDelta, length: TimeDelta, hour: TimeDelta) -> Option<(i32, &'static str)> {
+    let fits = |hours: i32| {
+        let ahead = hour * hours;
         remaining <= ahead && ahead < length
     };
     let found = WARNINGS.into_iter().find(|(hours, _)| fits(*hours));
@@ -171,11 +169,17 @@ fn due(remaining: TimeDelta, length: TimeDelta) -> Option<(i64, &'static str)> {
 
 impl Notice {
     /// The state of a cluster now, and whether its end has moved since the last warning.
-    fn of(vc: &VirtualCluster, end: Option<Ending>, before: Option<&Notice>) -> (Self, bool) {
+    fn of(
+        vc: &VirtualCluster,
+        end: Option<Ending>,
+        before: Option<&Notice>,
+        hour: TimeDelta,
+    ) -> (Self, bool) {
         let owner = &vc.spec.owner;
         let warned_for = before.and_then(|b| b.warned_for);
+        // The start of a notice period moves an end by minutes, an activity after a warning by about an hour at least.
         let moved = match (warned_for, end) {
-            (Some(was), Some(end)) => (was - end.at).abs() >= SAME_END,
+            (Some(was), Some(end)) => (was - end.at).abs() >= hour / 2,
             (Some(_), None) => true,
             (None, _) => false,
         };
@@ -295,6 +299,7 @@ pub async fn look(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let all = all.map_err(|_| anyhow::anyhow!("the clusters are not there yet"))?;
     let gone = gone(s, &all.iter().map(|vc| uid_of(vc)).collect()).await?;
     let origin = s.cfg.origin();
+    let hour = s.cfg.lifetime_hour();
 
     let mut tx = s.db.pool().begin().await?;
     let alone: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
@@ -332,19 +337,19 @@ pub async fn look(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             }
             continue;
         }
-        let end = ending(vc, now).filter(|e| !e.held);
-        let (mut new, moved) = Notice::of(vc, end, before);
+        let end = ending(vc, now, hour).filter(|e| !e.held);
+        let (mut new, moved) = Notice::of(vc, end, before, hour);
         if moved {
             new.forget_warnings(&mut tx).await?;
         }
         if let Some(end) = end
-            && let Some(length) = length(vc, end.reason)
-            && let Some((hours, name)) = due(end.at - now, length)
-            && new.warned.is_none_or(|last| hours < last)
+            && let Some(length) = length(vc, end.reason, hour)
+            && let Some((hours, name)) = due(end.at - now, length, hour)
+            && new.warned.is_none_or(|last| i64::from(hours) < last)
         {
             new.announce(&mut tx, now, "cluster.expiring", Some(name), &origin)
                 .await?;
-            new.warned = Some(hours);
+            new.warned = Some(i64::from(hours));
             new.warned_for = Some(new.warned_for.unwrap_or(end.at));
         }
         let same = before.is_some_and(|b| {
@@ -615,7 +620,7 @@ mod tests {
     #[test]
     fn a_warning_is_the_shortest_one_that_fits_the_lifetime() {
         let hours = TimeDelta::hours;
-        let name = |remaining, length| due(remaining, hours(length)).map(|d| d.1);
+        let name = |remaining, length| due(remaining, hours(length), hours(1)).map(|d| d.1);
         let month = 30 * 24;
         for (remaining, length, want) in [
             (hours(169), month, None),
@@ -634,5 +639,8 @@ mod tests {
         ] {
             assert_eq!(name(remaining, length), want, "{remaining} of {length}");
         }
+        let short = TimeDelta::minutes(2);
+        let name = |seconds| due(TimeDelta::seconds(seconds), short * 4, short).map(|d| d.1);
+        assert_eq!((name(121), name(120)), (None, Some("1h")));
     }
 }

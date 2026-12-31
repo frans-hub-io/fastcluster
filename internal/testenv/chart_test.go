@@ -107,6 +107,27 @@ func TestChartRefusesAConsoleInsideADomainOfClusters(t *testing.T) {
 	}
 }
 
+// TestBothPartsMeasureLifetimesAlike: otherwise the console would tell another end than the one that comes.
+func TestBothPartsMeasureLifetimesAlike(t *testing.T) {
+	render := func(set string) string {
+		out, _ := exec.CommandContext(t.Context(), "helm", "template", "fastcluster", "../../charts/fastcluster", "--kube-version", "1.37.0",
+			"--set", "console.enabled=true,console.publicUrl=https://console.example.com,console.database.existingSecret=database,console.oidc.existingSecret=oidc,console.oidc.issuer=https://idp.example.com,console.oidc.clientId=console",
+			"--set", "console.access[0].subject=group:developers,console.access[0].role=developer,console.access[0].global=true", "--set", set).CombinedOutput()
+		return string(out)
+	}
+	if out := render("testing.lifetimeHourMinutes=2"); !strings.Contains(out, "- --lifetime-hour=2m\n") || !strings.Contains(out, "lifetimeHourMinutes: 2\n") {
+		t.Error("the operator and the console do not have the same hour")
+	}
+	if out := render("testing.lifetimeHourMinutes=60"); strings.Contains(out, "--lifetime-hour") || !strings.Contains(out, "lifetimeHourMinutes: 60\n") {
+		t.Error("an hour is not an hour without a rehearsal")
+	}
+	for _, minutes := range []string{"0", "61"} {
+		if out := render("testing.lifetimeHourMinutes=" + minutes); !strings.Contains(out, "lifetimeHourMinutes") || strings.Contains(out, "kind: Deployment") {
+			t.Errorf("%s minutes are accepted", minutes)
+		}
+	}
+}
+
 func TestConsoleKnowsTheDomainOfApplications(t *testing.T) {
 	const want = "applications:\n      domain: \"apps.example.com\""
 	if strings.Contains(consoleTemplate(t), "applications:\n") {

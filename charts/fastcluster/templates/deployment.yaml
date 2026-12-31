@@ -40,6 +40,9 @@ spec:
             - --host-api-ports={{ join "," .Values.hostAPIPorts }}
             - --concurrency={{ .Values.concurrency }}
             - --max-concurrent-updates={{ .Values.maxConcurrentUpdates }}
+            {{- if lt (int .Values.testing.lifetimeHourMinutes) 60 }}
+            - --lifetime-hour={{ .Values.testing.lifetimeHourMinutes }}m
+            {{- end }}
             {{- with .Values.hostCIDRs }}
             - --host-cidrs={{ join "," . }}
             {{- end }}

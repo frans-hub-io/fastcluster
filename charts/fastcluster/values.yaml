@@ -8,6 +8,8 @@ concurrency: 4
 hostAPIPorts: [443, 6443]
 hostCIDRs: []
 maxConcurrentUpdates: 5
+testing:
+  lifetimeHourMinutes: 60
 apiGateway:
   listener: ""
   domain: ""

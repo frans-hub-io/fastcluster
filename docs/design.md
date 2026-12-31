@@ -1250,6 +1250,11 @@ lifetime:
 Both are optional, in hours or days, and `idleTimeout` is not above `maxAge`. A cluster
 without `lifetime` does not end by itself.
 
+An administrator can rehearse the end of a cluster: with `testing.lifetimeHourMinutes` below 60, an hour of every
+lifetime, of the notice periods and of the warnings lasts so many minutes, in the operator and in the console. Clocks,
+the Lease and the pause between two activities stay as they are. It is for an installation without clusters that matter:
+the ends of the existing ones come nearer at once, and what is over then is deleted.
+
 ### What counts as activity
 
 The engine measures nothing. It reads one time, the annotation `fastcluster.franshub.io/last-activity`, which only

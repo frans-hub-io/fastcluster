@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	expiryWarning = 7 * 24 * time.Hour
-	longestNotice = 24 * time.Hour
+	// Both in hours of a lifetime.
+	expiryWarning = 7 * 24
+	longestNotice = 24
 	// consoleTimeout is how old the Lease of a live console can be. Clocks may differ by as much.
 	consoleTimeout = 3 * time.Minute
 	// futureStep keeps an activity in the future, which counts as now, from changing the status each time.
@@ -72,11 +73,13 @@ func (r *Reconciler) lifetime(ctx context.Context, vc *v1beta1.VirtualCluster, n
 // end computes the lifetime part of the status and reports whether the cluster must be deleted now, or how long until
 // something changes.
 func (r *Reconciler) end(ctx context.Context, vc *v1beta1.VirtualCluster, now time.Time) (due bool, next time.Duration, err error) {
-	idleTimeout, err := duration(vc.Spec.Lifetime.IdleTimeout)
+	hour := r.hour()
+	longest := longestNotice * hour
+	idleTimeout, err := duration(vc.Spec.Lifetime.IdleTimeout, hour)
 	if err != nil {
 		return false, 0, err
 	}
-	maxAge, err := duration(vc.Spec.Lifetime.MaxAge)
+	maxAge, err := duration(vc.Spec.Lifetime.MaxAge, hour)
 	if err != nil {
 		return false, 0, err
 	}
@@ -84,14 +87,14 @@ func (r *Reconciler) end(ctx context.Context, vc *v1beta1.VirtualCluster, now ti
 	s.LastActivity = r.lastActivity(ctx, vc, now)
 	problem := r.observeLifetime(ctx, vc, now)
 
-	idleEnd, last, notice := s.LastActivity.Add(idleTimeout), vc.CreationTimestamp.Add(maxAge), min(longestNotice, idleTimeout/2)
+	idleEnd, last, notice := s.LastActivity.Add(idleTimeout), vc.CreationTimestamp.Add(maxAge), min(longest, idleTimeout/2)
 	if changed := s.Lifetime.ChangedAt; changed != nil {
-		earliest := changed.Add(longestNotice)
+		earliest := changed.Add(longest)
 		if last.Before(earliest) {
 			last = earliest
 		}
 		if idleEnd.Before(earliest) {
-			idleEnd, notice = earliest, longestNotice
+			idleEnd, notice = earliest, longest
 		}
 	}
 	switch {
@@ -101,7 +104,7 @@ func (r *Reconciler) end(ctx context.Context, vc *v1beta1.VirtualCluster, now ti
 		case over && problem != "":
 			setExpiring(vc, "the new lifetime of the virtual cluster is over, but its notice period cannot start: "+problem)
 			return false, 0, nil
-		case last.Sub(now) > expiryWarning:
+		case last.Sub(now) > expiryWarning*hour:
 			meta.RemoveStatusCondition(&s.Conditions, v1beta1.ConditionExpiring)
 		default:
 			setExpiring(vc, "the virtual cluster will be deleted at "+last.UTC().Format(time.RFC3339))
@@ -256,8 +259,16 @@ func ServerTime(c client.Client, namespace string) func(context.Context) (time.T
 	}
 }
 
+// hour is how long an hour of a lifetime lasts.
+func (r *Reconciler) hour() time.Duration {
+	if r.LifetimeHour > 0 {
+		return r.LifetimeHour
+	}
+	return time.Hour
+}
+
 // duration returns zero for an unset period. A period that a Duration cannot hold becomes the longest one.
-func duration(p v1beta1.Period) (time.Duration, error) {
+func duration(p v1beta1.Period, hour time.Duration) (time.Duration, error) {
 	if p == "" {
 		return 0, nil
 	}
@@ -265,9 +276,9 @@ func duration(p v1beta1.Period) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("spec.lifetime: %w", err)
 	}
-	unit := time.Hour
+	unit := hour
 	if p[len(p)-1] == 'd' {
-		unit = 24 * time.Hour
+		unit = 24 * hour
 	}
 	return time.Duration(min(count, math.MaxInt64/int64(unit))) * unit, nil
 }

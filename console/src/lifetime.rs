@@ -10,8 +10,8 @@ use crate::crd::VirtualCluster;
 use crate::service::{created_at, last_activity, parse_time};
 
 /// The operator says so early that a cluster reaches its greatest age.
-const AGE_NOTICE: Duration = Duration::days(7);
-const LONGEST_IDLE_NOTICE: Duration = Duration::hours(24);
+const AGE_NOTICE_HOURS: i32 = 7 * 24;
+const LONGEST_IDLE_NOTICE_HOURS: i32 = 24;
 
 /// MaxAge: the cluster reaches the greatest age of its profile, and nothing moves that end. Idle: nobody uses it; a
 /// credential or keeping it moves the end.
@@ -46,16 +46,16 @@ pub struct Ending {
     pub held: bool,
 }
 
-fn period(text: Option<&String>) -> Option<Duration> {
-    Duration::try_seconds(ttl_seconds(text?)?)
+fn period(text: Option<&String>, hour: Duration) -> Option<Duration> {
+    Duration::try_minutes(ttl_seconds(text?)? / 3600 * hour.num_minutes())
 }
 
-/// How long the cluster lasts by the rule that ends it.
-pub fn length(vc: &VirtualCluster, reason: ExpiryReason) -> Option<Duration> {
+/// How long the cluster lasts by the rule that ends it. `hour` is how long an hour of a lifetime lasts.
+pub fn length(vc: &VirtualCluster, reason: ExpiryReason, hour: Duration) -> Option<Duration> {
     let lifetime = vc.spec.lifetime.as_ref()?;
     match reason {
-        ExpiryReason::MaxAge => period(lifetime.max_age.as_ref()),
-        ExpiryReason::Idle => period(lifetime.idle_timeout.as_ref()),
+        ExpiryReason::MaxAge => period(lifetime.max_age.as_ref(), hour),
+        ExpiryReason::Idle => period(lifetime.idle_timeout.as_ref(), hour),
     }
 }
 
@@ -66,9 +66,13 @@ fn expiring(vc: &VirtualCluster) -> bool {
 }
 
 /// The end when the cluster was used last at this time: the same rule as in the operator.
-fn after(vc: &VirtualCluster, used: DateTime<Utc>) -> Option<(DateTime<Utc>, ExpiryReason)> {
+fn after(
+    vc: &VirtualCluster,
+    used: DateTime<Utc>,
+    hour: Duration,
+) -> Option<(DateTime<Utc>, ExpiryReason)> {
     let end = |from: DateTime<Utc>, reason| {
-        let at = from.checked_add_signed(length(vc, reason)?)?;
+        let at = from.checked_add_signed(length(vc, reason, hour)?)?;
         Some((at, reason))
     };
     let oldest = created_at(vc).and_then(|c| end(c, ExpiryReason::MaxAge));
@@ -79,7 +83,7 @@ fn after(vc: &VirtualCluster, used: DateTime<Utc>) -> Option<(DateTime<Utc>, Exp
     }
 }
 
-pub fn ending(vc: &VirtualCluster, now: DateTime<Utc>) -> Option<Ending> {
+pub fn ending(vc: &VirtualCluster, now: DateTime<Utc>, hour: Duration) -> Option<Ending> {
     vc.spec.lifetime.as_ref()?;
     let time = |t: &Option<String>| t.as_deref().and_then(parse_time);
     let status = vc.status.as_ref();
@@ -90,7 +94,7 @@ pub fn ending(vc: &VirtualCluster, now: DateTime<Utc>) -> Option<Ending> {
         Some((time(&s.expires_at)?, reason))
     });
     let Some((mut at, reason)) = told else {
-        let (at, reason) = after(vc, used.or_else(|| created_at(vc))?)?;
+        let (at, reason) = after(vc, used.or_else(|| created_at(vc))?, hour)?;
         return Some(Ending {
             at,
             reason,
@@ -100,17 +104,21 @@ pub fn ending(vc: &VirtualCluster, now: DateTime<Utc>) -> Option<Ending> {
     };
     let mut held = false;
     if reason == ExpiryReason::Idle {
-        if let Some((at, reason)) = used.and_then(|used| after(vc, used)).filter(|e| e.0 > at) {
+        if let Some((at, reason)) = used
+            .and_then(|used| after(vc, used, hour))
+            .filter(|e| e.0 > at)
+        {
             return Some(Ending {
                 at,
                 reason,
-                soon: reason == ExpiryReason::MaxAge && at - now <= AGE_NOTICE,
+                soon: reason == ExpiryReason::MaxAge && at - now <= hour * AGE_NOTICE_HOURS,
                 held: false,
             });
         }
         // A notice period that began late, for example after the console was away, lasts longer than the timeout.
         let since = status.and_then(|s| time(&s.idle_notice_since));
-        let notice = length(vc, reason).map(|idle| LONGEST_IDLE_NOTICE.min(idle / 2));
+        let notice =
+            length(vc, reason, hour).map(|idle| (hour * LONGEST_IDLE_NOTICE_HOURS).min(idle / 2));
         let full = since
             .zip(notice)
             .and_then(|(since, n)| since.checked_add_signed(n));
@@ -149,7 +157,7 @@ mod tests {
     }
 
     fn end(vc: &VirtualCluster, now: i64) -> Option<(i64, &'static str, bool)> {
-        let e = ending(vc, at(now))?;
+        let e = ending(vc, at(now), Duration::hours(1))?;
         Some(((e.at - at(0)).num_hours(), e.reason.as_str(), e.soon))
     }
 
@@ -173,6 +181,18 @@ mod tests {
             assert_eq!(end(&vc, 30), want, "{activity:?}");
         }
         assert_eq!(end(&cluster(Value::Null, None, Value::Null), 0), None);
+    }
+
+    #[test]
+    fn a_rehearsal_shortens_the_hours_of_every_lifetime() {
+        let vc = cluster(
+            json!({"idleTimeout": "4h", "maxAge": "1d"}),
+            None,
+            Value::Null,
+        );
+        let end = |minutes| ending(&vc, at(0), Duration::minutes(minutes)).unwrap().at;
+        assert_eq!(end(60), at(4));
+        assert_eq!(end(2), at(0) + Duration::minutes(8));
     }
 
     #[test]
@@ -220,7 +240,11 @@ mod tests {
             Some((84, "Idle", false))
         );
         assert_eq!(end(&with(Value::Null), 61), Some((48, "Idle", false)));
-        let held = |since: Value, now| ending(&with(since), at(now)).unwrap().held;
+        let held = |since: Value, now| {
+            ending(&with(since), at(now), Duration::hours(1))
+                .unwrap()
+                .held
+        };
         assert!(held(Value::Null, 61) && !held(Value::Null, 47));
         assert!(!held(json!(at(24).to_rfc3339()), 61));
     }
