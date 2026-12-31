@@ -15,14 +15,8 @@ After about a minute the page of the cluster says `Ready`.
 
 ## 2. Connect
 
-The program `fastcluster` gives `kubectl` its credentials. There is no release yet, so build it with Rust 1.99 from a clone of the
-[repository](https://github.com/frans-hub-io/fastcluster):
-
-```sh
-cargo install --locked --path console/cli
-```
-
-Then sign it in and add the cluster to your kubeconfig:
+The program `fastcluster` gives `kubectl` its credentials. [Install it](releases.md#install-the-program) for Linux, macOS or
+Windows, sign it in and add the cluster to your kubeconfig:
 
 ```sh
 fastcluster login --console https://console.example.com

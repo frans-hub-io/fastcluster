@@ -5,12 +5,12 @@ For the administrator of the host, after the [installation](install.md).
 ## Upgrade
 
 1. Read the notes below for the version, and render the chart with your values first:
-   `helm template fastcluster charts/fastcluster -n fastcluster --kube-version <version of the host> -f values.yaml > /dev/null`.
+   `helm template fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster --version <new version> -n fastcluster --kube-version <version of the host> -f values.yaml > /dev/null`.
    It refuses values that the installation cannot serve and names them.
 2. Look for clusters that are not in order: `kubectl get virtualclusters` and the metric `fastcluster_updates_stalled`. Each one holds
    a place in the update.
 3. Follow "Before an upgrade" in [the host requirements](host-requirements.md).
-4. `helm upgrade`. The chart updates the resource definition too. The operator then updates the control planes, at most
+4. `helm upgrade` with the same chart, version and values. The chart updates the resource definition too. The operator then updates the control planes, at most
    `maxConcurrentUpdates` at a time. The API server of a cluster is away for about a minute; its Pods go on.
 5. Watch `kubectl get virtualclusters -w` and the alert on `fastcluster_updates_stopped`. Section 23 of the
    [design](design.md) says what to do when updates stop.

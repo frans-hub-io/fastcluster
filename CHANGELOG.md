@@ -5,9 +5,9 @@ All notable changes to FastCluster are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- --8<-- [start:releases] -->
-## 0.1.0 (unreleased)
+## 0.1.0 - 2026-12-31
 
-The first release. It is in development: there are no published images, no chart and no program to download yet.
+The first release.
 
 - **A cluster for each developer.** An own Kubernetes 1.37 control plane, a fixed budget for CPU, memory, storage and Pods, and the
   rights of an administrator inside. No rights on the host.

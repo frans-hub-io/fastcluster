@@ -102,6 +102,7 @@ nav:
       - What is not supported: limits.md
   - For administrators:
       - Installation: install.md
+      - Releases and verification: releases.md
       - Host requirements: host-requirements.md
       - Operation: operations.md
       - Settings of the console: console-settings.md

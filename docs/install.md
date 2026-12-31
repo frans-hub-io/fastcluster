@@ -3,15 +3,9 @@
 From an empty host cluster to the first virtual cluster, for the administrator of the host. Plan an hour, most of it for DNS,
 certificates and the identity provider. [The operation guide](operations.md) is for the time after that.
 
-There is no release yet, so you build the images yourself and push them to a registry that the host can read:
-
-```sh
-make image console-image
-docker tag franshub/fastcluster:dev registry.example.com/fastcluster:dev
-docker tag franshub/fastcluster-console:dev registry.example.com/fastcluster-console:dev
-docker push registry.example.com/fastcluster:dev
-docker push registry.example.com/fastcluster-console:dev
-```
+This guide installs version 0.1.0 from the published chart. [Releases](releases.md) says how to check its signature. The nodes load images
+from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, copy the six images that `helm show values` names to a registry
+of your own, with their digests, and set `image.repository`, `console.image.repository` and `controlPlane.images`.
 
 ## 1. What you need
 
@@ -121,7 +115,6 @@ The operator makes the Secret `fastcluster-credential-key` itself, and the Pods 
 ## 5. Values
 
 ```yaml
-image: {repository: registry.example.com/fastcluster, tag: dev}
 hostCIDRs: [10.244.0.0/16, 198.51.100.0/24]
 apiGateway:
   listener: gateway/shared/api
@@ -133,7 +126,6 @@ appGateway:
   pods: gateway/app.kubernetes.io/name=traefik
 console:
   enabled: true
-  image: {repository: registry.example.com/fastcluster-console, tag: dev}
   replicas: 2
   publicUrl: https://console.example.com
   trustedProxies: [10.244.7.0/28]
@@ -187,7 +179,8 @@ What people get wrong most often:
 ## 6. Install and check
 
 ```sh
-helm upgrade --install fastcluster charts/fastcluster -n fastcluster -f values.yaml --wait --timeout 5m
+helm upgrade --install fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster --version 0.1.0 \
+  -n fastcluster -f values.yaml --wait --timeout 5m
 ```
 
 | Check | Expected |
@@ -208,10 +201,10 @@ console names the setting that it refuses.
 
 ## 7. The first cluster
 
-Sign in as a developer, choose **New cluster**, and wait until its page says `Ready`. Then, on the computer of the developer:
+Sign in as a developer, choose **New cluster**, and wait until its page says `Ready`. Then
+[install the program](releases.md#install-the-program) on the computer of the developer:
 
 ```sh
-cargo install --locked --path console/cli
 fastcluster login --console https://console.example.com
 fastcluster kubeconfig demo
 kubectl get nodes

@@ -3,10 +3,10 @@
 FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
 budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
 
-**Status: in development, no release yet.** You build the images yourself, and the API can still change until the first
-release. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
+**Status: 0.1.0 is the first release.** Images, chart and program are signed, see [releases](docs/releases.md). The API is
+`v1beta1` and can still change before 1.0. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
 upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
-[The conformance page](docs/conformance.md) has the result and every known failure.
+[the conformance page](docs/conformance.md) has the result and every known failure.
 
 ![FastCluster console: the clusters of a developer and of the team, with state, owner, budget, use and end](docs/assets/screens/clusters.webp)
 
@@ -39,8 +39,9 @@ kubectl get pods
   on its page. The application then answers at `https://web--demo.apps.example.com`. The parent of the route is always `shared` in the
   namespace `fastcluster`. You do not find either of them in your cluster; they stand for the Gateway of the installation.
 
-A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`. An agent uses the MCP server at `/mcp` of the console. There is no
-release yet; build the program with Rust 1.99:
+A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`. An agent uses the MCP server at `/mcp` of the console.
+
+[Install the program](docs/releases.md#install-the-program) for Linux, macOS or Windows, or build it with Rust 1.99:
 
 ```sh
 cargo install --locked --path console/cli
@@ -117,7 +118,7 @@ kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-serve
 | For | Read |
 |---|---|
 | People who use a cluster | [Your first cluster](docs/first-cluster.md), [pipelines and agents](docs/pipelines-and-agents.md), [the console](docs/console.md) |
-| Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [settings of the console](console/README.md) |
+| Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [releases and signatures](docs/releases.md), [settings of the console](console/README.md) |
 | Everybody, before a decision | [What is not supported](docs/limits.md), [conformance](docs/conformance.md) |
 | People who change FastCluster | [The design](docs/design.md), [changelog](CHANGELOG.md) |
 
