@@ -107,6 +107,18 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 			h.mustReconcile(name)
 			h.stops(name, "in-between")
 			h.get(ns, "", workload)
+			if !ns.DeletionTimestamp.IsZero() {
+				t.Error("the namespace goes before its Pods have stopped")
+			}
+
+			// The kubelet removes the Pods when they have stopped.
+			if err := api.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace(workload), client.GracePeriodSeconds(0)); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.reconcile(name); err != nil {
+				t.Fatal(err)
+			}
+			h.get(ns, "", workload)
 			if deleted := !ns.DeletionTimestamp.IsZero(); deleted != (policy == v1alpha1.Delete) {
 				t.Errorf("the namespace is deleted: %v", deleted)
 			}

@@ -105,6 +105,19 @@ func TestOperatorCrashAfterEveryWrite(t *testing.T) {
 		if err := api.Delete(t.Context(), vc); err != nil {
 			t.Fatal(err)
 		}
+		app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: names.WorkloadNamespace(name), Name: "app"}}
+		// The kubelet removes the Pod when it has stopped.
+		kubelet := func(h *harness) bool {
+			err := api.Get(t.Context(), client.ObjectKeyFromObject(app), app)
+			if err == nil && !app.DeletionTimestamp.IsZero() {
+				h.stops(name, "app")
+				err = api.Delete(t.Context(), app, client.GracePeriodSeconds(0))
+			}
+			if client.IgnoreNotFound(err) != nil {
+				t.Fatal(err)
+			}
+			return apierrors.IsNotFound(err)
+		}
 		third, left := crashing(t, n)
 		for err = nil; err == nil && *left > 0; {
 			before := *left
@@ -114,10 +127,13 @@ func TestOperatorCrashAfterEveryWrite(t *testing.T) {
 			if *left == before {
 				break // Everything is deleted, and the namespaces wait for their controller.
 			}
+			kubelet(third)
 		}
 		fourth := newHarness(t)
-		fourth.mustReconcile(name)
-		fourth.mustReconcile(name)
+		for range 3 {
+			fourth.mustReconcile(name)
+			kubelet(fourth)
+		}
 		for _, namespace := range []string{names.WorkloadNamespace(name), names.SystemNamespace(name)} {
 			ns := &corev1.Namespace{}
 			fourth.get(ns, "", namespace)
@@ -125,7 +141,9 @@ func TestOperatorCrashAfterEveryWrite(t *testing.T) {
 				t.Errorf("write %d: %s is not deleted", n, namespace)
 			}
 		}
-		fourth.stops(name, "app")
+		if !kubelet(fourth) {
+			t.Errorf("write %d: the Pod is not stopped", n)
+		}
 	}
 }
 

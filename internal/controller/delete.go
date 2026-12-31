@@ -91,9 +91,10 @@ func (r *Reconciler) deleteNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 }
 
-// stopWorkload shortens the time that developer Pods get to stop. The deletion of the namespace leaves each Pod the time that
-// it asks for, which can be days, and takes the rights of the operator away. So the syncer loses its right to create Pods
-// first, and the namespace goes with the next look, when no Pod can be new any more.
+// stopWorkload shortens the time that developer Pods get to stop, and reports whether they have stopped. The namespace goes
+// after them: its deletion takes the rights of the operator away, and the namespace controller of the host plans its next look
+// by the time that the Pods in it ask for, also when they stop earlier. The syncer loses its right to create Pods first, and
+// the Pods are counted with the next look, when none can be new any more.
 func (r *Reconciler) stopWorkload(ctx context.Context, vc *v1alpha1.VirtualCluster, namespace string) (bool, error) {
 	if err := r.bindOperator(ctx, vc, namespace); err != nil {
 		return false, err
@@ -102,7 +103,17 @@ func (r *Reconciler) stopWorkload(ctx context.Context, vc *v1alpha1.VirtualClust
 	if err != nil {
 		return false, err
 	}
-	return !revoked, r.stopPods(ctx, namespace)
+	if err := r.stopPods(ctx, namespace); err != nil || revoked {
+		return false, err
+	}
+	return r.noPods(ctx, namespace)
+}
+
+func (r *Reconciler) noPods(ctx context.Context, namespace string) (bool, error) {
+	pods := &metav1.PartialObjectMetadataList{}
+	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	err := r.APIReader.List(ctx, pods, client.InNamespace(namespace), client.Limit(1))
+	return err == nil && len(pods.Items) == 0, err
 }
 
 // revokeSyncer takes the rights of the syncer in this namespace away and reports whether it still had them.
@@ -147,13 +158,8 @@ func (r *Reconciler) retainNamespace(ctx context.Context, vc *v1alpha1.VirtualCl
 		// The Pods are counted with the next look, when no Pod can be new any more.
 		return false, nil
 	}
-	pods := &metav1.PartialObjectMetadataList{}
-	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
-	if err := r.APIReader.List(ctx, pods, in, client.Limit(1)); err != nil {
+	if stopped, err := r.noPods(ctx, ns.Name); err != nil || !stopped {
 		return false, err
-	}
-	if len(pods.Items) > 0 {
-		return false, nil
 	}
 	if ns.Name == names.SystemNamespace(vc.Name) {
 		// Later the operator has no rights there any more.

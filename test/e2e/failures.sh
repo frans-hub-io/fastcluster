@@ -22,7 +22,18 @@ trap cleanup EXIT
 check() {
   local name=$1
   shift
-  if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 20 "$WORK/out" | sed "s/^/      /"; tail -qn 3 "$WORK"/*.pf 2>/dev/null | sed "s/^/      forward: /"; FAILED=1; fi
+  if "$@" > "$WORK/out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 20 "$WORK/out" | sed "s/^/      /"; tail -qn 3 "$WORK"/*.pf 2>/dev/null | sed "s/^/      forward: /"; state 2>&1 | cut -c1-400 | sed "s/^/      /" || true; FAILED=1; fi
+}
+state() {
+  local pods='custom-columns=NAME:.metadata.name,UID:.metadata.uid,PHASE:.status.phase,READY:.status.conditions[?(@.type=="Ready")].status,NODE:.spec.nodeName,CREATED:.metadata.creationTimestamp,DELETED:.metadata.deletionTimestamp,GRACE:.metadata.deletionGracePeriodSeconds,ASKS:.spec.terminationGracePeriodSeconds'
+  echo "at $(date -u +%T), before:"; cat "$WORK/before" 2> /dev/null
+  echo "namespaces:"; kubectl get ns -o json --request-timeout=5s | jq -c --arg n "vc-$A" '.items[] | select(.metadata.name | startswith($n)) | [.metadata.name, .metadata.deletionTimestamp, (.status.conditions // [] | map(.type + "=" + .status + " " + .message))]'
+  echo "host Pods:"; host get pods -o "$pods" --request-timeout=5s
+  echo "control plane:"; system get pods --request-timeout=5s
+  echo "virtual Pods:"; va -n app get pods -o "$pods" --request-timeout=5s
+  echo "virtual workloads:"; va -n app get deploy,rs --request-timeout=5s
+  for component in syncer controller-manager; do echo "$component:"; system logs "deploy/$component" --tail=12 --request-timeout=5s; done
+  echo "operator:"; kubectl -n fastcluster logs deploy/fastcluster-operator --tail=8 --request-timeout=5s
 }
 refute() { ! "$@"; }
 eventually() { local i; for i in $(seq 1 60); do "$@" && return 0; sleep 1; done; "$@"; }
@@ -47,7 +58,8 @@ host() { kubectl -n "vc-$A" "$@"; }
 system() { kubectl -n "vc-$A-system" "$@"; }
 paused() { [[ -n "$(system get cm syncer-state -o jsonpath='{.data.paused}')" ]]; }
 apps() { host get pods -o json | jq -r '.items[] | select(.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) | "\(.metadata.uid) \(.metadata.name)"' | sort; }
-ready_apps() { value_is "$1" va -n app get deploy web -o jsonpath='{.status.readyReplicas}'; }
+host_ready() { host get pods -o json | jq '[.items[] | select((.metadata.annotations["fastcluster.franshub.io/virtual-name"] | startswith("web-")) and .metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length'; }
+ready_apps() { value_is "$1" va -n app get deploy web -o jsonpath='{.status.readyReplicas}' && value_is "$1" host_ready; }
 cluster_ready() { kubectl wait vc "$A" --for=condition=Ready --timeout=5s; }
 unchanged() { [[ -z "$(comm -23 "$1" <(apps))" ]] || { echo "before:"; cat "$1"; echo "now:"; apps; return 1; }; }
 in_step() {
@@ -219,7 +231,7 @@ check "the host has not changed" diff "$WORK/before" <(apps)
 syncer 1
 operator 1
 check "a Deployment made meanwhile runs" va -n app rollout status deploy/later --timeout=180s
-two_apps() { [[ "$(apps | wc -l)" == 2 && -z "$(comm -13 "$WORK/before" <(apps))" ]]; }
+two_apps() { echo "now:"; apps; [[ "$(apps | wc -l)" == 2 && -z "$(comm -13 "$WORK/before" <(apps))" ]]; }
 check "one Pod is removed and the others stay" long_wait two_apps
 check "both sides agree" long_wait in_step
 

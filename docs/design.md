@@ -556,10 +556,12 @@ An address in a host EndpointSlice goes even earlier: as soon as no running Pod 
 only the host, so it also works while the syncer is paused or the virtual API server does not answer.
 
 **Deletion of a cluster.** The operator first takes the rights of the syncer in `vc-<name>` away and deletes the Pods with 30
-seconds to stop, whatever they ask for themselves. The namespace goes with the next look, a few seconds later, when no Pod can
-be new any more: its deletion gives each Pod the time that the Pod asks for, and that can be days. Pods that
-were stopping before finish in the time that they had. `terminationGracePeriodSeconds` is at most one hour, and so is the time in a
-request to delete a Pod, so an administrator can expect the end of a deletion within about an hour, and usually within minutes. With
+seconds to stop, whatever they ask for themselves. From the next look on, a few seconds later, no Pod can be new any more, and
+the namespace goes when all have stopped. It does not go earlier: its deletion gives each Pod the time that the Pod asks for,
+and the namespace controller of the host plans its looks by that time, so it would come back minutes after the Pods have
+stopped. Pods that were stopping before finish in the time that they had. `terminationGracePeriodSeconds` is at most one hour,
+and so is the time in a request to delete a Pod, so an administrator can expect the end of a deletion within about an hour, and
+usually within minutes. With
 `persistentVolumeClaims: Retain` the namespace stays with its volumes. A pause protects from a database, not from the
 administrator: a paused cluster can be deleted, and the end of its lifetime deletes it.
 
