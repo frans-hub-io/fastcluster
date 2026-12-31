@@ -70,6 +70,10 @@ class Tree(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "README.md '9.9.9'"):
                 release.tree_version(self.root)
 
+    def test_a_variable_in_a_guide_is_no_version(self):
+        self.guide("releases/download/v$VERSION/x fastcluster_${VERSION}_linux_amd64.tar.gz --version <new version>")
+        release.tree_version(self.root)
+
     def test_a_candidate_has_the_version_of_the_tree_and_moves_no_tag(self):
         self.log(f"## {self.version} (unreleased)")
         out = release.meta(self.root, f"v{self.version}-rc.2", [])

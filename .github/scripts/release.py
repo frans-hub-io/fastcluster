@@ -22,7 +22,7 @@ TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(-rc\.\d+)?$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 IN_GUIDES = [
     re.compile(re.escape(CHART) + r"(?:\s|\\\n)+--version\s+(\d[^\s`]*)"),
-    re.compile(r"releases/download/v([^/\s]+)/"),
+    re.compile(r"releases/download/v(\d[^/\s]*)/"),
     re.compile(r"\bfastcluster_(\d+\.\d+\.\d+[^_\s]*)_"),
     re.compile(r"^VERSION=(\d\S*)$", re.M),
 ]
