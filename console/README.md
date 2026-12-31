@@ -1,7 +1,7 @@
 # FastCluster console
 
 REST API, sign-in, tokens, audit and MCP server over the `VirtualCluster` resource. The specification is
-[docs/console.md](../docs/console.md); the API contract is [schemas/openapi.json](schemas/openapi.json). `cli/` is the
+[the console guide](../docs/console.md); the API contract is [the OpenAPI document](schemas/openapi.json). `cli/` is the
 program `fastcluster`, which depends on nothing of the server.
 
 ## Run

@@ -1,4 +1,4 @@
-import { ApiError, apiErrorFrom, apiFetch, LOGOUT_PATH, ThemeToggle } from '@franshub/ui-shell';
+import { ApiError, apiErrorFrom, apiFetch, LOGOUT_PATH, ProductName, ThemeToggle } from '@franshub/ui-shell';
 import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { ClusterMark } from '../components/ClusterMark';
@@ -43,7 +43,7 @@ export default function SignInPage({ loginHref, errorCode }: { loginHref: string
           <Group gap="sm" wrap="nowrap">
             <ClusterMark size={28} />
             <Text fw={700} size="lg">
-              FastCluster
+              <ProductName name="FastCluster" />
             </Text>
           </Group>
           <ThemeToggle />

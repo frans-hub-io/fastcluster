@@ -1,20 +1,3 @@
-:root {
-  --fc-product: #ff79d1;
-}
-
-.fc-mark {
-  display: block;
-  flex-shrink: 0;
-}
-
-.fc-mark-ink {
-  fill: var(--fh-color-text);
-}
-
-.fc-mark-socket {
-  fill: var(--fc-product);
-}
-
 .mantine-Button-root,
 .mantine-Input-input:not(textarea),
 .mantine-SegmentedControl-label {
@@ -160,7 +143,6 @@ header [data-testid='user-menu']::after {
   height: 10px;
   margin: 6px 0 4px;
   overflow: hidden;
-  border-radius: 4px;
   background: color-mix(in srgb, var(--fh-color-text) 14%, transparent);
 }
 
@@ -168,7 +150,6 @@ header [data-testid='user-menu']::after {
 .fc-meter-used {
   position: absolute;
   inset: 0 auto 0 0;
-  border-radius: 0 4px 4px 0;
 }
 
 .fc-meter-granted {
@@ -191,7 +172,6 @@ header [data-testid='user-menu']::after {
   content: '';
   width: 12px;
   height: 10px;
-  border-radius: 2px;
   background: color-mix(in srgb, var(--fh-color-text) 14%, transparent);
 }
 
