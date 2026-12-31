@@ -3,7 +3,7 @@
 From an empty host cluster to the first virtual cluster, for the administrator of the host. Plan an hour, most of it for DNS,
 certificates and the identity provider. [The operation guide](operations.md) is for the time after that.
 
-This guide installs version 0.1.0 from the published chart. [Releases](releases.md) says how to check its signature. The nodes load images
+This guide installs version 0.1.1 from the published chart. [Releases](releases.md) says how to check its signature. The nodes load images
 from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, see [private registries](#private-registries).
 
 ## 1. What you need
@@ -180,7 +180,7 @@ What people get wrong most often:
 ## 6. Install and check
 
 ```sh
-helm upgrade --install fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster --version 0.1.0 \
+helm upgrade --install fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster --version 0.1.1 \
   -n fastcluster -f values.yaml --wait --timeout 5m
 ```
 

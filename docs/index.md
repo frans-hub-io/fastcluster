@@ -9,8 +9,8 @@ hide:
 
 FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource budget. The
 developer is `cluster-admin` in the virtual cluster and has no rights on the host. People create clusters in a console, pipelines with
-a token, agents over MCP. FastCluster is open source (Apache-2.0). Version 0.1.0 is the
-first release.
+a token, agents over MCP. FastCluster is open source (Apache-2.0). Version 0.1.1 is the
+newest release, see [what changed](release-notes.md).
 
 <div class="fc-hero__actions" markdown>
 [Get started :material-arrow-right:](first-cluster.md){ .md-button .md-button--primary }
@@ -132,7 +132,7 @@ first release.
 
 ## Conventions in these pages
 
-- The commands are for version 0.1.0; see the [release notes](release-notes.md). [Releases](releases.md) says where the images, the
+- The commands are for version 0.1.1; see the [release notes](release-notes.md). [Releases](releases.md) says where the images, the
   chart and the program are and how to check their signatures.
 - Examples use the console `https://console.example.com`, `api.example.com` for the addresses of clusters and `apps.example.com` for
   applications. The program `fastcluster` reads `FC_CONSOLE` and `FC_TOKEN`.

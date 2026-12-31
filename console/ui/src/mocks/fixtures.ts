@@ -53,7 +53,7 @@ export const SUPPORT = { text: 'Platform team, chat channel #platform', url: 'ht
 
 export function infoFor(role: MockRole): Info {
   return {
-    version: '0.1.0',
+    version: '0.1.1',
     support: SUPPORT,
     features: { oidc: true, mcp: true },
     kubernetesVersions: ['1.37'],
