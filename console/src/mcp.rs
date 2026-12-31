@@ -185,25 +185,40 @@ pub fn tools() -> Vec<Tool> {
         .collect()
 }
 
-fn tool_error(e: &ApiError) -> McpError {
-    let code = if e.status() == 400 {
-        rmcp::model::ErrorCode::INVALID_PARAMS
-    } else {
-        rmcp::model::ErrorCode(-32000)
-    };
-    let mut data = json!({"code": e.body().code});
-    if let Some(d) = &e.body().details {
-        data["details"] = d.clone();
-    }
-    McpError::new(code, e.body().message.clone(), Some(data))
+/// Why a call has no result of the usual form.
+enum CallError {
+    /// The call does not fit any tool or its schema. That is an error of the protocol.
+    Malformed(ApiError),
+    /// The console said no. The model has to see that, so it is a result.
+    Refused(ApiError),
 }
 
-fn args<T: DeserializeOwned>(a: Value) -> Result<T, ApiError> {
+impl From<ApiError> for CallError {
+    fn from(e: ApiError) -> Self {
+        Self::Refused(e)
+    }
+}
+
+/// The same code and details as the REST API.
+fn refusal(e: &ApiError) -> Value {
+    let mut body = json!({"code": e.body().code, "message": e.body().message});
+    if let Some(d) = &e.body().details {
+        body["details"] = d.clone();
+    }
+    body
+}
+
+fn malformed(e: &ApiError) -> McpError {
+    let data = json!({"code": e.body().code});
+    McpError::invalid_params(e.body().message.clone(), Some(data))
+}
+
+fn args<T: DeserializeOwned>(a: Value) -> Result<T, CallError> {
     serde_json::from_value(a).map_err(|e| {
-        error(
+        CallError::Malformed(error(
             ErrorCode::BadRequest,
             format!("invalid arguments: {}", bounded(&e.to_string(), 200)),
-        )
+        ))
     })
 }
 
@@ -244,20 +259,21 @@ impl McpServer {
         caller: &Caller,
         action: &str,
         a: Value,
-    ) -> Result<T, ApiError> {
+    ) -> Result<T, CallError> {
         let parsed = args(a);
-        match parsed {
-            Ok(v) => Ok(v),
-            Err(e) => service::refused(&self.s, caller, action, None, Err(e)).await,
+        if let Err(CallError::Malformed(e)) = parsed {
+            let recorded = service::refused(&self.s, caller, action, None, Err(e)).await;
+            return recorded.map_err(CallError::Malformed);
         }
+        parsed
     }
 
-    async fn run(&self, tool: &str, a: Value, caller: Caller) -> Result<Value, ApiError> {
+    async fn run(&self, tool: &str, a: Value, caller: Caller) -> Result<Value, CallError> {
         let s = self.s.clone();
         match tool {
             "list_profiles" => {
                 let _: NoArgs = args(a)?;
-                value(service::profiles(&s, &caller)?)
+                Ok(value(service::profiles(&s, &caller)?)?)
             }
             "list_clusters" => {
                 let x: ListArgs = args(a)?;
@@ -290,11 +306,13 @@ impl McpServer {
             }
             "get_usage" => {
                 let x: UsageArgs = args(a)?;
-                value(usage::report(&s, &caller, x.scope.as_deref()).await?)
+                Ok(value(
+                    usage::report(&s, &caller, x.scope.as_deref()).await?,
+                )?)
             }
             "list_teams" => {
                 let _: NoArgs = args(a)?;
-                value(usage::teams(&s, &caller)?)
+                Ok(value(usage::teams(&s, &caller)?)?)
             }
             "create_cluster" => {
                 let x: CreateArgs = self.mutation_args(&caller, "cluster.create", a).await?;
@@ -329,9 +347,12 @@ impl McpServer {
             }
             "get_kubeconfig" => {
                 let x: NameArgs = args(a)?;
-                value(service::kubeconfig(&s, &caller, &x.name).await?)
+                Ok(value(service::kubeconfig(&s, &caller, &x.name).await?)?)
             }
-            _ => Err(error(ErrorCode::BadRequest, "unknown tool")),
+            _ => Err(CallError::Malformed(error(
+                ErrorCode::BadRequest,
+                "unknown tool",
+            ))),
         }
     }
 }
@@ -363,11 +384,12 @@ impl ServerHandler for McpServer {
             .get::<Parts>()
             .and_then(|p| p.extensions.get::<Caller>())
             .cloned()
-            .ok_or_else(|| tool_error(&ApiError::unauthorized()))?;
+            .ok_or_else(|| malformed(&ApiError::unauthorized()))?;
         let a = Value::Object(request.arguments.clone().unwrap_or_default());
         match self.run(&request.name, a, caller).await {
             Ok(v) => Ok(CallToolResult::structured(v).into()),
-            Err(e) => Err(tool_error(&e)),
+            Err(CallError::Refused(e)) => Ok(CallToolResult::structured_error(refusal(&e)).into()),
+            Err(CallError::Malformed(e)) => Err(malformed(&e)),
         }
     }
 }

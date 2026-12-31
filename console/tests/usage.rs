@@ -106,7 +106,11 @@ async fn a_member_a_lead_and_an_administrator_see_exactly_their_part() {
             json!({"scope": format!("team:{}", app.ship)}),
         )
         .await;
-    assert_eq!(r.body["error"]["data"]["code"], "not_found", "{}", r.text);
+    assert_eq!(
+        r.body["result"]["structuredContent"]["code"], "not_found",
+        "{}",
+        r.text
+    );
     let r = app.mcp(&ann_t, "get_usage", json!({})).await;
     let v = &r.body["result"]["structuredContent"];
     assert_eq!(v["quota"]["granted"]["clusters"], 2, "{}", r.text);
@@ -184,7 +188,11 @@ async fn a_lead_acts_in_the_team_only_and_gets_no_kubeconfig() {
     let r = app.kubeconfig(&lead, &a).await;
     assert_eq!((r.status, code(&r)), (403, "forbidden"), "{}", r.text);
     let r = app.mcp(&lead, "get_kubeconfig", json!({"name": a})).await;
-    assert_eq!(r.body["error"]["data"]["code"], "forbidden", "{}", r.text);
+    assert_eq!(
+        r.body["result"]["structuredContent"]["code"], "forbidden",
+        "{}",
+        r.text
+    );
     assert_eq!(app.kubeconfig(&ann, &a).await.status, 200);
 
     let view = app.get(&format!("/api/v1/clusters/{a}"), &lead).await;

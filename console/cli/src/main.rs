@@ -4,11 +4,12 @@ mod failure;
 mod kubeconfig;
 mod origin;
 mod store;
+mod view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// The API of the exec plugins of kubectl. The console writes the same into its kubeconfig.
 pub const EXEC_API: &str = "client.authentication.k8s.io/v1";
@@ -26,9 +27,10 @@ Environment:
   FC_CONSOLE     the console, when --console is missing. Needed with FC_TOKEN and
                  FC_TOKEN_FILE: the token goes to no other console
 
-Exit codes: 1 failed, 2 wrong usage, 3 sign in, 4 not allowed, 5 not found, 6 try again later";
+Exit codes: 1 failed, 2 wrong usage, 3 sign in, 4 not allowed, 5 not found, 6 try again
+later, 7 refused because of a limit or the name of the cluster";
 
-/// Virtual Kubernetes clusters of FastCluster: sign in, connect kubectl, create, keep and delete.
+/// Virtual Kubernetes clusters of FastCluster: sign in, connect kubectl, create, look at, keep and delete them.
 #[derive(Parser)]
 #[command(name = "fastcluster", version, after_help = HELP)]
 struct Cli {
@@ -51,6 +53,25 @@ enum Command {
         /// Write a file of its own instead; - is standard output
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
+        /// Wait until the cluster is ready
+        #[arg(long)]
+        wait: bool,
+        /// How many seconds --wait lasts at most
+        #[arg(long, value_name = "SECONDS", default_value_t = 600, requires = "wait")]
+        timeout: u64,
+    },
+    /// Show the clusters that you may see
+    List {
+        /// For a person, or for a script
+        #[arg(long, short, value_enum, default_value_t)]
+        output: Format,
+    },
+    /// Show one cluster
+    Get {
+        cluster: String,
+        /// For a person, or for a script
+        #[arg(long, short, value_enum, default_value_t)]
+        output: Format,
     },
     /// Print a credential for a cluster; kubectl runs this
     Credential { cluster: String },
@@ -65,7 +86,10 @@ enum Command {
         /// The team that the cluster belongs to
         #[arg(long)]
         team: Option<String>,
-        /// Wait until the cluster is ready
+        /// Take your cluster of this name when there is one with the same profile and team
+        #[arg(long)]
+        reuse: bool,
+        /// Wait until the cluster is ready, and before that until an old one of the name is gone
         #[arg(long)]
         wait: bool,
         /// How many seconds --wait lasts at most
@@ -78,9 +102,22 @@ enum Command {
         /// Do not ask for the name again
         #[arg(long)]
         yes: bool,
+        /// Wait until the cluster is gone
+        #[arg(long)]
+        wait: bool,
+        /// How many seconds --wait lasts at most
+        #[arg(long, value_name = "SECONDS", default_value_t = 600, requires = "wait")]
+        timeout: u64,
     },
     /// Print the version and the commit that it was built from
     Version,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    #[default]
+    Text,
+    Json,
 }
 
 fn main() -> ExitCode {
@@ -89,17 +126,30 @@ fn main() -> ExitCode {
     let done = match cli.command {
         Command::Login => session.login(),
         Command::Logout => session.logout(),
-        Command::Kubeconfig { cluster, output } => session.kubeconfig(&cluster, output.as_deref()),
+        Command::Kubeconfig {
+            cluster,
+            output,
+            wait,
+            timeout,
+        } => session.kubeconfig(&cluster, output.as_deref(), wait.then_some(timeout)),
+        Command::List { output } => session.list(output),
+        Command::Get { cluster, output } => session.get(&cluster, output),
         Command::Credential { cluster } => session.credential(&cluster),
         Command::Keep { cluster } => session.keep(&cluster),
         Command::Create {
             cluster,
             profile,
             team,
+            reuse,
             wait,
             timeout,
-        } => session.create(&cluster, profile, team, wait.then_some(timeout)),
-        Command::Delete { cluster, yes } => session.delete(&cluster, yes),
+        } => session.create(&cluster, profile, team, reuse, wait.then_some(timeout)),
+        Command::Delete {
+            cluster,
+            yes,
+            wait,
+            timeout,
+        } => session.delete(&cluster, yes, wait.then_some(timeout)),
         Command::Version => {
             println!(
                 "fastcluster {} (commit {COMMIT})",

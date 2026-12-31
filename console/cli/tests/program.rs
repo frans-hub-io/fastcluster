@@ -372,3 +372,267 @@ fn a_login_tells_a_missing_confirmation_from_ended_access() {
         refused(&done, 3, says);
     }
 }
+
+/// A cluster as the console 0.1.0 shows it.
+fn cluster(change: serde_json::Value) -> serde_json::Value {
+    let mut c = serde_json::json!({
+        "name": "demo", "owner": "ci", "ownerKind": "Robot", "team": "pay", "own": true, "profile": "small",
+        "kubernetesVersion": "1.37", "budget": {"cpu": "1", "memory": "1Gi", "storage": "1Gi", "ephemeralStorage": "20Gi", "pods": 10},
+        "used": null, "podSecurity": "baseline", "phase": "Ready", "deleting": false, "endpoint": "https://demo.api.example.com",
+        "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2099-01-01T00:00:00Z", "expiryReason": "MaxAge", "expiring": false,
+        "maxAge": "7d", "idleTimeout": null, "lastActivity": null, "volumes": "Delete", "egress": null, "egressApplied": true,
+        "applications": {"hostnames": ["web--demo.apps.example.com"], "count": 1, "domain": "apps.example.com"},
+        "refused": [], "actions": {"keep": true, "delete": true, "kubeconfig": true, "owner": []},
+        "conditions": [
+            {"type": "Ready", "status": "True", "reason": "Available", "message": "", "lastTransitionTime": "2026-01-01T00:01:00Z"},
+            {"type": "ControlPlaneCurrent", "status": "True", "reason": "Current", "message": "", "lastTransitionTime": null}],
+    });
+    for (k, v) in change.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    c
+}
+
+/// Answers each kind of request from its own list and repeats the last entry.
+fn console(answers: Vec<(&'static str, Vec<(&'static str, serde_json::Value)>)>) -> (String, Seen) {
+    let asked = Mutex::new(vec![0; answers.len()]);
+    let (address, seen) = server(move |head| {
+        let Some(i) = answers
+            .iter()
+            .position(|(start, _)| head.starts_with(start))
+        else {
+            return http("500 No", "", "");
+        };
+        let mut asked = asked.lock().unwrap();
+        let (status, body) = &answers[i].1[asked[i].min(answers[i].1.len() - 1)];
+        asked[i] += 1;
+        http(status, "", &body.to_string())
+    });
+    (format!("http://{address}"), seen)
+}
+
+const POST: &str = "POST /api/v1/clusters ";
+const GET: &str = "GET /api/v1/clusters/demo ";
+const DELETE: &str = "DELETE /api/v1/clusters/demo ";
+const CREATE: [&str; 4] = ["create", "demo", "--profile", "small"];
+
+fn blocked() -> serde_json::Value {
+    let why = "namespace vc-demo exists and does not belong to this virtual cluster";
+    cluster(serde_json::json!({"phase": "Blocked", "conditions": [
+        {"type": "Ready", "status": "False", "reason": "NamespaceForeign", "message": why}]}))
+}
+
+fn already_yours(deleting: bool) -> serde_json::Value {
+    let details = serde_json::json!({"cluster": "demo", "deleting": deleting});
+    serde_json::json!({"code": "already_yours", "message": "m", "details": details})
+}
+
+fn error(code: &str) -> serde_json::Value {
+    serde_json::json!({"code": code, "message": "the reason"})
+}
+
+fn count(seen: &Seen, start: &str) -> usize {
+    let seen = seen.lock().unwrap();
+    seen.iter().filter(|s| s.starts_with(start)).count()
+}
+
+fn told(done: &Output) -> String {
+    String::from_utf8(done.stderr.clone()).unwrap()
+}
+
+#[test]
+fn a_blocked_cluster_ends_the_wait_and_a_moment_of_it_does_not() {
+    let new = cluster(serde_json::json!({"phase": null, "conditions": []}));
+    let wait = [&CREATE[..], &["--wait"]].concat();
+    let (origin, _) = console(vec![
+        (POST, vec![("201 Created", new.clone())]),
+        (GET, vec![("200 OK", blocked())]),
+    ]);
+    let start = std::time::Instant::now();
+    let done = run(&wait, &token_for(&origin));
+    refused(
+        &done,
+        7,
+        "cannot start: Blocked namespace vc-demo exists and does not belong",
+    );
+    assert!(told(&done).contains("fastcluster delete demo"));
+    let took = start.elapsed().as_secs();
+    assert!((10..40).contains(&took), "{took}");
+
+    let recovers = vec![
+        ("200 OK", blocked()),
+        ("200 OK", blocked()),
+        ("200 OK", cluster(serde_json::json!({}))),
+    ];
+    let (origin, _) = console(vec![(POST, vec![("201 Created", new)]), (GET, recovers)]);
+    let done = run(&wait, &token_for(&origin));
+    assert_eq!(done.status.code(), Some(0), "{}", told(&done));
+    assert!(told(&done).contains("demo is ready"), "{}", told(&done));
+}
+
+#[test]
+fn a_create_waits_for_the_end_of_the_old_cluster() {
+    let old = cluster(serde_json::json!({"deleting": true}));
+    let new = cluster(serde_json::json!({"phase": null, "createdAt": "2026-02-01T00:00:00Z"}));
+    let ready = cluster(serde_json::json!({"createdAt": "2026-02-01T00:00:00Z"}));
+    let (origin, _) = console(vec![(POST, vec![("409 Conflict", already_yours(true))])]);
+    let env = token_for(&origin);
+    refused(&run(&CREATE, &env), 6, "still being deleted");
+    refused(
+        &run(&[&CREATE[..], &["--reuse"]].concat(), &env),
+        6,
+        "--wait",
+    );
+
+    let answers = vec![
+        (
+            POST,
+            vec![("409 Conflict", already_yours(true)), ("201 Created", new)],
+        ),
+        (
+            GET,
+            vec![
+                ("200 OK", old.clone()),
+                ("404 Not Found", error("not_found")),
+                // Another replica of the console still shows the old one.
+                ("200 OK", old),
+                ("200 OK", ready),
+            ],
+        ),
+    ];
+    let (origin, seen) = console(answers);
+    let done = run(
+        &[&CREATE[..], &["--reuse", "--wait"]].concat(),
+        &token_for(&origin),
+    );
+    assert_eq!(done.status.code(), Some(0), "{}", told(&done));
+    assert_eq!((count(&seen, POST), count(&seen, GET)), (2, 4));
+
+    let (origin, _) = console(vec![
+        (POST, vec![("409 Conflict", already_yours(true))]),
+        (
+            GET,
+            vec![("200 OK", cluster(serde_json::json!({"deleting": true})))],
+        ),
+    ]);
+    let args = [&CREATE[..], &["--wait", "--timeout", "1"]].concat();
+    refused(&run(&args, &token_for(&origin)), 6, "still being deleted");
+}
+
+#[test]
+fn a_delete_waits_until_the_cluster_is_gone() {
+    let old = cluster(serde_json::json!({}));
+    let going = cluster(serde_json::json!({"deleting": true}));
+    let new = cluster(serde_json::json!({"createdAt": "2026-02-01T00:00:00Z"}));
+    let accepted = || (DELETE, vec![("202 Accepted", serde_json::Value::Null)]);
+    let args = ["delete", "demo", "--yes", "--wait", "--timeout", "20"];
+    for last in [("404 Not Found", error("not_found")), ("200 OK", new)] {
+        let looks = vec![("200 OK", old.clone()), ("200 OK", going.clone()), last];
+        let (origin, seen) = console(vec![accepted(), (GET, looks)]);
+        let done = run(&args, &token_for(&origin));
+        assert_eq!(done.status.code(), Some(0), "{}", told(&done));
+        assert!(told(&done).contains("demo is gone"), "{}", told(&done));
+        assert_eq!((count(&seen, DELETE), count(&seen, GET)), (1, 3));
+    }
+    let (origin, _) = console(vec![accepted(), (GET, vec![("200 OK", going)])]);
+    let args = ["delete", "demo", "--yes", "--wait", "--timeout", "1"];
+    refused(&run(&args, &token_for(&origin)), 6, "still being deleted");
+    // A token that may not look still deletes.
+    let forbidden = vec![("403 Forbidden", error("forbidden"))];
+    let (origin, seen) = console(vec![accepted(), (GET, forbidden)]);
+    refused(&run(&args, &token_for(&origin)), 4, "cannot see when");
+    assert_eq!(count(&seen, DELETE), 1);
+    let gone = || vec![("404 Not Found", error("not_found"))];
+    let (origin, _) = console(vec![(DELETE, gone()), (GET, gone())]);
+    refused(&run(&args, &token_for(&origin)), 5, "the reason");
+}
+
+#[test]
+fn a_script_reads_clusters_in_a_fixed_shape() {
+    let list = "GET /api/v1/clusters?";
+    let page = |name: &str, next: serde_json::Value| {
+        let c = cluster(serde_json::json!({"name": name}));
+        serde_json::json!({"items": [c], "next": next, "staleSince": null})
+    };
+    let answers = vec![
+        (
+            GET,
+            vec![("200 OK", cluster(serde_json::json!({"new": "field"})))],
+        ),
+        (
+            list,
+            vec![
+                ("200 OK", page("demo", serde_json::json!("demo"))),
+                ("200 OK", page("more", serde_json::Value::Null)),
+            ],
+        ),
+    ];
+    let (origin, seen) = console(answers);
+    let env = token_for(&origin);
+    let done = run(&["get", "demo", "--output", "json"], &env);
+    let shape = r#"{
+  "name": "demo",
+  "phase": "Ready",
+  "deleting": false,
+  "owner": "ci",
+  "ownerKind": "Robot",
+  "own": true,
+  "team": "pay",
+  "profile": "small",
+  "endpoint": "https://demo.api.example.com",
+  "applications": {
+    "domain": "apps.example.com",
+    "hostnames": [
+      "web--demo.apps.example.com"
+    ],
+    "count": 1
+  },
+  "createdAt": "2026-01-01T00:00:00Z",
+  "expiresAt": "2099-01-01T00:00:00Z",
+  "expiryReason": "MaxAge",
+  "conditions": [
+    {
+      "type": "Ready",
+      "status": "True",
+      "reason": "Available",
+      "message": "",
+      "lastTransitionTime": "2026-01-01T00:01:00Z"
+    }
+  ]
+}
+"#;
+    assert_eq!(String::from_utf8(done.stdout.clone()).unwrap(), shape);
+    assert_eq!((done.status.code(), told(&done).as_str()), (Some(0), ""));
+
+    let done = run(&["list", "--output", "json"], &env);
+    let all: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+    let one: serde_json::Value = serde_json::from_str(shape).unwrap();
+    assert_eq!(all["items"][0], one);
+    assert_eq!(all["items"][1]["name"], "more");
+    assert_eq!(all["staleSince"], serde_json::Value::Null);
+    assert!(seen.lock().unwrap()[2].contains("&after=demo "));
+
+    let shown = run(&["get", "demo"], &env);
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(
+        shown.contains("https://web--demo.apps.example.com"),
+        "{shown}"
+    );
+
+    let none = serde_json::json!({"items": [], "next": null, "staleSince": "2026-01-01T00:00:00Z"});
+    let (origin, _) = console(vec![(list, vec![("200 OK", none)])]);
+    let done = run(&["list"], &token_for(&origin));
+    assert_eq!((done.status.code(), done.stdout.len()), (Some(0), 0));
+    assert!(told(&done).contains("no clusters") && told(&done).contains("2026-01-01T00:00:00Z"));
+
+    // A console that repeats a page does not hold the program.
+    let (origin, _) = console(vec![(
+        list,
+        vec![("200 OK", page("demo", serde_json::json!("demo")))],
+    )]);
+    refused(
+        &run(&["list"], &token_for(&origin)),
+        1,
+        "does not understand",
+    );
+}

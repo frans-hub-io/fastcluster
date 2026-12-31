@@ -17,8 +17,8 @@ Gateway knows a new address a moment before it knows the Pods behind it.
 team. Ann cannot take it back; an administrator can give it to a person again.
 
 **A pipeline.** A lead makes a robot on the page **Robots** and a token for it. The pipeline sets `FC_CONSOLE` and `FC_TOKEN` and
-runs `fastcluster create shop-ci --team payments --profile small --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
-`fastcluster delete shop-ci --yes`. It uses the same names again and again, because the name of a deleted cluster stays
+runs `fastcluster create shop-ci --team payments --profile small --reuse --wait`, `fastcluster kubeconfig shop-ci`, `kubectl`, and
+at the end, also after a failure, `fastcluster delete shop-ci --yes --wait`; [the recipe](pipelines-and-agents.md#a-pipeline) has the details. It uses the same names again and again, because the name of a deleted cluster stays
 reserved for seven days, and a robot can hold only `limits.reservedNamesPerOwner` of them.
 
 **An agent.** Ann makes a token on the page **Tokens** and copies the configuration for the MCP client from there. The agent creates a
@@ -308,12 +308,34 @@ minutes and for this cluster only. Issuing is audited without the token and coun
 |---|---|
 | `login --console https://console.example.com` | Shows a code to enter on the page `/login`. The sign-in lasts 12 hours. A new one replaces the old one |
 | `logout` | Revokes the token and deletes it with the credentials |
-| `kubeconfig NAME` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output |
+| `list` | Shows the clusters that you may see, with state and end |
+| `get NAME` | Shows one cluster: state, owner, addresses, end, and the conditions that need attention |
+| `kubeconfig NAME [--wait]` | Adds the cluster to the kubeconfig of kubectl (`KUBECONFIG`, `~/.kube/config`) and selects it. `--output FILE` writes a file of its own, `-` standard output. With `--wait` it first waits until the cluster is ready |
 | `credential NAME` | What kubectl runs. Prints an `ExecCredential` and never asks anything |
 | `keep NAME` | Records that the cluster is still in use, and says when it ends now |
-| `create NAME [--profile P] [--team T] [--wait]` | Creates a cluster and waits until it is ready. `--profile` is needed when there are several |
-| `delete NAME [--yes]` | Asks for the name again. Without a terminal it needs `--yes` |
+| `create NAME [--profile P] [--team T] [--reuse] [--wait]` | Creates a cluster. `--profile` is needed when there are several, `--team` when the administrator wants one; without them the command ends and names the choices. With `--reuse` it takes your cluster of this name if there is one with the same profile and team. With `--wait` it waits until the cluster is ready |
+| `delete NAME [--yes] [--wait]` | Asks for the name again. Without a terminal it needs `--yes`. With `--wait` it waits until the cluster is gone |
 | `version` | Prints the version and the commit that the program was built from |
+
+`--wait` lasts at most 600 seconds, or `--timeout SECONDS`; after that the exit code is 6. While your old cluster of the name is
+still being deleted, `create --wait` waits for its end first, and without `--wait` the exit code is 6. `create` compares the
+profile by its name: a cluster that is used again keeps the settings that the profile had when it was created. A cluster that is
+`Blocked` ends the wait with exit code 7 and the reason, when it stays so for ten seconds: a new cluster can be blocked for a
+moment by the rest of the old one, and then goes on by itself.
+
+Results are on standard output and messages on standard error. `list` and `get` take `--output json`. `get` prints one object
+and `list` prints `{"items": […], "staleSince": null}`; `staleSince` is a time when the console has lost sight of the clusters.
+New versions can add fields but do not change or remove these:
+
+| Field | Meaning |
+|---|---|
+| `name`, `owner`, `ownerKind`, `own` | `ownerKind` is `User`, `Team` or `Robot`; `own` says whether the cluster is yours |
+| `team`, `profile` | `null` when there is none |
+| `phase`, `deleting` | `Provisioning`, `Ready`, `Blocked` or `Deleting`; `null` until the operator has seen the cluster. The phase stays `Ready` when a cluster fails later, so look at the condition `Ready` too |
+| `endpoint` | The address of the API server, `null` until it is known |
+| `applications` | `domain`, `hostnames` (at most 20) and their `count`. `null` when applications get no address |
+| `createdAt`, `expiresAt`, `expiryReason` | Times in UTC. The reason is `MaxAge` or `Idle` |
+| `conditions` | `type`, `status`, `reason`, `message` and `lastTransitionTime` of `Ready`, `NamespaceConflict`, `Expiring`, `SyncPaused`, `HostObjectsHeld`, `EgressApplied` and `RoutingReady`, as far as they are known |
 
 Without `--console` the program takes `FC_CONSOLE`, then the console of the last sign-in. `FC_TOKEN` or `FC_TOKEN_FILE` replaces
 the sign-in, for pipelines and agents. Such a token goes only to the console in `FC_CONSOLE`, whatever `--console` or a
@@ -336,8 +358,12 @@ machine, such as `http://127.0.0.1:8080`, not to the name `localhost`.
 | 2 | Wrong usage, also a variable without a token |
 | 3 | Sign in: no sign-in, one that has ended, or `sign_in_again` |
 | 4 | The person or token may not do this |
-| 5 | No such cluster |
-| 6 | Try again later: too many requests, a busy console, no network, not ready in time |
+| 5 | No such cluster, or you may not see it |
+| 6 | Try again later: too many requests, a busy console, no network, not ready in time, an old cluster of the name that is still being deleted |
+| 7 | Refused because of a limit or the name: a limit is reached, the name is taken, `--reuse` found a cluster with another profile or team, or the cluster is `Blocked`. The same command fails again until somebody makes room or you choose another name |
+
+Exit code 7 is new in 0.1.1. The program 0.1.0 ends with 1 in these cases, and also when a kubeconfig is not ready yet, which is
+6 now, and when `--team` is missing, which is 2 now.
 
 ## 5. Tokens
 

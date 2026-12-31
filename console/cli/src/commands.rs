@@ -7,15 +7,26 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use ureq::http::Method;
 
+use crate::Format;
 use crate::client::{Answer, Client, Identity, Source, unix};
-use crate::failure::{Failure, NOT_FOUND, OTHER, Result, SIGN_IN, TRY_LATER, USAGE, clean, fail};
+use crate::failure::{
+    Failure, NOT_FOUND, OTHER, REFUSED, Result, SIGN_IN, TRY_LATER, USAGE, clean, fail,
+};
 use crate::kubeconfig::{Kubeconfig, default_path};
 use crate::origin::Origin;
 use crate::store::{self, Content, Credential, Login, Secret, Store};
+use crate::view::{self, Cluster};
 
 /// A credential is not given out in its last minute.
 const MARGIN: i64 = 60;
 const POLL_CLUSTER: Duration = Duration::from_secs(3);
+/// A new cluster can be blocked for a moment by what is left of the old one with its name. The operator then goes on by
+/// itself within seconds, so only a cluster that stays blocked for this long counts.
+const BLOCKED_FOR: Duration = Duration::from_secs(10);
+/// How often `create` begins again when the old cluster of the name goes or comes in between.
+const ROUNDS: u32 = 5;
+/// The program reads an answer up to a size that this many clusters never reach.
+const PAGE: usize = 50;
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -310,11 +321,28 @@ impl Session {
         Ok(())
     }
 
-    pub fn kubeconfig(&self, cluster: &str, output: Option<&Path>) -> Result<()> {
+    pub fn kubeconfig(
+        &self,
+        cluster: &str,
+        output: Option<&Path>,
+        wait: Option<u64>,
+    ) -> Result<()> {
         let cluster = cluster_name(cluster)?;
         let (client, who) = self.signed_in()?;
+        if let Some(end) = wait.map(deadline).transpose()? {
+            wait_until_ready(&client, &who, cluster, None, end)?;
+        }
         let path = format!("/api/v1/clusters/{cluster}/kubeconfig");
-        let answer = client.call(Method::GET, &path, &who, None)?;
+        let answer = client.send(Method::GET, &path, Some(&who.token), None)?;
+        if !(200..300).contains(&answer.status) {
+            let mut e = client.refusal(&answer, Some(&who.source));
+            if answer.text("code") == Some("kubeconfig_not_ready") {
+                e.message = format!(
+                    "{cluster} is not ready yet. Run: fastcluster kubeconfig {cluster} --wait"
+                );
+            }
+            return Err(e);
+        }
         let text = answer
             .text("kubeconfig")
             .ok_or_else(|| client.unexpected())?;
@@ -396,48 +424,188 @@ impl Session {
         Ok(())
     }
 
+    pub fn list(&self, format: Format) -> Result<()> {
+        let (client, who) = self.signed_in()?;
+        let (mut items, mut after) = (Vec::<Cluster>::new(), String::new());
+        let (stale_since, now) = loop {
+            let path = format!("/api/v1/clusters?limit={PAGE}&after={after}");
+            let answer = client.call(Method::GET, &path, &who, None)?;
+            let page = answer.body["items"].as_array();
+            let page = page.ok_or_else(|| client.unexpected())?;
+            for c in page {
+                items.push(Cluster::read(c).ok_or_else(|| client.unexpected())?);
+            }
+            match answer.text("next") {
+                Some(next) if cluster_name(next).is_ok() && next > after.as_str() => {
+                    after = next.into();
+                }
+                Some(_) => return Err(client.unexpected()),
+                None => {
+                    let stale = answer.text("staleSince").map(clean);
+                    break (stale, answer.date.unwrap_or_else(store::now));
+                }
+            }
+        };
+        if let Some(since) = &stale_since {
+            say(&format!(
+                "The console has lost sight of the clusters. This is how they were at {since}."
+            ));
+        }
+        if format == Format::Json {
+            return print_json(&view::List { items, stale_since });
+        }
+        if items.is_empty() {
+            say("There are no clusters that you may see.");
+            return Ok(());
+        }
+        print(&view::table(&items, now))
+    }
+
+    pub fn get(&self, cluster: &str, format: Format) -> Result<()> {
+        let cluster = cluster_name(cluster)?;
+        let (client, who) = self.signed_in()?;
+        let found = look(&client, &who, cluster)?;
+        match format {
+            Format::Json => print_json(&found),
+            Format::Text => print(&view::text(&found, end_of_cluster(&found).as_deref())),
+        }
+    }
+
     pub fn create(
         &self,
         cluster: &str,
         profile: Option<String>,
         team: Option<String>,
+        reuse: bool,
         wait: Option<u64>,
     ) -> Result<()> {
         let cluster = cluster_name(cluster)?;
+        let end = wait.map(deadline).transpose()?;
         let (client, who) = self.signed_in()?;
         let profile = match profile {
             Some(profile) => profile,
             None => only_profile(&client, &who)?,
         };
         let mut body = json!({"name": cluster, "profile": profile});
-        if let Some(team) = team {
+        if let Some(team) = &team {
             body["team"] = json!(team);
         }
-        client.call(Method::POST, "/api/v1/clusters", &who, Some(body))?;
-        self.forget_credentials(&client.origin, cluster);
-        if let Some(seconds) = wait {
-            say(&format!(
-                "{cluster} is created. Waiting until it is ready ..."
-            ));
-            wait_until_ready(&client, &who, cluster, Duration::from_secs(seconds))?;
-            say(&format!("{cluster} is ready."));
-        } else {
-            say(&format!("{cluster} is created and starts now."));
+        let (mut found, mut is_new) = (None, false);
+        for round in 0..ROUNDS {
+            if round > 0 {
+                sleep(POLL_CLUSTER);
+            }
+            let answer = client.send(
+                Method::POST,
+                "/api/v1/clusters",
+                Some(&who.token),
+                Some(body.clone()),
+            )?;
+            let yours = answer.text("code") == Some("already_yours");
+            let deleting = answer.body["details"]["deleting"] == true;
+            match (answer.status, end) {
+                (200..300, _) => {
+                    found = Some(Cluster::read(&answer.body).unwrap_or_default());
+                    is_new = true;
+                    break;
+                }
+                (409, None) if yours && deleting => {
+                    return fail(
+                        TRY_LATER,
+                        format!(
+                            "your old cluster {cluster} is still being deleted. Try again when it is gone, or add --wait"
+                        ),
+                    );
+                }
+                (409, Some(end)) if yours && deleting => {
+                    say(&format!(
+                        "Your old cluster {cluster} is still being deleted. Waiting until it is gone ..."
+                    ));
+                    wait_until_gone(&client, &who, cluster, end, |c| !c.deleting)?;
+                }
+                (409, _) if yours && reuse => match look(&client, &who, cluster) {
+                    // It has gone since, or this is an old picture of it.
+                    Err(e) if e.code == NOT_FOUND => {}
+                    Ok(c) if c.deleting => {}
+                    Err(e) => return Err(e),
+                    Ok(c) => {
+                        if let Some(what) = c.differs(&profile, team.as_deref()) {
+                            return fail(
+                                REFUSED,
+                                format!(
+                                    "{cluster} exists, but {}. Choose another name, or delete it first",
+                                    clean(&what)
+                                ),
+                            );
+                        }
+                        found = Some(c);
+                        break;
+                    }
+                },
+                (409, _) if yours => {
+                    return fail(
+                        REFUSED,
+                        format!("you already have the cluster {cluster}. Add --reuse to take it"),
+                    );
+                }
+                (400, _) if answer.text("code") == Some("team_required") => {
+                    return Err(choose_team(&client, &who));
+                }
+                _ => return Err(client.refusal(&answer, Some(&who.source))),
+            }
         }
-        say(&format!("Connect with: fastcluster kubeconfig {cluster}"));
+        let Some(found) = found else {
+            return fail(
+                TRY_LATER,
+                format!("{cluster} is being deleted or created by somebody else. Try again soon"),
+            );
+        };
+        // A credential for an earlier cluster of the same name does not work for this one.
+        self.forget_credentials(&client.origin, cluster);
+        let what = match is_new {
+            true => "is created",
+            false => "exists and is used again",
+        };
+        let mut ready = found.ready();
+        match end {
+            Some(end) if !ready => {
+                say(&format!("{cluster} {what}. Waiting until it is ready ..."));
+                wait_until_ready(&client, &who, cluster, found.created(), end)?;
+                say(&format!("{cluster} is ready."));
+                ready = true;
+            }
+            _ => say(&format!("{cluster} {what}.")),
+        }
+        if let Some(end) = end_of_cluster(&found).filter(|_| !is_new) {
+            say(&format!("It {end}"));
+        }
+        let flag = if ready { "" } else { " --wait" };
+        say(&format!(
+            "Connect with: fastcluster kubeconfig {cluster}{flag}"
+        ));
         Ok(())
     }
 
-    pub fn delete(&self, cluster: &str, yes: bool) -> Result<()> {
+    pub fn delete(&self, cluster: &str, yes: bool, wait: Option<u64>) -> Result<()> {
         let cluster = cluster_name(cluster)?;
+        let end = wait.map(deadline).transpose()?;
         let (client, who) = self.signed_in()?;
         if !yes {
             confirm(cluster)?;
         }
+        // The deletion does not depend on this look. Without it a new cluster of the name could pass for the old one.
+        let old = end.and_then(|_| look(&client, &who, cluster).ok());
         let path = format!("/api/v1/clusters/{cluster}");
         client.call(Method::DELETE, &path, &who, None)?;
         self.forget_credentials(&client.origin, cluster);
         say(&format!("{cluster} is being deleted."));
+        if let Some(end) = end {
+            let old = old.and_then(|c| c.created());
+            wait_until_gone(&client, &who, cluster, end, |c| {
+                old.is_some() && c.created() > old
+            })?;
+            say(&format!("{cluster} is gone."));
+        }
         Ok(())
     }
 }
@@ -572,6 +740,43 @@ fn print_credential(c: &Credential) -> Result<()> {
     print(&format!("{answer}\n"))
 }
 
+fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value);
+    print(&format!(
+        "{}\n",
+        text.map_err(|e| failure(OTHER, e.to_string()))?
+    ))
+}
+
+fn deadline(seconds: u64) -> Result<Instant> {
+    let end = Instant::now().checked_add(Duration::from_secs(seconds));
+    end.ok_or_else(|| failure(USAGE, "--timeout is too long"))
+}
+
+fn look(client: &Client, who: &Identity, cluster: &str) -> Result<Cluster> {
+    let path = format!("/api/v1/clusters/{cluster}");
+    let answer = client.call(Method::GET, &path, who, None)?;
+    Cluster::read(&answer.body).ok_or_else(|| client.unexpected())
+}
+
+fn end_of_cluster(c: &Cluster) -> Option<String> {
+    let end = json!({"at": c.expires_at, "reason": c.expiry_reason});
+    end_of(&end, "at", "reason")
+}
+
+fn choose_team(client: &Client, who: &Identity) -> Failure {
+    let answer = client.call(Method::GET, "/api/v1/teams", who, None);
+    let teams = answer.map(|a| a.body["items"].as_array().cloned().unwrap_or_default());
+    let teams = teams.unwrap_or_default();
+    let open = teams.iter().filter(|t| t["create"] == true);
+    let names: Vec<&str> = open.filter_map(|t| t["name"].as_str()).collect();
+    let text = match names[..] {
+        [] => "this console wants a team for every cluster, and it names none where you may create one".into(),
+        _ => format!("choose a team with --team: {}", clean(&names.join(", "))),
+    };
+    failure(USAGE, text)
+}
+
 fn only_profile(client: &Client, who: &Identity) -> Result<String> {
     let answer = client.call(Method::GET, "/api/v1/profiles", who, None)?;
     let items = answer.body["items"].as_array().cloned().unwrap_or_default();
@@ -588,39 +793,77 @@ fn only_profile(client: &Client, who: &Identity) -> Result<String> {
     }
 }
 
-fn wait_until_ready(client: &Client, who: &Identity, cluster: &str, wait: Duration) -> Result<()> {
-    let end = Instant::now() + wait;
-    let path = format!("/api/v1/clusters/{cluster}");
+/// `created` is the time of the cluster that is meant. A replica of the console can show an older one of the name for a
+/// moment.
+fn wait_until_ready(
+    client: &Client,
+    who: &Identity,
+    cluster: &str,
+    created: Option<i64>,
+    end: Instant,
+) -> Result<()> {
     let mut last = String::from("no state yet");
+    let mut blocked: Option<Instant> = None;
     loop {
-        match client.call(Method::GET, &path, who, None) {
-            Ok(a) if a.body["deleting"] == true => {
+        match look(client, who, cluster) {
+            Ok(c) if created.is_some() && c.created() < created => {}
+            Ok(c) if c.deleting => {
                 return fail(NOT_FOUND, format!("{cluster} is being deleted"));
             }
-            Ok(a) => {
-                let phase = a.text("phase").unwrap_or_default();
-                if phase == "Ready" {
-                    return Ok(());
-                }
-                let conditions = a.body["conditions"].as_array().into_iter().flatten();
-                let ready = conditions.into_iter().find(|c| c["type"] == "Ready");
-                let why = ready
-                    .and_then(|c| c["message"].as_str())
-                    .unwrap_or_default();
-                let state = clean(&format!("{phase} {why}")).trim().to_string();
-                if !state.is_empty() && state != last {
+            Ok(c) if c.ready() => return Ok(()),
+            Ok(c) => {
+                let state = c.why();
+                if state != last {
                     say(&format!("  {state}"));
                     last = state;
+                }
+                if !c.blocked() {
+                    blocked = None;
+                } else if blocked.get_or_insert_with(Instant::now).elapsed() >= BLOCKED_FOR {
+                    return fail(
+                        REFUSED,
+                        format!(
+                            "{cluster} cannot start: {last}. When that is solved it starts by itself. To give up, run: fastcluster delete {cluster}"
+                        ),
+                    );
                 }
             }
             Err(e) if e.code == TRY_LATER => {}
             Err(e) => return Err(e),
         }
         if Instant::now() >= end {
-            return fail(
-                TRY_LATER,
-                format!("{cluster} is not ready yet: {last}. It goes on starting"),
-            );
+            return fail(TRY_LATER, format!("{cluster} is not ready yet: {last}"));
+        }
+        sleep(POLL_CLUSTER);
+    }
+}
+
+/// `another` tells a new cluster of the name from the one that goes.
+fn wait_until_gone(
+    client: &Client,
+    who: &Identity,
+    cluster: &str,
+    end: Instant,
+    another: impl Fn(&Cluster) -> bool,
+) -> Result<()> {
+    loop {
+        match look(client, who, cluster) {
+            Ok(c) if another(&c) => return Ok(()),
+            Err(e) if e.code == NOT_FOUND => return Ok(()),
+            Ok(_) => {}
+            Err(e) if e.code == TRY_LATER => {}
+            Err(e) => {
+                return fail(
+                    e.code,
+                    format!(
+                        "{cluster} is being deleted, but the program cannot see when it is gone: {}",
+                        e.message
+                    ),
+                );
+            }
+        }
+        if Instant::now() >= end {
+            return fail(TRY_LATER, format!("{cluster} is still being deleted"));
         }
         sleep(POLL_CLUSTER);
     }
