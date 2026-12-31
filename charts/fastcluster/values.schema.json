@@ -83,7 +83,9 @@
       "description": "For a rehearsal of the end of clusters, on an installation for tests only. See the operation guide.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["lifetimeHourMinutes"],
+      "required": [
+        "lifetimeHourMinutes"
+      ],
       "properties": {
         "lifetimeHourMinutes": {
           "description": "Minutes that one hour of a lifetime lasts. 60 is normal.",
@@ -480,7 +482,9 @@
                 }
               },
               "if": {
-                "required": ["url"],
+                "required": [
+                  "url"
+                ],
                 "properties": {
                   "url": {
                     "minLength": 1
@@ -488,7 +492,9 @@
                 }
               },
               "then": {
-                "required": ["existingSecret"],
+                "required": [
+                  "existingSecret"
+                ],
                 "properties": {
                   "existingSecret": {
                     "minLength": 1
@@ -681,15 +687,18 @@
           "type": "boolean"
         },
         "support": {
+          "description": "Who helps. The console shows it wherever it says to ask an administrator, also before the sign-in.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "text": {
+              "description": "A short text, for example the name of a team or a chat channel.",
               "type": "string",
               "maxLength": 200,
               "pattern": "^[^\\n\\r]*$"
             },
             "url": {
+              "description": "A link that starts with `https://` or `mailto:`.",
               "type": "string",
               "maxLength": 500,
               "pattern": "^((https://|mailto:).+)?$"

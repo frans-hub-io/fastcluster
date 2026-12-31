@@ -1,12 +1,13 @@
 # Console: web UI, MCP server, sign-in and audit
 
 The console is where people, pipelines and agents get their clusters. The engine (operator and syncers) works without it, and
-stopping the console stops no virtual cluster.
+stopping the console stops no virtual cluster and none of its Pods. But `fastcluster` then gets no new credentials, so the `kubectl`
+of developers stops working within ten minutes.
 
 ## A day with the console
 
 **A person.** Ann opens the console, signs in with the account of the organisation and chooses **New cluster**: a team, a
-profile and a name. The page of the cluster says `Ready` after about a minute. **Connect** shows the commands: Ann runs
+profile and a name. The page of the cluster says `Ready` when it can be used. **Connect** shows the commands: Ann runs
 `fastcluster login` once a day, enters the code that it shows on the page `/login`, and `fastcluster kubeconfig shop` once for
 each cluster. From then on `kubectl` works as with any cluster, and Ann is its administrator. An `HTTPRoute` for
 `shop.apps.example.com` or `web--shop.apps.example.com` gives an application an address, and the page of the cluster has the
@@ -430,6 +431,9 @@ own access.
 | `hand_over_cluster` (name, team if it has none, and the name again as confirmation) | yes | `clusters:update`, `clusters:create` in the team |
 | `delete_cluster` (name, and the name again as confirmation) | yes | `clusters:delete` |
 | `get_kubeconfig` (no secret inside) | no | `clusters:connect` |
+
+A refusal is a result of the tool with `isError` and the same `code`, `message` and `details` as in REST. Only a call that fits no tool
+or has wrong arguments is an error of the protocol.
 
 An agent works inside the cluster with `kubectl`, the kubeconfig, a token in `FC_TOKEN` and the console in `FC_CONSOLE`. No tool returns a credential. There is no "run any command" tool. Text that comes from a
 virtual cluster is returned as data, shortened and marked as untrusted.

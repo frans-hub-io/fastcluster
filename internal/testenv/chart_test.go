@@ -146,6 +146,19 @@ func TestConsoleKnowsTheDomainOfApplications(t *testing.T) {
 	}
 }
 
+func TestConsoleKnowsWhoHelps(t *testing.T) {
+	const want = "support:\n      text: \"Platform team\"\n      url: \"https://help.example.com\""
+	if strings.Contains(consoleTemplate(t), "support:\n") {
+		t.Error("the configuration names helpers although the values name none")
+	}
+	if out := consoleTemplate(t, "console.support.text=Platform team", "console.support.url=https://help.example.com"); !strings.Contains(out, want) {
+		t.Errorf("the configuration has no %q", want)
+	}
+	if out, err := renderConsole(t, "console.support.url=http://help.example.com"); err == nil {
+		t.Errorf("a link without TLS is accepted:\n%s", out)
+	}
+}
+
 func TestChartRefusesAProfileThatTheInstallationCannotServe(t *testing.T) {
 	const gateway = "appGateway.listener=gateways/shared/apps,appGateway.domain=apps.example.com,appGateway.pods=gateways/app=proxy"
 	const profile = "console.profiles[0].name=p,console.profiles[0].maxAge=1d,console.profiles[0].egress.internet=true,console.profiles[0].budget.cpu=1,console.profiles[0].budget.memory=1Gi,console.profiles[0].budget.pods=1,console.profiles[0].budget.storage=1Gi,console.profiles[0].storageClasses[0].name=standard"
