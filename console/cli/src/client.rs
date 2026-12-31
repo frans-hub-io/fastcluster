@@ -12,7 +12,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body};
 
 use crate::failure::{
-    FORBIDDEN, Failure, NOT_FOUND, OTHER, Result, SIGN_IN, TRY_LATER, clean, fail,
+    FORBIDDEN, Failure, NOT_FOUND, OTHER, REFUSED, Result, SIGN_IN, TRY_LATER, clean, fail,
 };
 use crate::origin::Origin;
 use crate::store::Secret;
@@ -53,6 +53,15 @@ impl Answer {
 
     fn reason(&self) -> String {
         clean(self.text("message").unwrap_or("no reason given"))
+    }
+
+    /// How much of a limit is taken, when the console says so.
+    fn used(&self) -> String {
+        let detail = |k: &str| self.body.get("details")?.get(k)?.as_str().map(clean);
+        match (detail("limit"), detail("used"), detail("max")) {
+            (Some(limit), Some(used), Some(max)) => format!(" ({limit}: {used} of {max} used)"),
+            _ => String::new(),
+        }
     }
 }
 
@@ -220,6 +229,9 @@ impl Client {
                     a.reason()
                 ),
             ),
+            (409, Some("limit_exceeded"), _) => (REFUSED, format!("{}{}", a.reason(), a.used())),
+            (409, Some("name_taken" | "already_yours"), _) => (REFUSED, a.reason()),
+            (409, Some("kubeconfig_not_ready"), _) => (TRY_LATER, a.reason()),
             (_, Some(_), _) => (OTHER, a.reason()),
             (status, None, _) => (
                 OTHER,
@@ -321,6 +333,21 @@ mod tests {
             ),
             (502, Value::Null, Source::Login, TRY_LATER, "Try again soon"),
             (409, code("conflict"), Source::Login, OTHER, "reason"),
+            (
+                409,
+                json!({"code": "limit_exceeded", "message": "full", "details": {"limit": "cpu", "max": "4", "used": "3"}}),
+                Source::Login,
+                REFUSED,
+                "full (cpu: 3 of 4 used)",
+            ),
+            (409, code("name_taken"), Source::Login, REFUSED, "reason"),
+            (
+                409,
+                code("kubeconfig_not_ready"),
+                Source::Login,
+                TRY_LATER,
+                "reason",
+            ),
         ] {
             let f = refusal(status, body, source);
             assert_eq!(f.code, exit, "{status}: {}", f.message);

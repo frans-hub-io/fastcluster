@@ -128,9 +128,9 @@ async fn a_name_stays_with_its_last_owner_for_seven_days_on_every_replica() {
                 json!({"name": name, "profile": "small"}),
             )
             .await;
-        let e = &r.body["error"];
-        assert_eq!(e["data"]["code"], "name_taken", "{}", r.text);
-        assert!(e["data"]["details"]["freeAt"].is_string(), "{}", r.text);
+        let e = &r.body["result"]["structuredContent"];
+        assert_eq!(e["code"], "name_taken", "{}", r.text);
+        assert!(e["details"]["freeAt"].is_string(), "{}", r.text);
         assert!(!r.text.contains(&ann_name), "{}", r.text);
     }
 

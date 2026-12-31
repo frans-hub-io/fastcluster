@@ -19,25 +19,38 @@ team themselves, so to give `create` and `connect` they need the role `developer
 
 ![FastCluster robots: a robot of a team with its cluster and its token](assets/screens/robots.webp)
 
-The pipeline needs the programs `fastcluster` and `kubectl` and two variables. It does not run `login`.
+The pipeline needs the programs `fastcluster` and `kubectl` and two variables. It does not run `login`. Set `FC_CONSOLE` to
+`https://console.example.com` and `FC_TOKEN` to the token from the secret store. Then:
 
 ```sh
-export FC_CONSOLE=https://console.example.com
-export FC_TOKEN=...                # from the secret store
+set -eu
+trap 'fastcluster delete shop-ci --yes --wait || [ $? -eq 5 ]' EXIT
 
-fastcluster create shop-ci --team payments --profile pipeline --wait
+fastcluster create shop-ci --team payments --profile pipeline --reuse --wait
 fastcluster kubeconfig shop-ci
+timeout 120 sh -c 'until kubectl get --raw /readyz; do sleep 2; done'
 kubectl apply -f application.yaml
 kubectl rollout status deploy/web --timeout=180s
-curl --fail https://web--shop-ci.apps.example.com
-fastcluster delete shop-ci --yes
+curl --fail --retry 30 --retry-delay 2 --retry-all-errors https://web--shop-ci.apps.example.com
 ```
 
-- A new address can need a moment, so let the pipeline repeat the first request.
+- **It can run again.** With `--reuse` a cluster that a cancelled run left is taken when it has the same profile and team; if
+  not, the command says what differs. While an old cluster is still being deleted, `--wait` first waits until it is gone.
+- **It cleans up.** `trap` runs the deletion at the end, also after a failure, and the pipeline keeps the exit code of the failure.
+  Exit code 5 means that there is no cluster to delete. A run that is killed cleans nothing up; if your pipeline system has steps
+  that run in any case, put the deletion there instead.
+- **It starts clean only after a cleanup.** A cluster that is used again still has what the last run deployed. If that matters, run
+  `fastcluster delete shop-ci --yes --wait || [ $? -eq 5 ]` before `create` too.
+- **One run at a time for each name.** Two runs with the same name share one cluster, and the first to end deletes it. Let your
+  pipeline system run them one after the other, or give each of a few parallel runs its own name.
+- New addresses, of the cluster and of the application, can need a moment, so the recipe repeats the first request to each.
+- `fastcluster get shop-ci --output json` has the phase, the end and the addresses for a script, for example
+  `jq -r .applications.domain`.
 - The cluster belongs to the robot. The members of the team can connect to it as well, for example to look at a failure.
 - Use the same few names again and again. The name of a deleted cluster stays reserved for the robot for seven days, and one robot
   holds at most 200 of them, see [limits](limits.md#for-pipelines).
-- The [exit codes](console.md#the-program-fastcluster) say whether to sign in, to ask for a right or to try again.
+- The [exit codes](console.md#the-program-fastcluster) tell apart what to do: sign in, ask for a right, try again later (6), or
+  make room or choose another name (7).
 
 ## An agent over MCP
 
@@ -88,6 +101,10 @@ What an agent does from the task to the result:
 | Deploy and look, with `kubectl` and that kubeconfig | None: `kubectl` runs `fastcluster`, which needs `FC_CONSOLE` and `FC_TOKEN` |
 | Read the address of the application | `get_cluster` |
 | Give the cluster to the team | `hand_over_cluster` with the name again as `confirm` |
+
+When the console refuses something, the answer of the tool has `isError` and, as `structuredContent` and as text, the same
+`code`, `message` and `details` as the REST API, for example `limit_exceeded` with the limit and what is used, or `name_taken`
+with the time from which the name is free. Only a call that fits no tool or has wrong arguments is an error of the protocol.
 
 No tool returns a credential or runs a command. Text that comes from inside a cluster, the addresses included, is marked as
 `untrusted`. [Console, REST and MCP](console.md#6-mcp) lists every tool and the permission that it needs.

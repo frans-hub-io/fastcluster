@@ -148,14 +148,18 @@ async fn every_cell_of_the_rules_holds_over_rest_and_mcp() {
                             args["confirm"] = json!(name);
                         }
                         let r = app.mcp(token, tool, args).await;
-                        let code = &r.body["error"]["data"]["code"];
+                        let code = &r.body["result"]["structuredContent"]["code"];
                         let refusal = match want[i] {
                             404 => json!("not_found"),
                             403 => json!("forbidden"),
                             _ => Value::Null,
                         };
                         assert_eq!(*code, refusal, "{cell}: {}", r.text);
-                        assert_eq!(r.body["result"].is_object(), want[i] < 300, "{cell}");
+                        assert_eq!(
+                            r.body["result"]["isError"] == true,
+                            want[i] >= 300,
+                            "{cell}"
+                        );
                         continue;
                     }
                     let r = match tool {
@@ -410,14 +414,14 @@ async fn after_a_hand_over_the_old_owner_is_refused_and_the_new_one_connects() {
         .mcp(&agent, tool, json!({"name": second, "confirm": "x"}))
         .await;
     assert_eq!(
-        r.body["error"]["data"]["code"], "confirmation_mismatch",
+        r.body["result"]["structuredContent"]["code"], "confirmation_mismatch",
         "{}",
         r.text
     );
     let args = json!({"name": second, "confirm": second});
     let r = app.mcp(&weak, tool, args.clone()).await;
     assert_eq!(
-        r.body["error"]["data"]["code"], "owner_not_allowed",
+        r.body["result"]["structuredContent"]["code"], "owner_not_allowed",
         "{}",
         r.text
     );
@@ -547,7 +551,7 @@ async fn a_robot_works_with_its_own_clusters_and_nothing_else() {
     );
     let r = app.mcp(ci, "create_cluster", args).await;
     assert_eq!(
-        r.body["error"]["data"]["code"], "already_yours",
+        r.body["result"]["structuredContent"]["code"], "already_yours",
         "{}",
         r.text
     );

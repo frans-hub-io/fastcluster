@@ -31,15 +31,16 @@ kubectl get pods
 ```
 
 - `login` shows a code that you enter in the browser. It lasts 12 hours.
-- `create` asks for `--profile` when there are several, and for `--team` when your administrator wants one. The page **New cluster** of the
-  console lists both.
+- `create` needs `--profile` when there are several, and `--team` when your administrator wants one. Without them it ends and names
+  the choices.
+- `fastcluster list` and `fastcluster get demo` show state, addresses and end, with `--output json` for scripts.
 - The kubeconfig has no secret. `kubectl` runs `fastcluster` for a credential that lasts ten minutes, so the program must be
   in the `PATH`.
 - Replace `demo` and `apps.example.com` in [the example application](examples/application.yaml) with the name of your cluster and the domain
   on its page. The application then answers at `https://web--demo.apps.example.com`. The parent of the route is always `shared` in the
   namespace `fastcluster`. You do not find either of them in your cluster; they stand for the Gateway of the installation.
 
-A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`. An agent uses the MCP server at `/mcp` of the console.
+A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`; [the recipe](docs/pipelines-and-agents.md) can run again and again. An agent uses the MCP server at `/mcp` of the console.
 
 [Install the program](docs/releases.md#install-the-program) for Linux, macOS or Windows, or build it with Rust 1.99:
 

@@ -5,6 +5,7 @@ SHOP=shop
 BUILD=shop-ci
 REVIEW=shop-review
 NOTES=notes
+RUN=shop-run
 NS=day
 PEOPLE=(ann:payments cleo:payments lea:payments,payments-leads ada:platform)
 PORTS=(18452 18453)
@@ -254,6 +255,29 @@ check "and of $SHOP" long_wait value_is true message "$SHOP" cluster.expired Idl
 check "and of $REVIEW" long_wait value_is true message "$REVIEW" cluster.expired Idle null
 check "an application of a deleted cluster does not answer" value_is 404 web -o /dev/null -w '%{http_code}' "https://web--$SHOP.$APPS/"
 check "the cluster that somebody has is still there" use cleo "$NOTES"
+
+section "a pipeline runs again and again"
+TOKEN=$ROBOT
+make_run() { as token fastcluster create "$RUN" --profile pipeline --team payments "$@"; }
+clean_up() { as token fastcluster delete "$RUN" --yes --wait; }
+of_run() { as token fastcluster get "$RUN" --output json | jq -r "$1"; }
+answering() { as token fastcluster kubeconfig "$RUN" && eventually kube token "$RUN" get --raw /readyz; }
+check "the first run creates its cluster" make_run --reuse --wait
+check "kubectl connects" answering
+UID_OF_RUN=$(kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}')
+check "a script reads its state and domain" value_is "Ready $APPS" of_run '"\(.phase) \(.applications.domain)"'
+check "after a cancelled run the next one takes the same cluster" make_run --reuse --wait
+check "which is still the first one" value_is "$UID_OF_RUN" kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}'
+check "without --reuse the name is refused" exits 7 make_run
+check "another profile too" exits 7 as token fastcluster create "$RUN" --profile day --team payments --reuse
+check "a deletion starts" as token fastcluster delete "$RUN" --yes
+check "and a run waits for its end and gets a new cluster" make_run --reuse --wait
+refute_uid() { value_is "$UID_OF_RUN" kubectl get vc "$RUN" -o jsonpath='{.metadata.uid}'; }
+check "with another UID" refute refute_uid
+check "kubectl connects to that one" answering
+check "the cleanup waits until it is gone" clean_up
+check "with its namespaces" no_namespaces "$RUN"
+check "a second cleanup finds nothing" exits 5 clean_up
 
 section "the last credential of ann"
 while ((SECONDS < LAST + 610)); do sleep 5; done
