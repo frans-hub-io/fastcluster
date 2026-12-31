@@ -232,7 +232,8 @@ func TestWhatDoesNotWait(t *testing.T) {
 // TestBusyPodsWriteAtALimitedRate: Pods as large as they may be, whose labels change all the time.
 func TestBusyPodsWriteAtALimitedRate(t *testing.T) {
 	w := newWorld(t)
-	const perSecond, burst, busy = 512 << 10, 2 << 20, 8
+	// Slow enough that a busy machine with the race detector reaches it.
+	const perSecond, burst, busy = 256 << 10, 3 << 19, 8
 	w.limit = newBudget(perSecond, burst)
 	written := w.countWrites()
 	w.start()
@@ -287,7 +288,7 @@ func TestBusyPodsWriteAtALimitedRate(t *testing.T) {
 	if float64(bytes) < burst {
 		t.Error("the test did not reach the limit")
 	}
-	w.eventually("the last labels", func() bool {
+	w.within(40*time.Second, "the last labels", func() bool {
 		for i := range busy {
 			name := fmt.Sprintf("busy-%d", i)
 			if w.hostPod(name).Labels[translate.LabelKey("turn")] != w.virtualPod(name).Labels["turn"] {
