@@ -26,7 +26,7 @@ docker push registry.example.com/fastcluster-console:dev
 | Helm 3 or newer and `kubectl` | The installation |
 
 Without the console you need only the first two: an administrator then makes clusters with `kubectl`, see
-[the README](../README.md).
+[the README](https://github.com/frans-hub-io/fastcluster/blob/main/README.md).
 
 ## 2. The Gateway
 
@@ -69,7 +69,7 @@ spec:
 Some Gateways, Traefik among them, want the port on which the proxy itself listens, for example 8443, in place of 443. The people
 outside need port 443: the kubeconfig and the links in the console have no other port.
 
-Limit what the Gateway can reach with the policy in [examples/gateway-egress.yaml](../examples/gateway-egress.yaml), and check
+Limit what the Gateway can reach with the policy in [examples/gateway-egress.yaml](https://github.com/frans-hub-io/fastcluster/blob/main/examples/gateway-egress.yaml), and check
 it as [host-requirements.md](host-requirements.md) describes. The policy also lets the Gateway reach the console; take
 that rule out when the console has another way.
 
@@ -168,7 +168,7 @@ What people get wrong most often:
   somebody who leads and works is in both groups.
 - **Setting `console.profiles` replaces the profile of the chart** and does not add to it. The same holds for every list.
 
-[console/README.md](../console/README.md) explains every setting of the console.
+[Settings of the console](console-settings.md) explains every setting of the console.
 
 ## 6. Install and check
 
@@ -202,7 +202,7 @@ kubectl get nodes
 |---|---|
 | `kubectl get virtualcluster demo -o wide` on the host | `Ready` |
 | `kubectl get virtualcluster demo -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'` | `RoutingReady` and `EgressApplied` are `True`; `SyncPaused` is not |
-| The commands of [the README](../README.md) that deploy an application | It answers at `https://web--demo.apps.example.com`, and the page of the cluster has the link |
+| The commands of [the README](https://github.com/frans-hub-io/fastcluster/blob/main/README.md) that deploy an application | It answers at `https://web--demo.apps.example.com`, and the page of the cluster has the link |
 | A Pod in each of two clusters | They do not reach each other, see [host-requirements.md](host-requirements.md) |
 
 `vc` is only a short name: `kubectl get vc` and `kubectl get virtualcluster` are the same. If another product on the host uses

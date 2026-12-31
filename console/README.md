@@ -21,6 +21,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 
 ## Configuration
 
+<!-- --8<-- [start:settings] -->
 | Key | Default | Meaning |
 |---|---|---|
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
@@ -77,6 +78,7 @@ gaining rights. A token of a robot acts in the team of the robot, whoever create
 
 The admission policy of the chart limits `patch` to the annotation `fastcluster.franshub.io/last-activity`, `spec.owner`, and
 `spec.team` where it is missing.
+<!-- --8<-- [end:settings] -->
 
 ## Test
 

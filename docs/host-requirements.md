@@ -122,7 +122,7 @@ namespaces with the Pods of developers have the label `fastcluster.franshub.io/w
 also connects to the virtual API servers: Pods with `fastcluster.franshub.io/component: apiserver` in namespaces with
 `fastcluster.franshub.io/system: "true"`, TCP port 6443. The example allows both, and the console on the same Gateway; leave out the rules that you do not need. A Gateway that also serves
 applications outside the clusters needs their namespaces as well; a Gateway of its own for the clusters is simpler.
-[examples/gateway-egress.yaml](../examples/gateway-egress.yaml) is a policy for Cilium and Traefik; change the namespace and the labels to those of
+[examples/gateway-egress.yaml](https://github.com/frans-hub-io/fastcluster/blob/main/examples/gateway-egress.yaml) is a policy for Cilium and Traefik; change the namespace and the labels to those of
 your Gateway. The end-to-end tests use this file.
 
 To check it, start a Pod in the namespace of the Gateway with exactly the labels of `appGateway.pods` and no others. Let it connect to

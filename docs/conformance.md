@@ -23,7 +23,7 @@ test/conformance/run.sh parallel results
 ```
 
 The script writes the JUnit report and the log into the directory and compares the result with
-[test/conformance/known.txt](../test/conformance/known.txt), the list of known failures with their reasons. It fails when another
+[test/conformance/known.txt](https://github.com/frans-hub-io/fastcluster/blob/main/test/conformance/known.txt), the list of known failures with their reasons. It fails when another
 test fails. In GitHub Actions the workflow `conformance` runs it for a pull request that gets the label `conformance`; it takes about
 an hour and is not part of every push.
 

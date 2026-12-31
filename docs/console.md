@@ -469,6 +469,8 @@ export. Section 11 describes them where they would belong and marks them as defe
 
 Three levels, one page **Usage**, the same numbers everywhere (interface, REST, MCP, metrics).
 
+![FastCluster usage of a team: the quota, what is granted and used, and the members with clusters](assets/screens/usage.webp)
+
 **Deferred**, described below but not built: other limits than those of the configuration (set by an administrator in the
 interface and stored in PostgreSQL), requests for more and their approval, history, CSV export.
 

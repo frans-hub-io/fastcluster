@@ -8,6 +8,8 @@ release. A whole day of use, from the first sign-in to the end of the clusters, 
 upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
 [docs/conformance.md](docs/conformance.md) has the result and every known failure.
 
+![FastCluster console: the clusters of a developer and of the team, with state, owner, budget, use and end](docs/assets/screens/clusters.webp)
+
 ## What you get
 
 - **For a developer:** a cluster in about a minute, with Pods, Services, volumes, custom resources, webhooks and operators, and
@@ -53,6 +55,7 @@ cargo install --locked --path console/cli
 
 ## How it works
 
+<!-- --8<-- [start:how] -->
 One object describes a cluster. The console writes it, or an administrator with `kubectl`:
 
 ```yaml
@@ -78,6 +81,7 @@ The operator then makes two host namespaces:
 
 The syncer copies Pods, Services, volumes and routes to the host, where the scheduler and the nodes of the host run them. The developer
 has no rights there.
+<!-- --8<-- [end:how] -->
 
 ## Try it without the console
 
@@ -112,14 +116,15 @@ kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-serve
 
 | For | Read |
 |---|---|
-| People who use a cluster | This page, and [the console](docs/console.md) |
+| People who use a cluster | [Your first cluster](docs/first-cluster.md), [pipelines and agents](docs/pipelines-and-agents.md), [the console](docs/console.md) |
 | Administrators | [Installation](docs/install.md), [host requirements](docs/host-requirements.md), [operation, upgrades and backup](docs/operations.md), [settings of the console](console/README.md) |
 | Everybody, before a decision | [What is not supported](docs/limits.md), [conformance](docs/conformance.md) |
-| People who change FastCluster | [The design](docs/design.md) |
+| People who change FastCluster | [The design](docs/design.md), [changelog](CHANGELOG.md) |
 
 ## Development
 
-`make vet`, `make test` (unit and envtest) and `make lint-chart`. The scripts in `test/e2e` need the kind cluster;
+`make vet`, `make test` (unit and envtest) and `make lint-chart`. `mkdocs build --strict` builds the site from `docs/`, with the packages
+of `.github/requirements/docs.txt`. The scripts in `test/e2e` need the kind cluster;
 `test/e2e/day.sh` walks a whole day as a person, a robot and an agent. It runs for every pull request on host Kubernetes 1.37, and
 with the label `host-1.36` on 1.36.
 

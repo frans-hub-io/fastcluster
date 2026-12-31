@@ -38,3 +38,5 @@ bin/
 /console/target/
 /console/ui/node_modules/
 /console/ui/dist/
+/site/
+__pycache__/
