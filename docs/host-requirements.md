@@ -158,7 +158,8 @@ These hold when `apiGateway` is set. Section 19 of the design describes the feat
 | Only administrators can change `VirtualCluster` objects, the namespace of the operator and the namespaces `vc-*` | `kubectl auth can-i update virtualclusters --as=<user>` |
 
 **Deletion of a cluster.** The Pods get 30 seconds to stop, so it usually takes a minute or two. Pods that were stopping before finish in the
-time that they had, which is at most one hour.
+time that they had, which is at most one hour. A Pod on a node that does not answer holds the deletion until the node is back or removed
+from the host cluster. The condition `Ready` of the `VirtualCluster` names the Pods that the deletion waits for.
 
 **Before an upgrade.** A Pod can ask for at most one hour to stop, in `terminationGracePeriodSeconds` of the Pod and of its probes. A Pod
 of an earlier version that asks for more keeps running after the upgrade, but its ServiceAccount token is not renewed, changes of its

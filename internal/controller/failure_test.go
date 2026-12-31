@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -79,21 +80,28 @@ func crashing(t *testing.T, writes int) (h *harness, left *int) {
 
 // TestOperatorCrashAfterEveryWrite creates and deletes a cluster while the process ends after the n-th write, for every n.
 func TestOperatorCrashAfterEveryWrite(t *testing.T) {
+	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Delete, v1alpha1.Retain} {
+		t.Run(string(policy), func(t *testing.T) { crashEverywhere(t, policy) })
+	}
+}
+
+func crashEverywhere(t *testing.T, policy v1alpha1.RetentionPolicy) {
 	const enough = 200
 	for n, finished := 0, false; !finished; n++ {
 		if n == enough {
 			t.Fatal("the scenario never ends")
 		}
-		name := fmt.Sprintf("crash-%d", n)
+		name := fmt.Sprintf("crash-%s-%d", strings.ToLower(string(policy)), n)
+		workload := names.WorkloadNamespace(name)
 		vc := cluster(name)
-		vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Delete
+		vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
 		newHarness(t).create(vc)
 		first, left := crashing(t, n)
 		err := first.reconcile(name)
 		if err != nil && !errors.Is(err, errCrash) {
 			t.Fatalf("write %d: %v", n, err)
 		}
-		finished = err == nil && *left > 0
+		created := err == nil && *left > 0
 
 		second := newHarness(t)
 		second.ready(name)
@@ -101,11 +109,20 @@ func TestOperatorCrashAfterEveryWrite(t *testing.T) {
 		if err := second.slowPod(api, name, "app"); err != nil {
 			t.Fatalf("write %d: %v", n, err)
 		}
+		if policy == v1alpha1.Retain {
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
+			}}
+			if err := api.Create(t.Context(), claim); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		if err := api.Delete(t.Context(), vc); err != nil {
 			t.Fatal(err)
 		}
-		app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: names.WorkloadNamespace(name), Name: "app"}}
+		app := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "app"}}
 		// The kubelet removes the Pod when it has stopped.
 		kubelet := func(h *harness) bool {
 			err := api.Get(t.Context(), client.ObjectKeyFromObject(app), app)
@@ -118,31 +135,57 @@ func TestOperatorCrashAfterEveryWrite(t *testing.T) {
 			}
 			return apierrors.IsNotFound(err)
 		}
-		third, left := crashing(t, n)
-		for err = nil; err == nil && *left > 0; {
-			before := *left
-			if err = third.reconcile(name); err != nil && !errors.Is(err, errCrash) {
-				t.Fatalf("deletion, write %d: %v", n, err)
-			}
-			if *left == before {
-				break // Everything is deleted, and the namespaces wait for their controller.
-			}
-			kubelet(third)
-		}
-		fourth := newHarness(t)
-		for range 3 {
-			fourth.mustReconcile(name)
-			kubelet(fourth)
-		}
-		for _, namespace := range []string{names.WorkloadNamespace(name), names.SystemNamespace(name)} {
+		done := func(namespace string) bool {
 			ns := &corev1.Namespace{}
-			fourth.get(ns, "", namespace)
-			if ns.DeletionTimestamp.IsZero() {
-				t.Errorf("write %d: %s is not deleted", n, namespace)
+			second.get(ns, "", namespace)
+			if policy == v1alpha1.Retain {
+				return ns.DeletionTimestamp.IsZero() && ns.Labels[names.LabelRetained] == "true"
+			}
+			return !ns.DeletionTimestamp.IsZero()
+		}
+		look := func(h *harness) error {
+			if done(workload) && done(names.SystemNamespace(name)) {
+				return nil // The namespaces wait for their controller, or the cluster is gone.
+			}
+			err := h.reconcile(name)
+			h.later()
+			kubelet(h)
+			return err
+		}
+		third, left := crashing(t, n)
+		for range 5 {
+			if err = look(third); err != nil {
+				break
+			}
+		}
+		if err != nil && !errors.Is(err, errCrash) {
+			t.Fatalf("deletion, write %d: %v", n, err)
+		}
+		finished = created && err == nil && *left > 0
+		fourth := newHarness(t)
+		fourth.now = third.now
+		for range 5 {
+			if err := look(fourth); err != nil {
+				t.Fatalf("after write %d: %v", n, err)
+			}
+		}
+		for _, namespace := range []string{workload, names.SystemNamespace(name)} {
+			if !done(namespace) {
+				t.Errorf("write %d: %s is not finished", n, namespace)
 			}
 		}
 		if !kubelet(fourth) {
 			t.Errorf("write %d: the Pod is not stopped", n)
+		}
+		if policy == v1alpha1.Retain {
+			if err := fourth.reconcile(name); err != nil {
+				t.Fatal(err)
+			}
+			if err := api.Get(t.Context(), client.ObjectKeyFromObject(vc), vc); !apierrors.IsNotFound(err) {
+				t.Errorf("write %d: the cluster is still there: %v", n, err)
+			}
+			fourth.get(&corev1.PersistentVolumeClaim{}, workload, "data")
+			fourth.get(&corev1.PersistentVolumeClaim{}, names.SystemNamespace(name), names.StatePVC)
 		}
 	}
 }
@@ -203,6 +246,7 @@ func TestChangesWhileTheOperatorIsAway(t *testing.T) {
 		}
 	}
 	next.mustReconcile("away-deleted")
+	next.later()
 	next.mustReconcile("away-deleted")
 	ns := &corev1.Namespace{}
 	if next.get(ns, "", names.WorkloadNamespace("away-deleted")); ns.DeletionTimestamp.IsZero() {

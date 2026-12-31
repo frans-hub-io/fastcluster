@@ -54,6 +54,9 @@ func (h *harness) stops(cluster, name string) {
 	}
 }
 
+// later moves the clock past the time that a deletion leaves to requests of the syncer.
+func (h *harness) later() { h.now = h.now.Add(revokeWait) }
+
 func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
 		t.Run(string(policy), func(t *testing.T) {
@@ -104,6 +107,7 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 				t.Error("the namespace goes before the syncer has lost its rights for certain")
 			}
 			h.mustSlowPod(name, "in-between")
+			h.later()
 			h.mustReconcile(name)
 			h.stops(name, "in-between")
 			h.get(ns, "", workload)
@@ -127,6 +131,89 @@ func TestSlowPodsDoNotDelayTheDeletion(t *testing.T) {
 	}
 }
 
+// TestDeletionWaitsAfterTheSyncer looks again at once, as the operator does when it sees that the binding of the syncer is
+// gone, and with another process of the operator.
+func TestDeletionWaitsAfterTheSyncer(t *testing.T) {
+	for _, policy := range []v1alpha1.RetentionPolicy{v1alpha1.Retain, v1alpha1.Delete} {
+		t.Run(string(policy), func(t *testing.T) {
+			h := newHarness(t)
+			vc := cluster("pause-" + strings.ToLower(string(policy)))
+			vc.Spec.DeletionPolicy.PersistentVolumeClaims = policy
+			h.create(vc)
+			h.ready(vc.Name)
+			workload := names.WorkloadNamespace(vc.Name)
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: "data"}, Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
+			}}
+			if err := api.Create(t.Context(), claim); err != nil {
+				t.Fatal(err)
+			}
+			if err := api.Delete(t.Context(), vc); err != nil {
+				t.Fatal(err)
+			}
+			h.mustReconcile(vc.Name)
+			began := h.now
+			ns := &corev1.Namespace{}
+			for _, after := range []time.Duration{0, time.Second, revokeWait - time.Millisecond} {
+				h = newHarness(t)
+				h.now = began.Add(after)
+				seen := h.mustReconcile(vc.Name)
+				h.get(ns, "", workload)
+				if !ns.DeletionTimestamp.IsZero() || ns.Labels[names.LabelRetained] == "true" {
+					t.Fatalf("the namespace is finished %s after the syncer lost its rights", after)
+				}
+				message := meta.FindStatusCondition(seen.Status.Conditions, v1alpha1.ConditionReady).Message
+				if !strings.Contains(message, "namespace "+workload+": the rights of the syncer end") {
+					t.Errorf("the condition says %q", message)
+				}
+			}
+			h.now = began.Add(revokeWait)
+			if err := h.reconcile(vc.Name); err != nil {
+				t.Fatal(err)
+			}
+			h.get(ns, "", workload)
+			if deleted, retained := !ns.DeletionTimestamp.IsZero(), ns.Labels[names.LabelRetained] == "true"; deleted != (policy == v1alpha1.Delete) || retained == deleted {
+				t.Errorf("deleted %v, retained %v", deleted, retained)
+			}
+			if _, kept := ns.Annotations[names.AnnotationSyncerRevoked]; kept && policy == v1alpha1.Retain {
+				t.Error("the retained namespace keeps the time")
+			}
+		})
+	}
+}
+
+func TestDeletionSaysWhatItWaitsFor(t *testing.T) {
+	h := newHarness(t)
+	vc := cluster("says")
+	vc.Spec.DeletionPolicy.PersistentVolumeClaims = v1alpha1.Delete
+	h.create(vc)
+	h.ready(vc.Name)
+	workload := names.WorkloadNamespace(vc.Name)
+	for _, pod := range []string{"a", "b", "c", "d"} {
+		h.mustSlowPod(vc.Name, pod)
+	}
+	if err := api.Delete(t.Context(), vc); err != nil {
+		t.Fatal(err)
+	}
+	h.mustReconcile(vc.Name)
+	h.later()
+	message := func() string {
+		return meta.FindStatusCondition(h.mustReconcile(vc.Name).Status.Conditions, v1alpha1.ConditionReady).Message
+	}
+	if got, want := message(), "namespace "+workload+": Pods are stopping: a, b, c and more"; !strings.HasSuffix(got, want) {
+		t.Errorf("the condition says %q, want %q", got, want)
+	}
+	for _, pod := range []string{"a", "b"} {
+		if err := api.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: workload, Name: pod}}, client.GracePeriodSeconds(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := message(), "Pods are stopping: c, d"; !strings.HasSuffix(got, want) {
+		t.Errorf("the condition says %q, want %q", got, want)
+	}
+}
+
 // TestRetainedNamespaceHasNoPods has a Pod that appears just after the first look of the operator at a deleted cluster. The
 // namespace is retained when this Pod has stopped too.
 func TestRetainedNamespaceHasNoPods(t *testing.T) {
@@ -147,6 +234,7 @@ func TestRetainedNamespaceHasNoPods(t *testing.T) {
 	}
 	h.mustReconcile(vc.Name)
 	h.mustSlowPod(vc.Name, "last")
+	h.later()
 	for range 2 {
 		h.mustReconcile(vc.Name)
 		h.stops(vc.Name, "last")

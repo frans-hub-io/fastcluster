@@ -439,6 +439,7 @@ func TestRetainedNamespaceHasNoRoutes(t *testing.T) {
 		if err := h.reconcile(vc.Name); err != nil {
 			t.Fatal(err)
 		}
+		h.later()
 	}
 	ns := &corev1.Namespace{}
 	h.get(ns, "", workload)
