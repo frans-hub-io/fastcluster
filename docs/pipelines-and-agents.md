@@ -24,10 +24,11 @@ The pipeline needs the programs `fastcluster` and `kubectl` and two variables. I
 
 ```sh
 set -eu
+fastcluster create shop-ci --team payments --profile pipeline --reuse
 trap 'fastcluster delete shop-ci --yes --wait || [ $? -eq 5 ]' EXIT
+trap 'exit 1' INT TERM
 
-fastcluster create shop-ci --team payments --profile pipeline --reuse --wait
-fastcluster kubeconfig shop-ci
+fastcluster kubeconfig shop-ci --wait
 timeout 120 sh -c 'until kubectl get --raw /readyz; do sleep 2; done'
 kubectl apply -f application.yaml
 kubectl rollout status deploy/web --timeout=180s
@@ -35,10 +36,15 @@ curl --fail --retry 30 --retry-delay 2 --retry-all-errors https://web--shop-ci.a
 ```
 
 - **It can run again.** With `--reuse` a cluster that a cancelled run left is taken when it has the same profile and team; if
-  not, the command says what differs. While an old cluster is still being deleted, `--wait` first waits until it is gone.
-- **It cleans up.** `trap` runs the deletion at the end, also after a failure, and the pipeline keeps the exit code of the failure.
-  Exit code 5 means that there is no cluster to delete. A run that is killed cleans nothing up; if your pipeline system has steps
-  that run in any case, put the deletion there instead.
+  not, the command says what differs. While an old cluster is still being deleted, `--reuse` first waits until it is gone.
+- **It takes no cluster that is of no use.** `--reuse` ends with exit code 7, and says what to do, when the cluster is `Blocked` or
+  paused, or ends in less than an hour (for a cluster that lives less than two hours, half of its life). When it ends only because
+  nobody uses it, five minutes are enough, because the first `kubectl` command moves that end.
+- **It cleans up.** The first `trap` runs the deletion at the end, also after a failure or when the cluster does not become ready,
+  and the pipeline keeps the exit code of the failure. Exit code 5 means that there is no cluster to delete. The second one makes a
+  cancelled run clean up too. Both come after `create`, so a run deletes nothing when it did not get the cluster. A run that is
+  killed at once (`SIGKILL`) cleans nothing up; if your pipeline system has steps that run in any case, put the deletion there, only
+  for runs whose `create` succeeded.
 - **It starts clean only after a cleanup.** A cluster that is used again still has what the last run deployed. If that matters, run
   `fastcluster delete shop-ci --yes --wait || [ $? -eq 5 ]` before `create` too.
 - **One run at a time for each name.** Two runs with the same name share one cluster, and the first to end deletes it. Let your

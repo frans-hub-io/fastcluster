@@ -481,17 +481,42 @@ async fn robot_tokens_end_three_days_after_a_refusal_of_their_maker() {
         "the time was extended"
     );
 
+    // A refusal for another reason names the time that runs already.
+    app.idp.change(|d| d.fails = Some((400, "invalid_scope")));
+    app.sql("update console_people set refresh_token = coalesce(refresh_token, 'spent'), tried_at = null where robots_until is not null")
+        .await;
+    assert_eq!(code(&me(&app, &gone_cookie).await), "sign_in_again");
+    app.idp.change(|d| d.fails = None);
+    let events = event_about(&app, "auth.unconfirmed", &gone).await;
+    assert_eq!(events.len(), 3);
+    let another = events
+        .iter()
+        .find(|e| e["detail"]["reason"] == "invalid_scope");
+    let detail = &another.unwrap()["detail"];
+    assert!(detail["robotTokensUntil"].is_string(), "{detail}");
+    assert_eq!(detail["robotTokens"].as_array().unwrap().len(), 1);
+
     // Two came back, one with the browser and one with a new token of the provider. Then the time of all but one is over.
     app.idp.sign_in(&app, &back, LEAD).await;
     app.sql("update console_access_ended set at = at - interval '1 hour'")
         .await;
     assert_eq!(status(&app, &app.idp.jwt(&bearer, LEAD)).await, 200);
+    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
+    for name in [&back, &bearer] {
+        let ends: bool = sqlx::query_scalar(
+            "select robots_until is not null from console_people where name = $1",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!ends, "a confirmation clears the time");
+    }
     let id = format!(
         "update console_people set robots_until = now() - interval '1 minute' where robots_until is not null and name <> '{away}'"
     );
     app.sql(id.leak()).await;
     // One more comes back at the same moment: the row is locked by the sign-in when the time is over.
-    let pool = sqlx::PgPool::connect(&app.database).await.unwrap();
     let mut signing_in = pool.begin().await.unwrap();
     sqlx::query("update console_people set confirmed_at = now() where name = $1")
         .bind(&late)
@@ -555,8 +580,12 @@ async fn a_failure_of_the_provider_gives_robot_tokens_no_end() {
         app.idp.change(|d| d.fails = None);
         cookie = app.idp.sign_in(&app, &lea, LEAD).await;
     }
-    for event in event_about(&app, "auth.unconfirmed", &lea).await {
-        assert_eq!(event["detail"]["robotTokensUntil"], Value::Null, "{event}");
+    let events = event_about(&app, "auth.unconfirmed", &lea).await;
+    assert!(!events.is_empty());
+    for event in events {
+        let detail = &event["detail"];
+        assert_eq!(detail["robotTokensUntil"], Value::Null, "{event}");
+        assert_eq!(detail["robotTokens"][0]["robot"]["name"], "ci", "{event}");
     }
 }
 

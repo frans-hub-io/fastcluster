@@ -9,6 +9,10 @@ use crate::failure::plain;
 const WIDTH: usize = 80;
 /// Where the values of `get` start.
 const INDENT: usize = 14;
+/// `create --reuse` leaves a cluster alone that ends sooner than this, in seconds. The first command of kubectl moves an
+/// end for idleness, so that one needs less.
+const LEAST: i64 = 60 * 60;
+const LEAST_IDLE: i64 = 5 * 60;
 /// The conditions that say something to a user of a cluster, and the status that they have when all is well.
 const CONDITIONS: [(&str, &str); 7] = [
     ("Ready", "True"),
@@ -96,6 +100,39 @@ impl Cluster {
 
     pub fn blocked(&self) -> bool {
         self.phase.as_deref() == Some("Blocked")
+    }
+
+    /// Why the cluster does not work before somebody does something about it. One that only does not answer can come back.
+    pub fn stuck(&self) -> Option<String> {
+        let paused = self.condition("SyncPaused");
+        if let Some(c) = paused.filter(|c| c.status == "True") {
+            let message: String = c.message.chars().take(300).collect();
+            return Some(format!(
+                "is paused: {message}. An administrator has to look at it; do not delete it before its data is safe"
+            ));
+        }
+        self.blocked().then(|| {
+            format!(
+                "cannot start: {}. To give it up, run: fastcluster delete {} --wait",
+                self.why(),
+                self.name
+            )
+        })
+    }
+
+    /// Whether too little time is left to begin something in this cluster. One with a short life needs half of it.
+    pub fn ends_soon(&self, now: i64) -> bool {
+        let Some(at) = self.expires_at.as_deref().and_then(unix) else {
+            return false;
+        };
+        let least = if self.idle() { LEAST_IDLE } else { LEAST };
+        let half = self.created().map_or(least, |from| (at - from) / 2);
+        at - now < least.min(half)
+    }
+
+    /// Whether use moves the end.
+    pub fn idle(&self) -> bool {
+        self.expiry_reason.as_deref() == Some("Idle")
     }
 
     fn state(&self) -> &str {
@@ -328,6 +365,27 @@ mod tests {
         let robot = cluster(json!({"ownerKind": "Robot"}));
         assert_eq!(robot.differs("small", None), None);
         assert!(robot.differs("small", Some("ship")).is_some());
+    }
+
+    #[test]
+    fn a_cluster_is_used_again_only_with_time_left() {
+        let c = |reason: &str, created: &str| {
+            cluster(
+                json!({"createdAt": created, "expiresAt": "1970-01-08T00:00:00Z", "expiryReason": reason}),
+            )
+        };
+        let end = 7 * 86_400;
+        let old = "1970-01-01T00:00:00Z";
+        for (c, least) in [
+            (c("MaxAge", old), 3600),
+            (c("Idle", old), 300),
+            (c("MaxAge", "1970-01-07T23:47:00Z"), 390),
+        ] {
+            assert!(!c.ends_soon(end - least), "{least}");
+            assert!(c.ends_soon(end - least + 1), "{least}");
+            assert!(c.ends_soon(end + 1), "{least}");
+        }
+        assert!(!cluster(json!({"expiresAt": null})).ends_soon(end));
     }
 
     #[test]

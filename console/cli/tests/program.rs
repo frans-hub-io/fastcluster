@@ -478,11 +478,8 @@ fn a_create_waits_for_the_end_of_the_old_cluster() {
     let (origin, _) = console(vec![(POST, vec![("409 Conflict", already_yours(true))])]);
     let env = token_for(&origin);
     refused(&run(&CREATE, &env), 6, "still being deleted");
-    refused(
-        &run(&[&CREATE[..], &["--reuse"]].concat(), &env),
-        6,
-        "--wait",
-    );
+    let short = [&CREATE[..], &["--timeout", "1"]].concat();
+    refused(&run(&short, &env), 2, "--reuse|--wait");
 
     let answers = vec![
         (
@@ -508,15 +505,98 @@ fn a_create_waits_for_the_end_of_the_old_cluster() {
     assert_eq!(done.status.code(), Some(0), "{}", told(&done));
     assert_eq!((count(&seen, POST), count(&seen, GET)), (2, 4));
 
-    let (origin, _) = console(vec![
-        (POST, vec![("409 Conflict", already_yours(true))]),
+    for flag in ["--wait", "--reuse"] {
+        let (origin, _) = console(vec![
+            (POST, vec![("409 Conflict", already_yours(true))]),
+            (
+                GET,
+                vec![("200 OK", cluster(serde_json::json!({"deleting": true})))],
+            ),
+        ]);
+        let args = [&CREATE[..], &[flag, "--timeout", "1"]].concat();
+        refused(&run(&args, &token_for(&origin)), 6, "still being deleted");
+    }
+}
+
+/// `--reuse` alone waits for the old cluster but not for the new one, so a script knows from its end whether it has one.
+#[test]
+fn a_reuse_waits_for_the_old_cluster_and_the_kubeconfig_for_the_new_one() {
+    let old = cluster(serde_json::json!({"deleting": true}));
+    let new = cluster(serde_json::json!({"phase": null, "createdAt": "2026-02-01T00:00:00Z"}));
+    let (origin, seen) = console(vec![
         (
-            GET,
-            vec![("200 OK", cluster(serde_json::json!({"deleting": true})))],
+            POST,
+            vec![("409 Conflict", already_yours(true)), ("201 Created", new)],
         ),
+        (GET, vec![("404 Not Found", error("not_found"))]),
     ]);
-    let args = [&CREATE[..], &["--wait", "--timeout", "1"]].concat();
-    refused(&run(&args, &token_for(&origin)), 6, "still being deleted");
+    let args = [&CREATE[..], &["--reuse"]].concat();
+    let done = run(&args, &token_for(&origin));
+    assert_eq!(done.status.code(), Some(0), "{}", told(&done));
+    assert!(told(&done).contains("fastcluster kubeconfig demo --wait"));
+    assert_eq!((count(&seen, POST), count(&seen, GET)), (2, 1));
+
+    // A replica of the console that still shows the old one does not end the wait.
+    let (origin, seen) = console(vec![(
+        GET,
+        vec![("200 OK", old), ("200 OK", cluster(serde_json::json!({})))],
+    )]);
+    let done = run(&["kubeconfig", "demo", "--wait"], &token_for(&origin));
+    assert!(!told(&done).contains("being deleted"), "{}", told(&done));
+    assert_eq!(count(&seen, "GET /api/v1/clusters/demo/kubeconfig "), 1);
+}
+
+#[test]
+fn a_reuse_takes_no_cluster_that_ends_soon_or_cannot_work() {
+    // The clock of the console counts, not the one of this machine.
+    let try_it = |found: serde_json::Value| {
+        let (address, _) = server(move |head| {
+            let (status, body) = match head.starts_with(POST) {
+                true => ("409 Conflict", already_yours(false)),
+                false => ("200 OK", found.clone()),
+            };
+            let date = "Date: Sat, 10 Jan 2026 12:00:00 GMT\r\n";
+            http(status, date, &body.to_string())
+        });
+        let args = [&CREATE[..], &["--reuse"]].concat();
+        run(&args, &token_for(&format!("http://{address}")))
+    };
+    let ends = |at: &str, reason: &str| {
+        let at = format!("2026-01-10T{at}:00Z");
+        cluster(serde_json::json!({"expiresAt": at, "expiryReason": reason, "expiring": true}))
+    };
+    let done = try_it(ends("12:50", "MaxAge"));
+    refused(&done, 7, "because of its age");
+    let told_of = told(&done);
+    assert!(
+        told_of.contains("First run: fastcluster delete demo --wait"),
+        "{told_of}"
+    );
+    refused(
+        &try_it(ends("12:03", "Idle")),
+        7,
+        "First run: fastcluster keep demo, or fastcluster delete demo --wait",
+    );
+    // The notice of an end for age begins days before, and using a cluster moves an end for idleness.
+    for enough in [ends("13:10", "MaxAge"), ends("12:10", "Idle")] {
+        let done = try_it(enough);
+        assert_eq!(done.status.code(), Some(0), "{}", told(&done));
+        assert!(told(&done).contains("It is deleted at"), "{}", told(&done));
+    }
+    refused(
+        &try_it(blocked()),
+        7,
+        "cannot start: Blocked namespace vc-demo",
+    );
+    let paused = cluster(serde_json::json!({"conditions": [
+        {"type": "SyncPaused", "status": "True", "reason": "X", "message": "too many deletions"}]}));
+    let done = try_it(paused);
+    refused(&done, 7, "is paused: too many deletions");
+    assert!(
+        !told(&done).contains("fastcluster delete"),
+        "{}",
+        told(&done)
+    );
 }
 
 #[test]
@@ -625,7 +705,17 @@ fn a_script_reads_clusters_in_a_fixed_shape() {
     assert_eq!((done.status.code(), done.stdout.len()), (Some(0), 0));
     assert!(told(&done).contains("no clusters") && told(&done).contains("2026-01-01T00:00:00Z"));
 
-    // A console that repeats a page does not hold the program.
+    // Neither a console that always has one more page nor one that repeats a page holds the program.
+    let pages = AtomicU32::new(0);
+    let (address, seen) = server(move |_| {
+        let name = format!("c{:09}", pages.fetch_add(1, Ordering::SeqCst));
+        let c = cluster(serde_json::json!({"name": name}));
+        let page = serde_json::json!({"items": [c], "next": name, "staleSince": null});
+        http("200 OK", "", &page.to_string())
+    });
+    let origin = format!("http://{address}");
+    refused(&run(&["list"], &token_for(&origin)), 1, "more than 10000");
+    assert_eq!(seen.lock().unwrap().len(), 200);
     let (origin, _) = console(vec![(
         list,
         vec![("200 OK", page("demo", serde_json::json!("demo")))],

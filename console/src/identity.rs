@@ -51,7 +51,7 @@ pub const SCHEMA: &[&str] = &[
     "alter table console_token_grants add column if not exists person_id uuid references console_people (id) on delete cascade",
     "create index if not exists console_token_grants_person on console_token_grants (person_id)",
     "alter table console_people add column if not exists epoch bigint not null default 0",
-    // The end of the robot tokens after a refusal. It counts only while confirmed_at is null, so every confirmation ends it.
+    // The end of the robot tokens after a refusal. It counts only while confirmed_at is null. Every confirmation clears it.
     "alter table console_people add column if not exists robots_until timestamptz",
 ];
 
@@ -207,7 +207,7 @@ impl Db {
         refresh: Option<&Sensitive>,
     ) -> sqlx::Result<Option<Person>> {
         let mut tx = self.pool().begin().await?;
-        sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false where id = $1")
+        sqlx::query("update console_people set groups = $2, confirmed_at = now(), refresh_token = $3, tried_at = null, trying = false, robots_until = null where id = $1")
             .bind(person)
             .bind(groups)
             .bind(refresh.map(Sensitive::expose))
@@ -236,7 +236,7 @@ impl Db {
     /// Records what a bearer token with a groups claim says, unless something newer is known or the access has ended.
     async fn note_bearer(&self, p: &Person, groups: &[String], iat: i64) -> sqlx::Result<()> {
         let mut tx = self.pool().begin().await?;
-        let changed = sqlx::query("update console_people set groups = $2, confirmed_at = greatest(confirmed_at, to_timestamp($3)) where id = $1 and epoch = $4 and (confirmed_at is null or to_timestamp($3) > confirmed_at or (to_timestamp($3) >= date_trunc('second', confirmed_at) and groups <> $2))")
+        let changed = sqlx::query("update console_people set groups = $2, confirmed_at = greatest(confirmed_at, to_timestamp($3)), robots_until = null where id = $1 and epoch = $4 and (confirmed_at is null or to_timestamp($3) > confirmed_at or (to_timestamp($3) >= date_trunc('second', confirmed_at) and groups <> $2))")
             .bind(p.id)
             .bind(groups)
             .bind(iat as f64)
@@ -274,7 +274,7 @@ impl Db {
     }
 
     /// Stores the end of a renewal, unless the person has signed in or lost their access in the meantime: then the answer
-    /// is `None`. After a clear refusal it has the tokens that the person made for robots, and until when they go on.
+    /// is `None`. After a refusal it has the tokens that the person made for robots, and until when they go on if they end.
     async fn finish_renewal(
         &self,
         id: Uuid,
@@ -289,7 +289,7 @@ impl Db {
             End::Unread { refresh, .. } => (None, refresh.as_ref(), false),
         };
         let mut tx = self.pool().begin().await?;
-        let done = sqlx::query("update console_people set trying = false, refresh_token = $3, groups = coalesce($4, groups), epoch = epoch + case when $5 then 1 else 0 end, confirmed_at = case when $5 then null when $4::text[] is null then confirmed_at else now() end, robots_until = case when confirmed_at is null then robots_until end where id = $1 and refresh_token = $2")
+        let done = sqlx::query("update console_people set trying = false, refresh_token = $3, groups = coalesce($4, groups), epoch = epoch + case when $5 then 1 else 0 end, confirmed_at = case when $5 then null when $4::text[] is null then confirmed_at else now() end, robots_until = case when confirmed_at is null and $4::text[] is null then robots_until end where id = $1 and refresh_token = $2")
             .bind(id)
             .bind(old.expose())
             .bind(refresh.map(Sensitive::expose))
@@ -306,13 +306,12 @@ impl Db {
         }
         let (mut held, mut until) = (Vec::new(), None);
         if ended && done {
-            if end.is_about_the_person() {
-                held = made_for_robots(&mut tx, name).await?;
-            }
+            held = made_for_robots(&mut tx, name).await?;
             if !held.is_empty() {
-                until = sqlx::query_scalar("update console_people set robots_until = coalesce(robots_until, now() + $2::interval) where id = $1 returning robots_until")
+                until = sqlx::query_scalar("update console_people set robots_until = coalesce(robots_until, case when $3 then now() + $2::interval end) where id = $1 returning robots_until")
                     .bind(id)
                     .bind(ROBOTS_GO_ON)
+                    .bind(end.is_about_the_person())
                     .fetch_one(&mut *tx)
                     .await?;
             }

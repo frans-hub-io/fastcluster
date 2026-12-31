@@ -141,7 +141,7 @@ the top level and in most groups.
 | `console.hostCapacity` | true or false | `true` | Shows what the nodes can allocate. `false` needs no right to list nodes. |
 | `console.support` | group |  | Who helps. The console shows it wherever it says to ask an administrator, also before the sign-in. |
 | `console.support.text` | string | `""` | A short text, for example the name of a team or a chat channel. |
-| `console.support.url` | string | `""` | A link that starts with `https://` or `mailto:`. |
+| `console.support.url` | string | `""` | A link that starts with `https://` or `mailto:`, without credentials. |
 | `console.limits` | group |  | Limits for each person and team. |
 | `console.limits.requireTeam` | true or false | `false` | Refuses a cluster without a team. |
 | `console.limits.clustersPerOwner` | integer, at least 0 | `3` | Clusters of one person or robot. |
