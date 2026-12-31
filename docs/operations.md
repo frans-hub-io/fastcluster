@@ -54,9 +54,10 @@ Pods and volumes after an accident with the database. "A cluster is paused" belo
 
 !!! warning "Before you restore the database of the host"
 
-    A restore of etcd of the host, or of its objects with a backup tool, takes the records of the clusters back in time while their
-    volumes stay as they are. Test your restore first, on a copy or on an installation for tests, and see whether the clusters work
-    afterwards. Save the data of clusters separately, so that you can create them again.
+    A restore of etcd of the host takes the records of the clusters back in time, while their own databases stay as they are. When the
+    copy is older than about a minute, every cluster pauses: running Pods go on, and nothing is created or deleted on the host any
+    more. FastCluster 0.1 has no command that ends such a pause, so plan to create the clusters again: save the data of clusters
+    separately, and test your restore on an installation for tests first.
 
 The Secret `fastcluster-credential-key` needs no backup. When it is gone the operator makes a new one, and `kubectl` gets new
 credentials by itself.

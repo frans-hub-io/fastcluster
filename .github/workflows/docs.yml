@@ -5,6 +5,8 @@ on:
     paths:
       - docs/**
       - examples/**
+      - charts/fastcluster/values.yaml
+      - charts/fastcluster/values.schema.json
       - README.md
       - CHANGELOG.md
       - console/README.md
