@@ -99,6 +99,7 @@ export function makeCluster(name: string, owner: string, profile: Profile, ageHo
     idleTimeout: profile.idleTimeout,
     lastActivity: null,
     volumes: profile.volumes,
+    egress: profile.egress,
     applications: profile.routing.gateway === 'Shared' ? { hostnames: [], count: 0, domain: APP_DOMAIN } : null,
     refused: [],
     conditions: [{ type: 'Ready', status: 'False', reason: 'Provisioning', message: 'The control plane is starting', lastTransitionTime: iso(-createdAgo) }],

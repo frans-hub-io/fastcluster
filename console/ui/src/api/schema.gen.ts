@@ -548,6 +548,7 @@ export interface components {
             /** Format: date-time */
             createdAt?: string | null;
             deleting: boolean;
+            egress?: components["schemas"]["Egress"] | null;
             endpoint?: string | null;
             /** Format: date-time */
             expiresAt?: string | null;

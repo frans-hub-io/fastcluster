@@ -194,6 +194,11 @@ pub fn view(s: &AppState, caller: &Caller, vc: &VirtualCluster) -> model::Cluste
         idle_timeout: lifetime.and_then(|l| l.idle_timeout.clone()),
         last_activity: last_activity(vc),
         volumes: volumes(vc),
+        egress: vc
+            .spec
+            .egress
+            .clone()
+            .and_then(|e| serde_json::from_value(e).ok()),
         applications: applications(vc, s.cfg.applications.domain.as_deref()),
         refused: refusals::view(status.refused.unwrap_or_default()),
         conditions: status

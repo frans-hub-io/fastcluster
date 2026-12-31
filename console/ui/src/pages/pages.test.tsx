@@ -199,6 +199,11 @@ describe('new cluster', () => {
     expect(screen.queryByText(/part of the address of every application/)).not.toBeInTheDocument();
   });
 
+  it('says what the Pods of this cluster reach', async () => {
+    renderApp('/clusters/payments-integration-environment-eu');
+    expect(await screen.findByTestId('network')).toHaveTextContent('Pods reach only 2 address ranges outside the cluster, not the internet.198.51.100.0/24, TCP 5432');
+  });
+
   it('says when a reserved name is free', async () => {
     const message = 'this cluster name is not available before 2026-03-09 11:00 UTC, because it was in use a short time ago; choose another one';
     server.use(http.post('/api/v1/clusters', () => HttpResponse.json({ code: 'name_taken', message, details: { freeAt: '2026-03-09T11:00:00Z' } }, { status: 409 })));

@@ -2422,6 +2422,17 @@
           "deleting": {
             "type": "boolean"
           },
+          "egress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Egress",
+                "description": "What the cluster itself has, whatever its profile says now. Null when the console cannot read it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "endpoint": {
             "type": [
               "string",

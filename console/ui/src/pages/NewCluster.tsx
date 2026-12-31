@@ -1,16 +1,17 @@
 import { ErrorState, useCan } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, List, Radio, SegmentedControl, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Card, Group, Radio, SegmentedControl, Select, SimpleGrid, Stack, Table, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { errorMessage } from '../api/client';
 import { useConsoleMe, useCreateCluster, useProfiles, useTeams } from '../api/hooks';
 import type { Profile, ProfileList, Quota, Team } from '../api/types';
+import { Network } from '../components/Network';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
 import { useAnywhere } from '../lib/access';
 import { after, blockers } from '../lib/budget';
 import { clusterNameError } from '../lib/names';
-import { addressText, networkText, rangeText } from '../lib/network';
+import { addressText, networkText } from '../lib/network';
 
 type Limits = Pick<Quota, 'limit' | 'granted' | 'remaining'>;
 
@@ -68,25 +69,6 @@ function Remaining({ title, quota, profile }: { title: string; quota: Limits; pr
 function summary(p: Profile): string {
   const b = p.budget;
   return `${b.cpu} CPU · ${b.memory} memory · ${b.storage} storage · ${String(b.pods)} pods · ends after ${p.maxAge}${p.idleTimeout ? `, or ${p.idleTimeout} without use` : ''}`;
-}
-
-function Network({ profile }: { profile: Profile }) {
-  const { allow } = profile.egress;
-  return (
-    <Stack gap={4} data-testid="network" className="fc-break">
-      <Text size="sm">{networkText(profile)}</Text>
-      {allow.length > 0 && (
-        <List size="sm" aria-label="Open address ranges">
-          {allow.map((r, i) => (
-            <List.Item key={i}>{rangeText(r)}</List.Item>
-          ))}
-        </List>
-      )}
-      <Text size="sm">
-        {addressText(profile)} {profile.routing.gateway === 'Shared' ? 'An HTTPRoute gives them one, with the name of the cluster in it.' : 'You reach them with kubectl port-forward.'}
-      </Text>
-    </Stack>
-  );
 }
 
 /** A team name cannot have a slash. */
@@ -216,7 +198,7 @@ function Form({ list, teams, personal }: { list: ProfileList; teams: Team[]; per
           {profile && profile.versions.length > 0 && (
             <Select label="Kubernetes version" data={profile.versions} value={versionValue} onChange={setVersion} allowDeselect={false} />
           )}
-          {profile && <Network profile={profile} />}
+          {profile && <Network egress={profile.egress} routing={profile.routing} />}
           {profile && (
             <Text size="sm" data-testid="lifetime">
               The cluster is deleted {profile.maxAge} after it is created{profile.idleTimeout && `, or earlier when nobody uses it for ${profile.idleTimeout}`}. {profile.volumes === 'Delete' ? 'Its volumes and all data are deleted with it.' : 'Its volumes are kept.'}

@@ -28,7 +28,7 @@ pub struct VirtualClusterSpec {
     pub budget: Budget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
-    /// Only written, from a profile.
+    /// Written from a profile. An administrator can write what the console does not know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

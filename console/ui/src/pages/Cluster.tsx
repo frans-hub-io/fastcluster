@@ -8,6 +8,7 @@ import { useCluster, useDeleteCluster, useEvents, useKeepCluster, useKubeconfig 
 import type { Cluster, Condition, EventList, RefusedField } from '../api/types';
 import { CodeValue, CopyButton } from '../components/Copy';
 import { Dialog } from '../components/Dialog';
+import { Network } from '../components/Network';
 import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
@@ -406,6 +407,11 @@ function Detail({ cluster, deleteRequested, onDeleteRequested }: { cluster: Clus
         {cluster.applications && (
           <Section title="Application addresses" testId="applications">
             <Applications cluster={cluster} applications={cluster.applications} />
+          </Section>
+        )}
+        {cluster.egress && (
+          <Section title="Network">
+            <Network egress={cluster.egress} routing={{ gateway: cluster.applications ? 'Shared' : 'None' }} />
           </Section>
         )}
         <Section title="Budget use">

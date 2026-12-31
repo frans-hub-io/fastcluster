@@ -226,6 +226,8 @@ pub struct Cluster {
     pub idle_timeout: Option<String>,
     pub last_activity: Option<DateTime<Utc>>,
     pub volumes: VolumePolicy,
+    /// What the cluster itself has, whatever its profile says now. Null when the console cannot read it.
+    pub egress: Option<Egress>,
     pub applications: Option<Applications>,
     pub refused: Vec<RefusedField>,
     pub conditions: Vec<Condition>,

@@ -335,6 +335,8 @@ async fn a_cluster_gets_the_network_of_its_profile_and_nobody_chooses_another() 
         assert_eq!(spec["egress"], *egress, "{spec}");
         assert_eq!(spec["routing"], json!({"gateway": gateway}), "{spec}");
         assert_eq!(r.body["applications"].is_null(), gateway == "None");
+        let seen = app.get(&format!("/api/v1/clusters/{name}"), &ann).await;
+        assert_eq!(seen.body["egress"], *egress, "{}", seen.text);
         for (field, value) in [
             ("egress", &open),
             ("routing", &json!({"gateway": "Shared"})),
