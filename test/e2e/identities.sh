@@ -100,7 +100,8 @@ measure() {
 }
 
 echo "== identities"
-measure "a Deployment of 3 with 5 revisions" rollouts 5 1
+# Pods with the same labels that start together on both workers can get an identity from each agent.
+measure "a Deployment of 3 with 5 revisions" rollouts 5 "1..2"
 measure "a StatefulSet of 5" replicas 5 1
 measure "3 Jobs" jobs 3 3
 measure "10 changes of a label of one Pod" relabel "1..10" "1..10"
