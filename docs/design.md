@@ -476,9 +476,11 @@ The policy `fastcluster-syncer-objects` holds for the other objects of a syncer:
 - No object carries the component label, which marks the objects of the operator.
 - A Service has a selector, at most 1000 ports and at most 64 labels, so its endpoints come from the host and fit
   into EndpointSlices. The translator writes a selector for every Service (section 7).
+- The syncer adds no finalizer and no owner to any object, because a finalizer would hold the deletion of the cluster. There
+  are two exceptions: the Pod that owns the Secret with its tokens, and the finalizer that the API server gives to every claim.
 - NetworkPolicies and HTTPRoutes have at most eight labels and annotations of limited size, all with our prefix. The syncer
-  adds no finalizer, no owner and no more than four field managers, each with a short list of managed fields. What a
-  controller of the host has added stays, and the syncer can still change the object.
+  adds no more than four field managers, each with a short list of managed fields.
+- What a controller of the host has added stays, and the syncer can still change the object.
 
 **Sizes.** The operator serves all clusters from one process, so it never holds more than a few objects that a syncer wrote.
 Its cache has only the metadata of NetworkPolicies, reduced to the labels and the mark of a translated one, and of Services

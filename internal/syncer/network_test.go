@@ -698,6 +698,84 @@ func TestObjectsWithMetadataOfTheHost(t *testing.T) {
 	}
 }
 
+// TestSyncerAddsNoFinalizersAndOwners has the kinds that the host does not keep small. A finalizer would hold the deletion
+// of the cluster, so only what the host itself and the token of a Pod need is accepted.
+func TestSyncerAddsNoFinalizersAndOwners(t *testing.T) {
+	w := newWorld(t)
+	syncer := mustClient(asHostSyncer(w))
+	const added = "adds no finalizers and owners"
+	meta := func() metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: w.workload(), Name: "kept", Labels: w.labels(), Annotations: map[string]string{translate.AnnotationUID: "u"}}
+	}
+	slice := meta()
+	slice.Labels[discoveryv1.LabelManagedBy], slice.Labels[discoveryv1.LabelServiceName] = translate.SliceManager, "unselected-web"
+	w.eventually("the policy is active", func() bool {
+		c := &corev1.ConfigMap{ObjectMeta: meta()}
+		c.Finalizers = []string{"example.com/x"}
+		err := syncer.Create(t.Context(), c, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), added)
+	})
+	owner := func(kind, name, more string) string {
+		return fmt.Sprintf(`{"apiVersion":"v1","kind":"%s","name":"%s","uid":"%s"%s}`, kind, name, name, more)
+	}
+	metadata := func(finalizers, owners string) string {
+		return `{"metadata":{"finalizers":[` + finalizers + `],"ownerReferences":[` + owners + `]}}`
+	}
+	one := owner("ConfigMap", "one", "")
+	for kind, obj := range map[string]client.Object{
+		"pod": &corev1.Pod{ObjectMeta: meta(), Spec: corev1.PodSpec{
+			ServiceAccountName: names.WorkloadServiceAccount, AutomountServiceAccountToken: new(false),
+			Containers: []corev1.Container{{Name: "c", Image: "x", Resources: corev1.ResourceRequirements{Limits: translate.DefaultLimits}}},
+		}},
+		"secret":    &corev1.Secret{ObjectMeta: meta()},
+		"configmap": &corev1.ConfigMap{ObjectMeta: meta()},
+		"service":   &corev1.Service{ObjectMeta: meta(), Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}, Ports: []corev1.ServicePort{{Port: 80}}}},
+		"claim": &corev1.PersistentVolumeClaim{ObjectMeta: meta(), Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, StorageClassName: new("fast"),
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Mi")}},
+		}},
+		"slice": &discoveryv1.EndpointSlice{ObjectMeta: slice, AddressType: discoveryv1.AddressTypeIPv4},
+	} {
+		patch := func(c client.Client, body string, opts ...client.PatchOption) error {
+			return c.Patch(t.Context(), obj.DeepCopyObject().(client.Object), client.RawPatch(types.MergePatchType, []byte(body)), opts...)
+		}
+		bad := obj.DeepCopyObject().(client.Object)
+		bad.SetFinalizers([]string{"example.com/x"})
+		if err := syncer.Create(t.Context(), bad, client.DryRunAll); err == nil || !strings.Contains(err.Error(), added) {
+			t.Errorf("%s: created with a finalizer: %v", kind, err)
+		}
+		if err := syncer.Create(t.Context(), obj); err != nil {
+			t.Errorf("%s: %v", kind, err)
+			continue
+		}
+		own := ""
+		if len(obj.GetFinalizers()) > 0 { // The API server adds one to a claim.
+			own = `"` + obj.GetFinalizers()[0] + `",`
+		}
+		if want := kind == "claim"; (own != "") != want {
+			t.Errorf("%s: finalizers of the API server: %v", kind, obj.GetFinalizers())
+		}
+		w.must(patch(w.host, metadata(own+`"example.com/one"`, one)))
+		if err := patch(syncer, `{"metadata":{"annotations":{"`+names.Prefix+`x":"y"}}}`); err != nil {
+			t.Errorf("%s: the syncer cannot change it: %v", kind, err)
+		}
+		for name, body := range map[string]string{
+			"a finalizer":       metadata(own+`"example.com/one","example.com/other"`, one),
+			"an owner":          metadata(own+`"example.com/one"`, one+","+owner("ConfigMap", "other", "")),
+			"a Pod that blocks": metadata(own+`"example.com/one"`, one+","+owner("Pod", "app", `,"blockOwnerDeletion":true`)),
+		} {
+			if err := patch(syncer, body, client.DryRunAll); err == nil || !strings.Contains(err.Error(), added) {
+				t.Errorf("%s: %s: %v", kind, name, err)
+			}
+		}
+		err := patch(syncer, metadata(own+`"example.com/one"`, one+","+owner("Pod", "app", "")), client.DryRunAll)
+		if kind == "secret" && err != nil || kind != "secret" && (err == nil || !strings.Contains(err.Error(), added)) {
+			t.Errorf("%s: a Pod as its owner: %v", kind, err)
+		}
+		w.must(patch(w.host, `{"metadata":{"finalizers":null,"ownerReferences":null}}`))
+	}
+}
+
 // TestHostPolicyForSizes uses the rights of the syncer directly. The operator reads these objects of every cluster.
 func TestHostPolicyForSizes(t *testing.T) {
 	w := newWorld(t)

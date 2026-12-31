@@ -331,7 +331,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["services", "persistentvolumeclaims"]
+        resources: ["pods", "secrets", "configmaps", "services", "persistentvolumeclaims"]
       - apiGroups: ["networking.k8s.io"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
@@ -374,7 +374,10 @@ spec:
         !variables.read || (object.metadata.?labels.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/')) && object.metadata.?annotations.orValue({}).all(k, k.startsWith('fastcluster.franshub.io/')))
       message: the object has no other labels and annotations than those of FastCluster
     - expression: >-
-        !variables.read || (object.metadata.?finalizers.orValue([]).all(f, f in variables.old.?finalizers.orValue([])) && object.metadata.?ownerReferences.orValue([]).all(o, o in variables.old.?ownerReferences.orValue([])))
+        request.operation == 'DELETE' || object.metadata.?finalizers.orValue([]).all(f, f in variables.old.?finalizers.orValue([]) || (request.resource.resource == 'persistentvolumeclaims' && f == 'kubernetes.io/pvc-protection'))
+      message: the syncer adds no finalizers and owners
+    - expression: >-
+        request.operation == 'DELETE' || object.metadata.?ownerReferences.orValue([]).all(o, o in variables.old.?ownerReferences.orValue([]) || (request.resource.resource == 'secrets' && o.apiVersion == 'v1' && o.kind == 'Pod' && !o.?controller.orValue(false) && !o.?blockOwnerDeletion.orValue(false)))
       message: the syncer adds no finalizers and owners
     - expression: >-
         !variables.read || object.metadata.?managedFields.orValue([]).size() <= 4 || object.metadata.managedFields.size() <= variables.old.?managedFields.orValue([]).size()
