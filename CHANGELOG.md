@@ -5,7 +5,7 @@ All notable changes to FastCluster are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- --8<-- [start:releases] -->
-## 0.1.2 - Unreleased
+## 0.1.2 - 2027-01-01
 
 ### Security
 

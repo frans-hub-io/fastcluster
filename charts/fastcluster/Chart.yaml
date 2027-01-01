@@ -2,8 +2,8 @@ apiVersion: v2
 name: fastcluster
 description: Virtual Kubernetes clusters with a fixed resource budget inside a shared host cluster
 type: application
-version: 0.1.1
-appVersion: "0.1.1"
+version: 0.1.2
+appVersion: "0.1.2"
 kubeVersion: ">=1.36.0-0"
 home: https://fastcluster.franshub.io/
 sources:

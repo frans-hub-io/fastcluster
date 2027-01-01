@@ -3,7 +3,7 @@
 FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
 budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
 
-**Status: 0.1.1 is the newest release**, see the [changelog](CHANGELOG.md). Images, chart and program are signed, see [releases](docs/releases.md). The API is
+**Status: 0.1.2 is the newest release**, see the [changelog](CHANGELOG.md). Images, chart and program are signed, see [releases](docs/releases.md). The API is
 `v1beta1` and can still change before 1.0. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
 upstream Kubernetes conformance tests run against a virtual cluster on host Kubernetes 1.37;
 [the conformance page](docs/conformance.md) has the result and every known failure.

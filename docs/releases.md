@@ -34,14 +34,14 @@ Take the archive for your computer from the [release](https://github.com/frans-h
 
 | Computer | Archive |
 |---|---|
-| Linux, x86-64 or ARM | `fastcluster_0.1.1_linux_amd64.tar.gz`, `fastcluster_0.1.1_linux_arm64.tar.gz` |
-| Mac with Apple silicon or Intel | `fastcluster_0.1.1_darwin_arm64.tar.gz`, `fastcluster_0.1.1_darwin_amd64.tar.gz` |
-| Windows, x86-64 | `fastcluster_0.1.1_windows_amd64.zip` |
+| Linux, x86-64 or ARM | `fastcluster_0.1.2_linux_amd64.tar.gz`, `fastcluster_0.1.2_linux_arm64.tar.gz` |
+| Mac with Apple silicon or Intel | `fastcluster_0.1.2_darwin_arm64.tar.gz`, `fastcluster_0.1.2_darwin_amd64.tar.gz` |
+| Windows, x86-64 | `fastcluster_0.1.2_windows_amd64.zip` |
 
 On Linux and macOS, with the name of your archive:
 
 ```sh
-VERSION=0.1.1
+VERSION=0.1.2
 ARCHIVE=fastcluster_${VERSION}_linux_amd64.tar.gz
 curl -fLO "https://github.com/frans-hub-io/fastcluster/releases/download/v$VERSION/$ARCHIVE"
 curl -fLO "https://github.com/frans-hub-io/fastcluster/releases/download/v$VERSION/SHA256SUMS"
@@ -64,9 +64,9 @@ let your system run the program:
   directory in your `Path`:
 
     ```powershell
-    Get-FileHash fastcluster_0.1.1_windows_amd64.zip   # the same as in SHA256SUMS
-    Unblock-File fastcluster_0.1.1_windows_amd64.zip
-    Expand-Archive fastcluster_0.1.1_windows_amd64.zip -DestinationPath "$HOME\bin"
+    Get-FileHash fastcluster_0.1.2_windows_amd64.zip   # the same as in SHA256SUMS
+    Unblock-File fastcluster_0.1.2_windows_amd64.zip
+    Expand-Archive fastcluster_0.1.2_windows_amd64.zip -DestinationPath "$HOME\bin"
     ```
 
 On a computer that your company manages, its rules can still refuse a program without such a certificate. Ask your administrator
@@ -78,7 +78,7 @@ The images, the chart and `SHA256SUMS` are signed with [Sigstore](https://www.si
 the tag. You need [cosign](https://docs.sigstore.dev/cosign/) 3:
 
 ```sh
-VERSION=0.1.1
+VERSION=0.1.2
 IDENTITY="https://github.com/frans-hub-io/fastcluster/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER=https://token.actions.githubusercontent.com
 
