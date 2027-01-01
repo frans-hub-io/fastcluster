@@ -42,7 +42,13 @@ kubectl get pods
 
 A pipeline sets `FC_CONSOLE` and `FC_TOKEN` and leaves out `login`; [the recipe](docs/pipelines-and-agents.md) can run again and again. An agent uses the MCP server at `/mcp` of the console.
 
-[Install the program](docs/releases.md#install-the-program) for Linux, macOS or Windows, or build it with Rust 1.99:
+On macOS and Linux install the program with Homebrew:
+
+```sh
+brew install frans-hub-io/tap/fastcluster
+```
+
+There are [archives for Linux, macOS and Windows](docs/releases.md#install-the-program) too, or build it with Rust 1.99:
 
 ```sh
 cargo install --locked --path console/cli

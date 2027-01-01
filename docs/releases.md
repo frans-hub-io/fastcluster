@@ -20,6 +20,16 @@ chart names every image by its digest, also those of Kubernetes, CoreDNS and kin
 
 ## Install the program
 
+With [Homebrew](https://brew.sh) on macOS or Linux:
+
+```sh
+brew install frans-hub-io/tap/fastcluster
+```
+
+`brew upgrade fastcluster` brings a newer release. The [tap](https://github.com/frans-hub-io/homebrew-tap) looks for one every day.
+
+### Without Homebrew
+
 Take the archive for your computer from the [release](https://github.com/frans-hub-io/fastcluster/releases/latest):
 
 | Computer | Archive |
