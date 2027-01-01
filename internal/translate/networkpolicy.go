@@ -154,17 +154,21 @@ func covered(block networkingv1.IPBlock, ports []networkingv1.NetworkPolicyPort,
 	})
 }
 
+// publicIPv6 has every public IPv6 address. Cilium 1.18 without IPv6 takes ::/0 for all addresses outside the cluster, IPv4
+// included, and then the exceptions of the IPv4 rule do not count.
+const publicIPv6 = "2000::/3"
+
 // Internet is every address that is not in a closed range.
 func Internet() []networkingv1.IPBlock {
-	v4, v6 := networkingv1.IPBlock{CIDR: "0.0.0.0/0"}, networkingv1.IPBlock{CIDR: "::/0"}
+	blocks := []networkingv1.IPBlock{{CIDR: "0.0.0.0/0"}, {CIDR: publicIPv6}}
 	for _, closed := range slices.Concat(privateRanges, NeverOpened) {
-		if netip.MustParsePrefix(closed).Addr().Is4() {
-			v4.Except = append(v4.Except, closed)
-		} else {
-			v6.Except = append(v6.Except, closed)
+		for i := range blocks {
+			if within(netip.MustParsePrefix(closed), netip.MustParsePrefix(blocks[i].CIDR)) {
+				blocks[i].Except = append(blocks[i].Except, closed)
+			}
 		}
 	}
-	return []networkingv1.IPBlock{v4, v6}
+	return blocks
 }
 
 // SystemPod is a server of the control plane that developer Pods may reach.

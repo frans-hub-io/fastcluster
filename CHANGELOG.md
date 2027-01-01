@@ -5,6 +5,20 @@ All notable changes to FastCluster are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- --8<-- [start:releases] -->
+## 0.1.2 - Unreleased
+
+### Security
+
+- **The internet rule names the public IPv6 range.** Policies allow `2000::/3` instead of `::/0` with exceptions. Cilium 1.18 on a
+  host without IPv6 takes `::/0` for every address outside the cluster, so that Pods with `egress.internet: true` reached private IPv4
+  addresses as well. With Cilium 1.20, which the tests cover, they did not. The operator changes the policies of existing clusters by
+  itself. IPv6 addresses outside `2000::/3`, such as the prefix `64:ff9b::/96` of a NAT64 gateway, are closed now.
+
+### Fixed
+
+- The chart can be installed by Flux from an `OCIRepository`. Flux adds the digest to the version of the chart, and the label
+  `helm.sh/chart` was not valid then.
+
 ## 0.1.1 - 2026-12-31
 
 ### Security

@@ -84,7 +84,7 @@ func TestEgressIsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	live = h.mustReconcile("egress")
-	check("0.0.0.0/0", "::/0")
+	check("0.0.0.0/0", "2000::/3")
 	if !meta.IsStatusConditionTrue(live.Status.Conditions, v1beta1.ConditionEgressApplied) {
 		t.Errorf("conditions %+v", live.Status.Conditions)
 	}

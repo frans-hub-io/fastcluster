@@ -83,7 +83,7 @@ kubectl get ciliumidentities -o name | wc -l
 
 - public addresses of the nodes, the host API and the load balancers;
 - addresses in public space at which the cloud serves DNS, health checks or metadata;
-- the prefix of a NAT64 gateway, for example `64:ff9b::/96`, if the network has one.
+- the prefix of a NAT64 gateway in public space, if the network has one.
 
 ```sh
 kubectl get nodes -o jsonpath='{range .items[*]}{.spec.podCIDRs}{" "}{.status.addresses[*].address}{"\n"}{end}'
@@ -91,8 +91,13 @@ kubectl get servicecidrs
 kubectl -n fastcluster get deploy fastcluster-operator -o jsonpath='{.spec.template.spec.containers[0].args}'
 ```
 
+**The operator reaches the virtual API servers.** If the namespace of the operator has a policy that closes outgoing connections, allow
+them from the Pods with the label `app.kubernetes.io/name: fastcluster-operator` to TCP port 6443 of the Pods with the label
+`fastcluster.franshub.io/component: apiserver` in the namespaces with the label `fastcluster.franshub.io/system`.
+
 **The clusters are separate.** After the installation, start a Pod in each of two virtual clusters. A connection from one to the address of the
-other, to a node, and to the host API must run into a timeout, and one inside the cluster must work.
+other, to a node, to the host API, and to a private address of your network outside the host must run into a timeout, and one inside
+the cluster must work.
 
 ## Nodes and storage
 

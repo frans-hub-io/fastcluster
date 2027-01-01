@@ -1219,6 +1219,9 @@ design does not rely on it.
 serve DNS, health checks or metadata from an address in public space. The operator cannot know them, so the administrator
 adds them to the flag, like the public addresses of the nodes and of the host API.
 
+The internet rule names `2000::/3` and not `::/0`, because Cilium 1.18 without IPv6 takes `::/0` for every address outside the
+cluster, IPv4 included.
+
 Host objects: the NetworkPolicy `workload-egress` of the operator carries the rules for Pods that no virtual
 NetworkPolicy closes. For the others, the syncer reads the allowance from that same policy and cuts every
 `ipBlock` peer of a virtual policy down to it: the narrower of the two ranges, both lists of exceptions, and the ports

@@ -177,10 +177,10 @@ func TestNetworkPolicy(t *testing.T) {
 		"from outside":               {ingress(block("203.0.113.0/24"), nil), "", "spec.ingress[0].from[0].ipBlock"},
 		"from everywhere":            {ingress(block("0.0.0.0/0"), nil), "from apiserver", "spec.ingress[0].from[0].ipBlock"},
 		"from the API address":       {ingress(block("198.51.100.1/32"), nil), "from apiserver", ""},
-		"to anywhere":                {egress(nil, nil), "to pods:all, to 0.0.0.0/0, to ::/0, to apiserver, to coredns", ""},
-		"to anywhere on 80":          {egress(nil, port("TCP", 80)), "to pods:all, to 0.0.0.0/0, to ::/0", ""},
-		"to anywhere on 443":         {egress(nil, port("TCP", 443)), "to pods:all, to 0.0.0.0/0, to ::/0, to apiserver", ""},
-		"to anywhere for DNS":        {egress(nil, port("UDP", 53)), "to pods:all, to 0.0.0.0/0, to ::/0, to coredns", ""},
+		"to anywhere":                {egress(nil, nil), "to pods:all, to 0.0.0.0/0, to 2000::/3, to apiserver, to coredns", ""},
+		"to anywhere on 80":          {egress(nil, port("TCP", 80)), "to pods:all, to 0.0.0.0/0, to 2000::/3", ""},
+		"to anywhere on 443":         {egress(nil, port("TCP", 443)), "to pods:all, to 0.0.0.0/0, to 2000::/3, to apiserver", ""},
+		"to anywhere for DNS":        {egress(nil, port("UDP", 53)), "to pods:all, to 0.0.0.0/0, to 2000::/3, to coredns", ""},
 		"to DNS":                     {egress([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: named("kube-system"), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}}}}, port("UDP", 53)), "to pods:+kube-system, to coredns", ""},
 		"to own namespace":           {egress([]networkingv1.NetworkPolicyPeer{{PodSelector: all}}, nil), "to pods:+shop", ""},
 		"to the internet":            {egress(block("0.0.0.0/0", "10.0.0.0/8", "172.0.0.0/8"), nil), "to 0.0.0.0/0, to apiserver", ""},
@@ -463,5 +463,23 @@ func TestFollow(t *testing.T) {
 	want.Spec.ActiveDeadlineSeconds = new(int64(60))
 	if !equality.Semantic.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestNoRuleHasAllIPv6 keeps ::/0 out of the host: a network plugin without IPv6 can take it for every address.
+func TestNoRuleHasAllIPv6(t *testing.T) {
+	for _, block := range Internet() {
+		if block.CIDR == "::/0" {
+			t.Errorf("%+v", block)
+		}
+	}
+	for name, rule := range map[string]networkingv1.NetworkPolicyEgressRule{
+		"to anywhere": {},
+		"to all IPv6": {To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "::/0"}}}},
+	} {
+		host, _ := translatePolicy(t, networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{rule}})
+		if d := describe(host); strings.Contains(d, "::/0") || !strings.Contains(d, "2000::/3") {
+			t.Errorf("%s: %s", name, d)
+		}
 	}
 }
