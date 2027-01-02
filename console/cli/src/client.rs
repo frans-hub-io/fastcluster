@@ -71,12 +71,12 @@ pub fn unix(text: &str) -> Option<i64> {
 }
 
 impl Client {
-    // The console uses ring too. The other provider needs more tools to build for every platform.
-    #[allow(deprecated)]
     pub fn new(origin: Origin) -> Self {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .unversioned_rustls_crypto_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
             .build();
         let config = Agent::config_builder()
             .tls_config(tls)

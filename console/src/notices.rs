@@ -65,6 +65,7 @@ pub struct Webhook {
 impl Webhook {
     pub fn new(cfg: &config::Webhook) -> anyhow::Result<Self> {
         let url = cfg.address()?;
+        franshub_http::install_crypto_provider();
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)

@@ -83,6 +83,7 @@ impl Provider {
         let s = &oidc.settings;
         let mut hosts = s.allowed_hosts.clone();
         hosts.extend(s.issuer_url.host_str().map(str::to_ascii_lowercase));
+        franshub_http::install_crypto_provider();
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(TIMEOUT);
