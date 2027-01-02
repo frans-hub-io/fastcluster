@@ -7,15 +7,15 @@ hide:
 
 # FastCluster documentation
 
-FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource budget. The
-developer is `cluster-admin` in the virtual cluster and has no rights on the host. People create clusters in a console, pipelines with
-a token, agents over MCP. FastCluster is open source (Apache-2.0). Version 0.1.2 is the
+**A Kubernetes cluster for each developer, inside the one you already have.** Anna needs a place to try a new operator. She opens a web page,
+chooses **New cluster**, and about a minute later is the administrator of her own cluster. Whatever she breaks there, nobody else notices, and the
+cluster is deleted by itself when she no longer uses it. FastCluster is open source (Apache-2.0). Version 0.1.2 is the
 newest release, see [what changed](release-notes.md).
 
 <div class="fc-hero__actions" markdown>
 [Try it on your computer :material-arrow-right:](try.md){ .md-button .md-button--primary }
 [Install for a team](install.md){ .md-button }
-[Concepts](concepts.md){ .md-button }
+[What is it?](concepts.md){ .md-button }
 </div>
 
 </div>
