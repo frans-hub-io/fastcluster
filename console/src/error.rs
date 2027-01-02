@@ -16,6 +16,13 @@ pub enum ErrorCode {
     OwnerNotAllowed,
     OwnerNameNotSupported,
     SignInRequired,
+    /// The name or the password of a local account is wrong, or the account is disabled.
+    WrongPassword,
+    /// The password is a one-time password: the sign-in needs a new one too.
+    PasswordChangeRequired,
+    WeakPassword,
+    /// Without an identity provider one local administrator must be able to sign in.
+    LastAdministrator,
     /// The person refused the sign-in of a program.
     LoginRefused,
     NotFound,
@@ -57,15 +64,22 @@ impl ErrorCode {
             | ConfirmationMismatch
             | OwnerNameNotSupported
             | UnknownProfile
-            | TeamRequired => StatusCode::BAD_REQUEST,
+            | TeamRequired
+            | WeakPassword => StatusCode::BAD_REQUEST,
             Unauthorized | SignInAgain => StatusCode::UNAUTHORIZED,
-            Forbidden | NoOwner | OwnerNotAllowed | SignInRequired | LoginRefused => {
-                StatusCode::FORBIDDEN
-            }
+            Forbidden
+            | NoOwner
+            | OwnerNotAllowed
+            | SignInRequired
+            | LoginRefused
+            | WrongPassword
+            | PasswordChangeRequired => StatusCode::FORBIDDEN,
             NotFound | SsoDisabled => StatusCode::NOT_FOUND,
             MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Conflict | NameTaken | AlreadyYours | LimitExceeded | TokenLimit | RobotExists
-            | RobotLimit | KubeconfigNotReady | ClustersOwned => StatusCode::CONFLICT,
+            | RobotLimit | KubeconfigNotReady | ClustersOwned | LastAdministrator => {
+                StatusCode::CONFLICT
+            }
             PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,

@@ -57,6 +57,14 @@ impl Buckets {
         }
     }
 
+    /// Takes back one `take` that was not for a failure.
+    pub fn give_back(&self, key: &str) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(key) {
+            b.0 = (b.0 + 1.0).min(self.burst);
+        }
+    }
+
     /// Whether `take` would refuse now.
     pub fn exhausted(&self, key: &str) -> bool {
         let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
@@ -117,8 +125,18 @@ fn is_client(trusted: &[IpNet], peer: IpAddr, client: IpAddr, headers: &HeaderMa
     if trusts(peer.to_canonical()) {
         return !trusts(client);
     }
+    !has_forwarded(headers)
+}
+
+fn has_forwarded(headers: &HeaderMap) -> bool {
     let forwarded = ["x-forwarded-for", "x-real-ip", "forwarded", "via"];
-    !forwarded.iter().any(|h| headers.contains_key(*h))
+    forwarded.iter().any(|h| headers.contains_key(*h))
+}
+
+/// Whether a proxy that `trustedProxies` does not name seems to have sent the request.
+fn unnamed_proxy(trusted: &[IpNet], peer: IpAddr, headers: &HeaderMap) -> bool {
+    let peer = peer.to_canonical();
+    !trusted.iter().any(|n| n.contains(&peer)) && has_forwarded(headers)
 }
 
 pub fn forwarded_client(trusted: &[IpNet], peer: IpAddr, headers: &HeaderMap) -> IpAddr {
@@ -155,6 +173,11 @@ pub async fn client_addr(State(s): State<AppState>, mut req: Request, next: Next
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let ip = forwarded_client(&s.cfg.server.trusted_proxies, peer, req.headers());
     let known = is_client(&s.cfg.server.trusted_proxies, peer, ip, req.headers());
+    if let Some(local) = &s.local
+        && unnamed_proxy(&s.cfg.server.trusted_proxies, peer, req.headers())
+    {
+        local.note_unnamed_proxy(peer);
+    }
     req.extensions_mut().insert(ClientAddr(ip));
     req.extensions_mut().insert(ClientKnown(known));
     req.extensions_mut().insert(franshub_http::ClientAddr {
@@ -213,6 +236,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_turn_given_back_counts_again_but_adds_none() {
+        let buckets = Buckets::new(0.001, 2);
+        buckets.give_back("a");
+        buckets.take("a").unwrap();
+        buckets.take("a").unwrap();
+        assert!(buckets.take("a").is_err());
+        buckets.give_back("a");
+        buckets.take("a").unwrap();
+        for _ in 0..5 {
+            buckets.give_back("a");
+        }
+        buckets.take("a").unwrap();
+        buckets.take("a").unwrap();
+        assert!(buckets.take("a").is_err());
+    }
+
+    #[test]
     fn forwarded_addresses_count_only_behind_trusted_proxies() {
         let trusted: Vec<IpNet> = vec!["198.51.100.0/24".parse().unwrap()];
         let mut h = HeaderMap::new();
@@ -247,6 +287,17 @@ mod tests {
         assert!(!known("203.0.113.1", Some("203.0.113.7")), "not trusted");
         assert!(!known("198.51.100.1", None), "says nothing");
         assert!(!known("198.51.100.1", Some("x")), "says nonsense");
+        let unnamed = |peer: &str, header: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(name) = header {
+                h.insert(name, HeaderValue::from_static("203.0.113.7"));
+            }
+            unnamed_proxy(&trusted, peer.parse().unwrap(), &h)
+        };
+        assert!(unnamed("203.0.113.1", Some("x-forwarded-for")));
+        assert!(unnamed("203.0.113.1", Some("via")));
+        assert!(!unnamed("198.51.100.1", Some("x-forwarded-for")));
+        assert!(!unnamed("203.0.113.1", None));
     }
 
     #[test]

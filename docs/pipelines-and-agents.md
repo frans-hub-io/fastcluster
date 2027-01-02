@@ -121,4 +121,5 @@ No tool returns a credential or runs a command. Text that comes from inside a cl
 - When an administrator ends the access of the person who made it. For a robot that includes the tokens that this person made, so its
   pipelines need new ones; the robot and its clusters stay.
 - 72 hours after the identity provider has refused the person who made a token for a robot, unless the person signs in again before.
+- At once when the local account of that person is disabled or deleted.
 - A token of a person also pauses when the identity provider no longer confirms the person, until the next sign-in in the browser.

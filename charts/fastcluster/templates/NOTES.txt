@@ -11,7 +11,17 @@ hostCIDRs is empty. The Pods of virtual clusters reach no private address, but i
 {{- if .Values.console.enabled }}
 
 Console: {{ .Values.console.publicUrl }}
+{{- if include "fastcluster.console.signsIn" (list . "local") }}
+
+The first administrator is {{ .Values.console.firstAdministrator.name }}. This command prints the one-time password for the first sign-in, which asks for a new one:
+kubectl -n {{ .Release.Namespace }} get secret {{ include "fastcluster.console.firstAdministratorSecret" . }} -o go-template={{ printf "'{{index .data %q | base64decode}}'" .Values.console.firstAdministrator.key }}; echo
+{{- end }}
 {{- if not .Values.console.trustedProxies }}
+{{- if include "fastcluster.console.signsIn" (list . "local") }}
+
+WARNING: console.trustedProxies is empty. Behind a Gateway or another proxy all clients then count as one, also for the limit of failed
+sign-ins with a password. The console writes a warning in its log when that seems to be so.
+{{- end }}
 
 Behind a Gateway or another proxy, set console.trustedProxies to the addresses of its proxies and no others, for example
 ["203.0.113.0/24"]. The console then sees the addresses of the clients. The audit log shows them, and

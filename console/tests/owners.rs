@@ -833,7 +833,7 @@ async fn an_administrator_ends_the_access_of_a_person_who_leaves() {
     let row = row.iter().find(|p| p["name"] == pat).unwrap();
     assert_eq!(
         *row,
-        json!({"name": pat, "sessions": 2, "tokens": 1, "robotTokens": 0, "clusters": 1, "account": true})
+        json!({"name": pat, "sessions": 2, "tokens": 1, "robotTokens": 0, "clusters": 1, "account": true, "local": null})
     );
 
     let r = b.call(Method::DELETE, &path, &admin, None).await;

@@ -1,10 +1,14 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
-import { calls, MOCK_CODE, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadPage } from '../lib/navigate';
+import { returnPath } from '../lib/password';
+import { calls, MOCK_CODE, MOCK_ONE_TIME, MOCK_PASSWORD, MOCK_TOKEN_VALUE, state } from '../mocks/handlers';
 import { infoFor, NAMES, SCOPES } from '../mocks/fixtures';
 import { server } from '../mocks/node';
 import { renderApp } from '../test/render';
+
+vi.mock('../lib/navigate', () => ({ loadPage: vi.fn() }));
 
 const rows = (id: string) => screen.queryAllByTestId(id);
 const storageDump = () => JSON.stringify([window.localStorage, window.sessionStorage].map((s) => Object.keys(s).map((k) => [k, s.getItem(k)])));
@@ -1090,5 +1094,164 @@ describe('sign-in of a program', () => {
     state.role = 'auditor';
     renderApp('/login');
     expect(await screen.findByText('You cannot sign in a program')).toBeInTheDocument();
+  });
+});
+
+describe('local accounts', () => {
+  const assign = vi.mocked(loadPage);
+  beforeEach(() => void assign.mockReset());
+
+  async function signIn(user: ReturnType<typeof renderApp>['user'], name: string, password: string): Promise<void> {
+    await user.type(await screen.findByRole('textbox', { name: /^Name/ }), name);
+    await user.type(screen.getByLabelText(/^Password/), password);
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+  }
+
+  it('sign in with a name and a password, and go on to the page that was asked for', async () => {
+    Object.assign(state, { signedOut: true, localOn: true, ssoOff: true });
+    const { user } = renderApp('/tokens');
+    await signIn(user, 'noor@example.com', 'wrong');
+    expect(await within(screen.getByRole('main')).findByRole('alert')).toHaveTextContent('The name or the password is wrong, or sign-in is blocked for now.');
+    expect(screen.queryByRole('link', { name: /single sign-on/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^Password/)).toHaveValue('');
+    await user.type(screen.getByLabelText(/^Password/), MOCK_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/tokens'));
+    expect(calls.filter((c) => c.path === '/api/v1/sign-in').every((c) => c.csrf === '1')).toBe(true);
+  });
+
+  it('change a one-time password in the same step', async () => {
+    Object.assign(state, { signedOut: true, localOn: true });
+    Object.assign(state.local['noor@example.com'] ?? {}, { mustChangePassword: true });
+    const { user } = renderApp('/');
+    expect(await screen.findByRole('link', { name: 'Sign in with single sign-on' })).toBeInTheDocument();
+    await signIn(user, 'noor@example.com', MOCK_PASSWORD);
+    const button = await screen.findByRole('button', { name: 'Change password and sign in' });
+    await user.type(screen.getByLabelText(/^New password \*?$|^New password$/), 'password1234');
+    await user.type(screen.getByLabelText(/^New password again/), 'password123x');
+    expect(screen.getByText('The two passwords differ')).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    await user.type(screen.getByLabelText(/^New password again/), '{Backspace}4');
+    await user.click(button);
+    expect(await within(screen.getByRole('main')).findByRole('alert')).toHaveTextContent('this password is too common');
+    expect(assign).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText(/^New password \*?$|^New password$/), ' and more');
+    await user.type(screen.getByLabelText(/^New password again/), ' and more');
+    await user.click(button);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
+  });
+
+  it('are added by an administrator, with a password that is shown once', async () => {
+    const { user } = renderApp('/people');
+    await user.click(await screen.findByRole('button', { name: 'Add person' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: /^Name/ }), 'sam@example.com');
+    await user.click(within(dialog).getByRole('button', { name: 'Add person' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('another account has this name');
+    await user.clear(within(dialog).getByRole('textbox', { name: /^Name/ }));
+    await user.type(within(dialog).getByRole('textbox', { name: /^Name/ }), 'ira');
+    await user.type(within(dialog).getByRole('combobox', { name: /^Groups/ }), 'payments-dev');
+    await user.click(await screen.findByRole('option', { name: 'payments-developers', hidden: true }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add person' }));
+    expect(await screen.findByTestId('one-time-password')).toHaveTextContent(MOCK_ONE_TIME);
+    expect(calls.filter((c) => c.method === 'POST').at(-1)?.body).toEqual({ name: 'ira', groups: ['payments-developers'] });
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByText(MOCK_ONE_TIME)).not.toBeInTheDocument());
+    await user.click(await screen.findByRole('link', { name: 'ira' }));
+    expect(await screen.findByTestId('local-account')).toHaveTextContent('one-time password');
+    expect(screen.getByTestId('local-account')).toHaveTextContent('It works until');
+  });
+
+  it('are unlocked by an administrator after failed attempts', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { blocked: [{ knownBrowser: false, step: 3, since: new Date(Date.now() - 3_600_000).toISOString(), clientAddress: '203.0.113.9' }, { knownBrowser: true, step: 1, since: new Date().toISOString(), clientAddress: '198.51.100.7' }] });
+    const { user } = renderApp('/people');
+    expect(await screen.findByText('Sign-in blocked')).toBeVisible();
+    await user.click(screen.getByRole('link', { name: 'noor@example.com' }));
+    const box = await screen.findByTestId('sign-in-blocked');
+    expect(box).toHaveTextContent('Step 3 of 3, until somebody unlocks it');
+    expect(box).toHaveTextContent('last attempt from 203.0.113.9');
+    expect(box).toHaveTextContent('A browser that the person has used before: Step 1 of 3');
+    await user.click(within(box).getByRole('button', { name: 'Unlock noor@example.com' }));
+    await waitFor(() => expect(screen.queryByTestId('sign-in-blocked')).not.toBeInTheDocument());
+  });
+
+  it('are unlocked by a lead on the page of the team, without the list of everybody', async () => {
+    state.role = 'lead';
+    Object.assign(state.local['noor@example.com'] ?? {}, { blocked: [{ knownBrowser: false, step: 2, since: new Date().toISOString(), clientAddress: '203.0.113.9' }] });
+    const { user } = renderApp('/usage?scope=team:payments');
+    const card = await screen.findByTestId('blocked-person');
+    expect(card).toHaveTextContent('noor@example.com');
+    await user.click(within(card).getByRole('button', { name: 'Unlock noor@example.com' }));
+    await waitFor(() => expect(screen.queryByTestId('blocked-person')).not.toBeInTheDocument());
+    expect(calls.some((c) => c.path.endsWith('/people'))).toBe(false);
+  });
+
+  it('show when a one-time password does not work any more', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { mustChangePassword: true, passwordUntil: new Date(Date.now() - 1000).toISOString() });
+    renderApp('/people/noor%40example.com');
+    expect(await screen.findByTestId('local-account')).toHaveTextContent('does not work any more');
+  });
+
+  it('lead from a reset to disabling when somebody else has used the account', async () => {
+    const { user } = renderApp('/people/noor%40example.com');
+    await user.click(await screen.findByRole('button', { name: 'Reset password' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable the account' }));
+    expect(await screen.findByRole('dialog', { name: 'Disable the account' })).toBeVisible();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(state.local['noor@example.com']?.disabled).toBe(true));
+  });
+
+  it('lose groups that no access rule names, and say so before', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { groups: ['payments-developers', 'of-last-year'] });
+    const { user } = renderApp('/people/noor%40example.com');
+    await user.click(await screen.findByRole('button', { name: 'Change groups' }));
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('of-last-year');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(state.local['noor@example.com']?.groups).toEqual(['payments-developers']));
+  });
+
+  it('can be changed, disabled, enabled and deleted', async () => {
+    const { user } = renderApp('/people/noor%40example.com');
+    await user.click(await screen.findByRole('button', { name: 'Reset password' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset password' }));
+    expect(await screen.findByTestId('one-time-password')).toHaveTextContent(MOCK_ONE_TIME);
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await user.click(screen.getByRole('button', { name: 'Change groups' }));
+    await user.type(within(screen.getByRole('dialog')).getByRole('combobox', { name: /^Groups/ }), '{Backspace}');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/No access rule gives a role/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(screen.getByTestId('local-account')).toHaveTextContent('This local account is disabled'));
+    await user.click(screen.getByRole('button', { name: 'Enable' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Disable' })).toBeInTheDocument());
+    expect(screen.queryByText('1. Identity provider')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Delete account' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete account' }));
+    await waitFor(() => expect(state.local).toEqual({}));
+  });
+
+  it('change their own password on About, and other people have no such button', async () => {
+    state.localMe = true;
+    const { user } = renderApp('/about');
+    await user.click(await screen.findByRole('button', { name: 'Change password' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/^Present password/), MOCK_PASSWORD);
+    await user.type(within(dialog).getByLabelText(/^New password \*?$|^New password$/), 'seven green lamps');
+    await user.type(within(dialog).getByLabelText(/^New password again/), 'seven green lamps');
+    await user.click(within(dialog).getByRole('button', { name: 'Change password' }));
+    expect(await screen.findByText('Password changed')).toBeInTheDocument();
+    cleanup();
+    state.localMe = false;
+    renderApp('/about');
+    await screen.findByText('Groups that the identity provider sent');
+    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+  });
+
+  it('never send a person to another site after the sign-in', () => {
+    expect(returnPath('/auth/login?return=%2Ftokens%3Fa%3D1')).toBe('/tokens?a=1');
+    for (const bad of ['//evil.example', '/\\evil.example', 'https://evil.example/', 'javascript:alert(1)']) {
+      expect(returnPath(`/auth/login?return=${encodeURIComponent(bad)}`)).toBe('/');
+    }
   });
 });

@@ -207,6 +207,7 @@ jobs:
       - run: test/e2e/setup.sh
       - name: The tests name their cluster
         run: kubectl config unset current-context
+      - run: test/e2e/local.sh
       - run: test/e2e/console.sh
       - name: Diagnostics
         if: failure()

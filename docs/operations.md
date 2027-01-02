@@ -93,7 +93,8 @@ kubectl delete namespace vc-demo-system vc-demo
 
 ## A person leaves
 
-1. Disable the person at the identity provider.
+1. Disable the person at the identity provider. For a local account choose **Disable** on the page of the person instead: that already
+   does all of step 2.
 2. In the console, page **People**, open the person and choose **End access**. Sign-ins, tokens and the tokens that the person made for
    robots end at once, and a credential for a cluster within ten minutes. This is the immediate way; see below what happens without it.
 3. Give the clusters to a team or to another person there.
@@ -101,7 +102,7 @@ kubectl delete namespace vc-demo-system vc-demo
    bindings. The console does not see them. `kubectl get clusterrolebindings,rolebindings,serviceaccounts -A` lists them. When
    nobody can say what they are for, create a new cluster.
 
-**What happens by itself.** After step 1 the console learns of it when somebody uses a sign-in or a token of the person and the last
+**What happens by itself.** This is about people of an identity provider. After step 1 the console learns of it when somebody uses a sign-in or a token of the person and the last
 confirmation is too old, at the latest an hour after it.
 
 | When | What ends |
@@ -118,6 +119,38 @@ still works with you, ask the person to sign in to the console, or replace the t
 
 A console of version 0.1.0 did not record such a time. For people who left before the upgrade to 0.1.1, use **End access**: the
 page **People** shows who made active tokens of robots.
+
+## A forgotten password
+
+An administrator opens the person on the page **People** and chooses **Reset password**. The person gets a new one-time password,
+which works for 7 days, and their sessions end. Tokens go on.
+
+When somebody else knows the password or has used the account, choose **Disable** instead: that revokes the tokens too. Then reset the password
+and enable the account.
+
+When no administrator can sign in, whoever may run commands in the Pods of the console gives an account a new one-time password:
+
+```sh
+kubectl -n fastcluster exec deploy/fastcluster-console -- /fastcluster-console reset-password admin
+```
+
+The command prints the password once. It works for 7 days. It does not enable a disabled account. The audit log has it as `account.reset_password`.
+
+The Secret with the first password of the first administrator has no use after the first sign-in. The chart keeps it, and a change
+of it changes no account.
+
+### A blocked sign-in
+
+After 5 failed attempts the sign-in to an account is blocked for 5 minutes, after 5 more for 30 minutes, and after 5 more until somebody
+unlocks it. A browser in which the person has signed in before counts alone ([all rules](console.md#blocked-sign-in)). A lead unlocks the people of their team, an administrator everybody. When the only administrator is
+blocked, whoever may run commands in the Pods of the console does it:
+
+```sh
+kubectl -n fastcluster exec deploy/fastcluster-console -- /fastcluster-console unlock admin
+```
+
+The password stays. Ask the person whether the attempts were theirs. The audit log has the addresses in `auth.login_failed` and
+`account.lock`. When somebody else goes on, block those addresses at the Gateway.
 
 ## The audit log of a cluster
 
@@ -158,3 +191,6 @@ kubectl delete crd virtualclusters.fastcluster.franshub.io
 Wait until the first command is done. Without the operator nothing removes the namespaces of the clusters.
 
 Clusters with `Retain` leave their [namespaces and volumes](#volumes-that-were-kept). These commands do not delete them.
+
+With local accounts the Secret `fastcluster-console-first-administrator` stays too, so that an upgrade never makes another one:
+`kubectl -n fastcluster delete secret fastcluster-console-first-administrator`.

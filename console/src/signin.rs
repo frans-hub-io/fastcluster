@@ -237,7 +237,7 @@ async fn sign_in(
         groups: &groups,
     };
     let taken = || {
-        let reason = "the user name belongs to another account of the identity provider";
+        let reason = "the user name belongs to another account";
         Failed::person("name_taken", "name_taken", &name, reason)
     };
     let known = s.db.known(&who).await;
@@ -308,6 +308,7 @@ async fn callback(
 pub fn router(state: &AppState) -> Router<AppState> {
     let platform = state.platform.oidc_router::<()>();
     if state.provider.is_none() {
+        // Without the two also the sign-out is off, unless there are local accounts.
         return state.platform.oidc_router();
     }
     Router::new()

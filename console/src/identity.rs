@@ -1,5 +1,6 @@
 //! Who a person is: the `sub` of the identity provider, with the name and groups that the provider last gave. Every use of
-//! a session or a personal token needs a confirmation by the provider that is at most an hour old.
+//! a session or a personal token needs a confirmation by the provider that is at most an hour old. For a person with a
+//! local account the account itself is the confirmation.
 
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::db::{Db, Grant, held_tokens};
 use crate::error::{ErrorCode, error, unavailable};
+use crate::local;
 use crate::model::Sensitive;
 use crate::provider::{Failure, Provider, Tokens};
 use crate::tokens;
@@ -57,7 +59,7 @@ pub const SCHEMA: &[&str] = &[
 
 macro_rules! people {
     ($rest:literal) => {
-        concat!("select p.id, p.name, p.groups, p.epoch, p.refresh_token is not null as renewable, extract(epoch from now() - p.confirmed_at)::float8 as age, coalesce(p.tried_at > now() - case when p.trying then interval '30 seconds' else interval '10 seconds' end, false) as tried, p.trying from console_people p ", $rest)
+        concat!("select p.id, p.name, p.groups, p.epoch, p.refresh_token is not null as renewable, extract(epoch from now() - p.confirmed_at)::float8 as age, coalesce(p.tried_at > now() - case when p.trying then interval '30 seconds' else interval '10 seconds' end, false) as tried, p.trying, p.issuer = 'local' as local, coalesce(not a.disabled, false) as enabled from console_people p left join platform_local_accounts a on p.issuer = 'local' and a.name = p.name and a.id::text = p.subject ", $rest)
     };
 }
 
@@ -74,6 +76,9 @@ pub struct Person {
     /// Whether the provider was asked a moment ago, and whether that is still going on.
     tried: bool,
     trying: bool,
+    /// A local account, and whether it is there and not disabled.
+    pub local: bool,
+    enabled: bool,
 }
 
 fn person(r: &sqlx::postgres::PgRow) -> sqlx::Result<Person> {
@@ -86,6 +91,8 @@ fn person(r: &sqlx::postgres::PgRow) -> sqlx::Result<Person> {
         age: r.try_get("age")?,
         tried: r.try_get("tried")?,
         trying: r.try_get("trying")?,
+        local: r.try_get("local")?,
+        enabled: r.try_get("enabled")?,
     })
 }
 
@@ -138,6 +145,65 @@ async fn made_for_robots(
     Ok(held)
 }
 
+/// The person of a local account. The row is locked, as before every other change of a person.
+pub async fn lock_local(
+    tx: &mut Transaction<'static, Postgres>,
+    account: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "select id from console_people where issuer = $1 and subject = $2 for update",
+    )
+    .bind(local::ISSUER)
+    .bind(account.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// The person as they are for this transaction. `None` when they are gone or their local account is disabled.
+pub async fn present(
+    tx: &mut Transaction<'static, Postgres>,
+    id: Uuid,
+) -> sqlx::Result<Option<Person>> {
+    let row = sqlx::query(people!("where p.id = $1"))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let found = row.as_ref().map(person).transpose()?;
+    Ok(found.filter(|p| !p.local || p.enabled))
+}
+
+/// Gives a person with a local account other groups. Requests that were let in with the earlier ones create no token.
+pub async fn set_groups(
+    tx: &mut Transaction<'static, Postgres>,
+    person: Uuid,
+    groups: &[String],
+) -> sqlx::Result<()> {
+    sqlx::query("update console_people set groups = $2, epoch = epoch + 1 where id = $1")
+        .bind(person)
+        .bind(groups)
+        .execute(&mut **tx)
+        .await?;
+    narrow(tx, person, groups).await
+}
+
+const END: &str = "update console_people set refresh_token = null, confirmed_at = null, epoch = epoch + 1 where name = $1";
+
+/// Ends the sessions of a person whose row this transaction has locked or locks now.
+pub async fn end_sessions(
+    tx: &mut Transaction<'static, Postgres>,
+    name: &str,
+) -> sqlx::Result<u64> {
+    // Everything that changes a person locks this row first. The creation of a token holds it too, so afterwards the
+    // token is there to be revoked, or it is refused because of the new epoch.
+    sqlx::query(END).bind(name).execute(&mut **tx).await?;
+    refuse_earlier(tx, name).await?;
+    let ended = sqlx::query("delete from platform_sessions where name = $1")
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    Ok(ended.rows_affected())
+}
+
 impl Db {
     pub async fn person_by_id(&self, id: Uuid) -> sqlx::Result<Option<Person>> {
         let row = sqlx::query(people!("where p.id = $1"))
@@ -160,41 +226,43 @@ impl Db {
         row.as_ref().map(person).transpose()
     }
 
-    async fn person_of_session(&self, issuer: &str, key: &str) -> sqlx::Result<Option<Person>> {
+    async fn person_of_session(&self, issuers: &[&str], key: &str) -> sqlx::Result<Option<Person>> {
         let row = sqlx::query(people!(
-            "join console_sessions s on s.person_id = p.id where p.issuer = $1 and s.key = $2"
+            "join console_sessions s on s.person_id = p.id where p.issuer = any($1) and s.key = $2"
         ))
-        .bind(issuer)
+        .bind(issuers)
         .bind(key)
         .fetch_optional(self.pool())
         .await?;
         row.as_ref().map(person).transpose()
     }
 
-    async fn person_of_token(&self, issuer: &str, id: Uuid) -> sqlx::Result<Option<Person>> {
-        let row = sqlx::query(people!("where p.issuer = $1 and p.id = $2"))
-            .bind(issuer)
+    async fn person_of_token(&self, issuers: &[&str], id: Uuid) -> sqlx::Result<Option<Person>> {
+        let row = sqlx::query(people!("where p.issuer = any($1) and p.id = $2"))
+            .bind(issuers)
             .bind(id)
             .fetch_optional(self.pool())
             .await?;
         row.as_ref().map(person).transpose()
     }
 
-    /// The first `sub` that comes with a name keeps it. `None` when the name belongs to somebody else. The second value
-    /// says whether the account took its name just now.
+    /// The first `sub` that comes with a name keeps it. `None` when the name belongs to somebody else, which can be a local
+    /// account with other upper and lower case letters. The second value says whether the account took its name just now.
     pub async fn known(&self, who: &SignedIn<'_>) -> sqlx::Result<Option<(Person, bool)>> {
         if let Some(p) = self.person_by_subject(who.issuer, who.subject).await? {
             return Ok(Some((p, false)));
         }
-        let first = sqlx::query("insert into console_people (id, issuer, subject, name) values ($1, $2, $3, $4) on conflict do nothing")
+        let mut tx = self.names_lock().await?;
+        let first = sqlx::query("insert into console_people (id, issuer, subject, name) select $1, $2, $3, $4 where not exists (select 1 from console_people where issuer = 'local' and lower(name) = lower($4)) on conflict do nothing")
             .bind(Uuid::now_v7())
             .bind(who.issuer)
             .bind(who.subject)
             .bind(who.name)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?
             .rows_affected()
             == 1;
+        tx.commit().await?;
         let person = self.person_by_subject(who.issuer, who.subject).await?;
         Ok(person.map(|p| (p, first)))
     }
@@ -231,6 +299,31 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         tx.commit().await
+    }
+
+    /// Binds a session to a person whose access has not ended since `epoch`. Otherwise it returns false.
+    pub async fn bind_session_at(
+        &self,
+        session: &str,
+        person: Uuid,
+        epoch: i64,
+    ) -> sqlx::Result<bool> {
+        let mut tx = self.pool().begin().await?;
+        let now: Option<i64> =
+            sqlx::query_scalar("select epoch from console_people where id = $1 for share")
+                .bind(person)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if now != Some(epoch) {
+            return Ok(false);
+        }
+        sqlx::query("insert into console_sessions (key, person_id) values ($1, $2)")
+            .bind(digest(session))
+            .bind(person)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Records what a bearer token with a groups claim says, unless something newer is known or the access has ended.
@@ -347,20 +440,16 @@ impl Db {
 
     /// Ends the sessions of a person and refuses every bearer token of theirs that exists now.
     pub async fn end_sessions(&self, name: &str) -> sqlx::Result<u64> {
-        const END: &str = "update console_people set refresh_token = null, confirmed_at = null, epoch = epoch + 1 where name = $1";
         let mut tx = self.pool().begin().await?;
-        // Everything that changes a person locks this row first. The creation of a token holds it too, so afterwards the
-        // token is there to be revoked, or it is refused because of the new epoch.
-        let found = sqlx::query(END).bind(name).execute(&mut *tx).await?;
-        refuse_earlier(&mut tx, name).await?;
-        let ended = sqlx::query("delete from platform_sessions where name = $1")
-            .bind(name)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        let known: Option<i32> =
+            sqlx::query_scalar("select 1 from console_people where name = $1 limit 1 for update")
+                .bind(name)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let ended = end_sessions(&mut tx, name).await?;
         tx.commit().await?;
         // An account that a bearer token made meanwhile did not see the mark yet.
-        if found.rows_affected() == 0 {
+        if known.is_none() {
             sqlx::query(END).bind(name).execute(self.pool()).await?;
         }
         Ok(ended)
@@ -390,7 +479,8 @@ impl Db {
             .await
     }
 
-    /// Forgets who had this name. Their sessions and tokens go with it, and their bearer tokens no longer count.
+    /// Forgets who had this name. Their sessions and tokens go with it, their bearer tokens no longer count, and a local
+    /// account is deleted.
     pub async fn release_name(&self, name: &str) -> sqlx::Result<bool> {
         let mut tx = self.pool().begin().await?;
         sqlx::query("select 1 from console_people where name = $1 for update")
@@ -409,6 +499,10 @@ impl Db {
             .await?
             .rows_affected()
             > 0;
+        sqlx::query("with counters as (delete from platform_local_ladders where account_id in (select id from platform_local_accounts where name = $1)) delete from platform_local_accounts where name = $1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
         crate::names::forget_person(&mut tx, name).await?;
         tx.commit().await?;
         Ok(released)
@@ -463,7 +557,13 @@ pub async fn read(
         name = name.or(n);
         groups = groups.or(g);
     }
-    Ok((name, groups.unwrap_or_default()))
+    Ok((name, given(groups.unwrap_or_default())))
+}
+
+/// The groups that the identity provider gives, without the one that only local accounts can have.
+fn given(mut groups: Vec<String>) -> Vec<String> {
+    groups.retain(|g| g != local::ADMINISTRATORS);
+    groups
 }
 
 fn nonce(token: &str) -> Option<String> {
@@ -507,7 +607,7 @@ async fn ask(provider: &Provider, claimed: &Claimed) -> End {
             }
         }
         None => match provider.userinfo(&tokens, subject).await {
-            Ok(Some(info)) => Ok(provider.oidc.identity(&info).1.unwrap_or_default()),
+            Ok(Some(info)) => Ok(given(provider.oidc.identity(&info).1.unwrap_or_default())),
             Ok(None) => {
                 return End::Unread {
                     refresh: None,
@@ -588,8 +688,14 @@ fn sign_in_again() -> ApiError {
     )
 }
 
-/// The person as the provider described them at most an hour ago.
+/// The person as the provider described them at most an hour ago, or with the local account that they have now.
 async fn confirm(s: &AppState, mut person: Person) -> Result<Person, ApiError> {
+    if person.local {
+        return match person.enabled {
+            true => Ok(person),
+            false => Err(ApiError::unauthorized()),
+        };
+    }
     let within = |p: &Person, seconds: f64| p.age.is_some_and(|a| a < seconds);
     let provider = s.provider.as_ref().ok_or_else(sign_in_again)?;
     let deadline = Instant::now() + WAIT;
@@ -633,9 +739,18 @@ pub async fn note_account(s: &AppState, who: &SignedIn<'_>, auth: &str) {
     let _ = s.audit.append(&event).await;
 }
 
-fn issuer(s: &AppState) -> Result<&str, ApiError> {
-    let provider = s.provider.as_ref().ok_or_else(sign_in_again)?;
-    Ok(&provider.settings().issuer)
+fn issuer(s: &AppState) -> Option<&str> {
+    s.provider.as_ref().map(|p| p.settings().issuer.as_str())
+}
+
+/// Whose people can sign in now.
+fn issuers(s: &AppState) -> Result<Vec<&str>, ApiError> {
+    let local = s.local.as_ref().map(|_| local::ISSUER);
+    let all: Vec<&str> = issuer(s).into_iter().chain(local).collect();
+    match all.is_empty() {
+        true => Err(sign_in_again()),
+        false => Ok(all),
+    }
 }
 
 pub fn principal(s: &AppState, name: &str, groups: &[String]) -> Result<Principal, ApiError> {
@@ -655,9 +770,9 @@ pub async fn of_session(
     s: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Person, Principal), ApiError> {
-    let id = s.oidc.as_ref().and_then(|o| o.oidc.session_id(headers));
+    let id = s.platform.sessions().and_then(|w| w.session_id(headers));
     let key = digest(id.ok_or_else(ApiError::unauthorized)?);
-    let found = s.db.person_of_session(issuer(s)?, &key).await;
+    let found = s.db.person_of_session(&issuers(s)?, &key).await;
     let found = found
         .map_err(store_failed)?
         .ok_or_else(ApiError::unauthorized)?;
@@ -669,7 +784,7 @@ pub async fn of_session(
 /// The person behind a personal token.
 pub async fn of_token(s: &AppState, person: Option<Uuid>) -> Result<Person, ApiError> {
     let id = person.ok_or_else(ApiError::unauthorized)?;
-    let found = s.db.person_of_token(issuer(s)?, id).await;
+    let found = s.db.person_of_token(&issuers(s)?, id).await;
     let found = found
         .map_err(store_failed)?
         .ok_or_else(ApiError::unauthorized)?;
@@ -686,7 +801,7 @@ pub fn subject(claims: &serde_json::Map<String, Value>) -> Option<&str> {
 /// The person of a bearer token that the platform has accepted. Its issue is the confirmation, so it counts for an hour,
 /// whatever its own end.
 pub async fn of_bearer(s: &AppState, headers: &HeaderMap) -> Result<(Person, Principal), ApiError> {
-    let issuer = issuer(s)?;
+    let issuer = issuer(s).ok_or_else(ApiError::unauthorized)?;
     let provider = s.provider.as_ref().ok_or_else(ApiError::unauthorized)?;
     let audience = provider.settings().api_audience.as_deref();
     let token = headers
@@ -707,6 +822,7 @@ pub async fn of_bearer(s: &AppState, headers: &HeaderMap) -> Result<(Person, Pri
         return Err(ApiError::unauthorized());
     }
     let (name, groups) = provider.oidc.identity(&claims);
+    let groups = groups.map(given);
     for _ in 0..NOTES {
         let account = s.db.person_by_subject(issuer, subject).await;
         let account = account.map_err(store_failed)?;
@@ -733,7 +849,7 @@ pub async fn of_bearer(s: &AppState, headers: &HeaderMap) -> Result<(Person, Pri
             let (_, first) = known.ok_or_else(|| {
                 error(
                     ErrorCode::Forbidden,
-                    "this user name belongs to another account of the identity provider",
+                    "this user name belongs to another account",
                 )
             })?;
             if first {

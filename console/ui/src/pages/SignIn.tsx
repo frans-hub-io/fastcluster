@@ -1,12 +1,15 @@
-import { ApiError, apiErrorFrom, apiFetch, LOGOUT_PATH, ProductMark, ProductName, ThemeToggle } from '@franshub/ui-shell';
-import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
-import { useEffect, useState } from 'react';
+import { ProductMark, ProductName, ThemeToggle } from '@franshub/ui-shell';
+import { Alert, Button, Card, Divider, Group, Stack, Text, Title } from '@mantine/core';
+import { useEffect } from 'react';
 import { useSignInHelp } from '../api/hooks';
 import type { RefusedSignIn } from '../api/types';
 import { Groups } from '../components/Groups';
+import { LocalSignIn } from '../components/LocalSignIn';
 import { Contact } from '../components/Support';
 import { Loading } from '../components/QueryState';
 import { DOCS_URL } from '../lib/links';
+import { loadPage } from '../lib/navigate';
+import { returnPath } from '../lib/password';
 
 const ERRORS: Record<string, string> = {
   no_access: 'You signed in, but none of your groups has a role in this console. Ask your administrator for one.',
@@ -16,21 +19,6 @@ const ERRORS: Record<string, string> = {
   unavailable: 'Sign-in is not available right now. Try again soon.',
   failed: 'The sign-in failed. Try again.',
 };
-
-/**
- * Without OIDC every `/auth/*` route answers `sso_disabled`. Signing out without a session is the one that changes
- * nothing when OIDC is on.
- */
-async function ssoDisabled(): Promise<boolean> {
-  try {
-    const res = await apiFetch(LOGOUT_PATH, { method: 'POST' });
-    if (res.ok) return false;
-    const err: ApiError = await apiErrorFrom(res);
-    return err.code === 'sso_disabled';
-  } catch {
-    return false;
-  }
-}
 
 /** What the identity provider said, so that the person and the administrator see at once which group is missing. */
 function Arrived({ refused }: { refused: RefusedSignIn }) {
@@ -54,13 +42,15 @@ function Arrived({ refused }: { refused: RefusedSignIn }) {
 }
 
 export default function SignInPage({ loginHref, errorCode }: { loginHref: string; errorCode: string | null }) {
-  const [disabled, setDisabled] = useState<boolean | null>(errorCode === null ? null : false);
-  const help = useSignInHelp().data;
+  const query = useSignInHelp();
+  const help = query.data;
   const refused = errorCode === 'no_access' ? help?.refused : null;
+  // Without an answer the button of single sign-on is the better guess: it says itself when it does not work.
+  const local = help?.local ?? false;
+  const oidc = help?.oidc ?? true;
   useEffect(() => {
     document.title = 'Sign in · FastCluster';
-    if (errorCode === null) void ssoDisabled().then(setDisabled);
-  }, [errorCode]);
+  }, []);
 
   return (
     <main className="fc-standalone">
@@ -74,18 +64,18 @@ export default function SignInPage({ loginHref, errorCode }: { loginHref: string
           </Group>
           <ThemeToggle />
         </Group>
-        {disabled === null ? (
+        {query.isPending ? (
           <Loading />
         ) : (
           <Card withBorder padding="lg">
             <Stack gap="md">
-              {disabled ? (
+              {!local && !oidc ? (
                 <>
                   <Title order={1} size="h2">
                     Sign-in is not configured
                   </Title>
-                  <Text>The web interface needs single sign-on (OIDC), and this console has no identity provider.</Text>
-                  <Text>Ask the people who run this console to configure OIDC. Static API tokens still work with the REST API and MCP.</Text>
+                  <Text>This console has neither local accounts nor an identity provider, so nobody can sign in to the web interface.</Text>
+                  <Text>Ask the people who run this console to configure one of them. Static API tokens still work with the REST API and MCP.</Text>
                   <Button component="a" href={DOCS_URL} target="_blank" rel="noopener noreferrer" variant="default">
                     Read the documentation
                   </Button>
@@ -95,16 +85,20 @@ export default function SignInPage({ loginHref, errorCode }: { loginHref: string
                   <Title order={1} size="h2">
                     Sign in
                   </Title>
-                  <Text>Your own virtual Kubernetes cluster. Use your organisation account.</Text>
+                  <Text>Your own virtual Kubernetes cluster. {oidc ? 'Use your organisation account' : 'Use your account in this console'}{local && oidc ? ', or an account of this console.' : '.'}</Text>
                   {errorCode !== null && (
                     <Alert color="red" title="Sign-in did not work" role="alert">
                       {(Object.hasOwn(ERRORS, errorCode) ? ERRORS[errorCode] : ERRORS.failed)}
                     </Alert>
                   )}
                   {refused && <Arrived refused={refused} />}
-                  <Button component="a" href={loginHref}>
-                    {errorCode === null ? 'Sign in with single sign-on' : 'Sign in again'}
-                  </Button>
+                  {oidc && (
+                    <Button component="a" href={loginHref}>
+                      {errorCode === null ? 'Sign in with single sign-on' : 'Sign in again'}
+                    </Button>
+                  )}
+                  {local && oidc && <Divider label="or" />}
+                  {local && <LocalSignIn onSignedIn={() => loadPage(returnPath(loginHref))} />}
                 </>
               )}
               <Contact support={help?.support} />

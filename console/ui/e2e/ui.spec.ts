@@ -373,7 +373,7 @@ for (const theme of ['dark', 'light'] as const) {
     test('an administrator ends the access of a person and hands over the clusters', async ({ page }) => {
       await visit(page, '/');
       await nav(page, 'People');
-      await expect(page.getByTestId('person-row')).toHaveCount(4);
+      await expect(page.getByTestId('person-row')).toHaveCount(5);
       await check(page, 'people');
       await shot(page, 'people');
       await page.getByRole('link', { name: 'sam@example.com' }).click();
@@ -399,6 +399,93 @@ for (const theme of ['dark', 'light'] as const) {
       await page.getByRole('dialog').getByRole('button', { name: 'Release name' }).click();
       await expect(page.getByTestId('account')).toContainText('No account holds this name.');
       await shot(page, 'person-released');
+    });
+
+    test('local accounts: first sign-in, adding a person and the own password', async ({ page, consoleGuard }) => {
+      consoleGuard.allow(/status of (400|401|403|404)/);
+      await visit(page, '/?mockRole=both');
+      await expect(page.getByRole('link', { name: 'Sign in with single sign-on' })).toBeVisible();
+      await check(page, 'sign-in with both');
+      await shot(page, 'signin-both');
+      await visit(page, '/people?mockRole=local');
+      await expect(page.getByRole('link', { name: 'Sign in with single sign-on' })).toHaveCount(0);
+      const name = page.getByRole('textbox', { name: /^Name/ });
+      const password = page.getByLabel(/^Password/);
+      await name.fill('noor@example.com');
+      await password.fill('wrong');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      await expect(page.getByRole('alert')).toContainText('The name or the password is wrong, or sign-in is blocked for now.');
+      await check(page, 'local sign-in');
+      await shot(page, 'signin-local');
+      await page.evaluate(() => {
+        const key = 'fastcluster-mock-state';
+        const saved = JSON.parse(window.sessionStorage.getItem(key) ?? '{}') as { local: Record<string, object> };
+        Object.assign(saved.local['noor@example.com'] ?? {}, { mustChangePassword: true });
+        window.sessionStorage.setItem(key, JSON.stringify(saved));
+      });
+      await visit(page, '/people');
+      await name.fill('noor@example.com');
+      await password.fill('three quiet wooden boats');
+      await password.press('Enter');
+      const next = page.getByRole('textbox', { name: 'New password', exact: true });
+      await expect(next).toBeFocused();
+      await next.fill('seven green lamps');
+      await page.getByRole('textbox', { name: 'New password again' }).fill('seven green lamps');
+      await check(page, 'new password');
+      await shot(page, 'signin-new-password');
+      // Signed in, the page loads again; the mock takes its role from here.
+      await page.evaluate(() => window.sessionStorage.setItem('fastcluster-mock-role', 'admin'));
+      await page.getByRole('button', { name: 'Change password and sign in' }).click();
+      await page.getByRole('button', { name: 'Add person' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('textbox', { name: /^Name/ }).fill('ira');
+      await dialog.getByRole('combobox', { name: /^Groups/ }).fill('payments');
+      await page.getByRole('option', { name: 'payments-developers' }).click();
+      await page.keyboard.press('Escape');
+      await check(page, 'add person');
+      await shot(page, 'person-add');
+      await dialog.getByRole('button', { name: 'Add person' }).click();
+      await expect(page.getByTestId('one-time-password')).toBeVisible();
+      await check(page, 'one-time password');
+      await shot(page, 'person-one-time-password');
+      await page.getByRole('button', { name: 'Done' }).click();
+      await check(page, 'people with local accounts');
+      await shot(page, 'people-local');
+      await page.getByRole('link', { name: 'noor@example.com' }).click();
+      await expect(page.getByTestId('local-account')).toBeVisible();
+      await check(page, 'person with a local account');
+      await shot(page, 'person-local');
+      await page.getByRole('button', { name: 'Reset password' }).click();
+      await check(page, 'reset password');
+      await shot(page, 'person-reset');
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('button', { name: 'Disable' }).click();
+      await check(page, 'disable');
+      await shot(page, 'person-disable');
+      await visit(page, '/about');
+      await page.getByRole('button', { name: 'Change password' }).click();
+      await check(page, 'change password');
+      await shot(page, 'password-change');
+    });
+
+    test('a blocked sign-in is unlocked by an administrator and by a lead', async ({ page }) => {
+      if ((page.viewportSize()?.width ?? 0) < 500) await page.setViewportSize({ width: 360, height: 800 });
+      await visit(page, '/people?mockRole=admin&mockScene=blocked');
+      await expect(page.getByText('Sign-in blocked')).toBeVisible();
+      await check(page, 'people with a blocked sign-in');
+      await shot(page, 'people-blocked');
+      await page.getByRole('link', { name: 'noor@example.com' }).click();
+      await expect(page.getByTestId('sign-in-blocked')).toBeVisible();
+      await check(page, 'person with a blocked sign-in');
+      await shot(page, 'person-blocked');
+      await page.getByRole('button', { name: 'Unlock noor@example.com' }).click();
+      await expect(page.getByTestId('sign-in-blocked')).toHaveCount(0);
+      await visit(page, '/usage?scope=team%3Apayments&mockRole=lead&mockScene=blocked');
+      await expect(page.getByTestId('blocked-person')).toBeVisible();
+      await check(page, 'team with a blocked sign-in');
+      await shot(page, 'team-blocked');
+      await page.getByRole('button', { name: 'Unlock noor@example.com' }).click();
+      await expect(page.getByTestId('blocked-person')).toHaveCount(0);
     });
 
     test('an administrator frees a reserved name', async ({ page }) => {

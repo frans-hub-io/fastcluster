@@ -1,5 +1,5 @@
 import { delay, http, HttpResponse } from 'msw';
-import type { HealthNote, HealthState, LimitedResource, Cluster, Timeline, TimelineEntry, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, RefusedSignIn, ReservedName, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
+import type { ChangePassword, CreatePerson, HealthNote, HealthState, LimitedResource, LocalAccount, Cluster, Timeline, TimelineEntry, ClusterUsage, CreateCluster, CreateRobot, CreateToken, EndedAccess, OwnerKind, OwnerRef, PendingLogin, Person, Quota, RefusedSignIn, ReservedName, SignIn, Robot, Resources, Team, Token, Totals, UsageReport } from '../api/types';
 import { infoFor, initialAudit, initialClusters, initialNames, initialRobots, initialTokens, LIMITS, makeCluster, markUsed, meFor, PROFILES, ready, ROBOT_PERMISSIONS, SUPPORT, TEAMS, type MockRole, type StoredCluster, type StoredRobot } from './fixtures';
 import { bytesText, cpuText } from '../lib/budget';
 import HEALTH from './health.json';
@@ -9,6 +9,8 @@ const API = '/api/v1';
 const STATE_KEY = 'fastcluster-mock-state';
 
 export const MOCK_TOKEN_VALUE = 'fc_mock-token-value-0123456789abcdef';
+export const MOCK_PASSWORD = 'three quiet wooden boats';
+export const MOCK_ONE_TIME = 'mock-one-time-password';
 export const MOCK_CODE = 'BCDF-GHJK';
 export const MOCK_KUBECONFIG = 'apiVersion: v1\nkind: Config\nclusters:\n- name: fastcluster-demo\n  cluster:\n    server: https://demo.clusters.example.com\nusers:\n- name: fastcluster-demo\n  user:\n    exec:\n      command: fastcluster\n';
 
@@ -16,6 +18,11 @@ interface State {
   role: MockRole;
   signedOut: boolean;
   ssoOff: boolean;
+  localOn: boolean;
+  /** The caller has a local account. */
+  localMe: boolean;
+  local: Record<string, LocalAccount>;
+  passwords: Record<string, string>;
   clusters: StoredCluster[];
   tokens: Token[];
   robots: StoredRobot[];
@@ -31,8 +38,24 @@ interface State {
   refusedSignIn: RefusedSignIn | null;
 }
 
+/** A person whose sign-in strangers and a browser of their own have blocked. */
+export function blockedAccounts(): Record<string, LocalAccount> {
+  const since = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const blocked = [
+    { knownBrowser: true, step: 1, since: since(2), clientAddress: '198.51.100.7' },
+    { knownBrowser: false, step: 3, since: since(180), clientAddress: '2001:db8:1f:22::a9' },
+  ];
+  return { 'noor@example.com': localAccount(['payments-developers'], { lastSignInAt: since(600), blocked }) };
+}
+
+const inAWeek = () => new Date(Date.now() + 7 * 86_400_000).toISOString();
+
+function localAccount(groups: string[], more: Partial<LocalAccount> = {}): LocalAccount {
+  return { groups, access: groups.length > 0, disabled: false, mustChangePassword: false, passwordUntil: null, blocked: [], createdAt: new Date(Date.now() - 86_400_000).toISOString(), lastSignInAt: null, ...more };
+}
+
 function fresh(): State {
-  return { role: 'admin', signedOut: false, ssoOff: false, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), names: initialNames(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true, refusedSignIn: null };
+  return { role: 'admin', signedOut: false, ssoOff: false, localOn: false, localMe: false, local: { 'noor@example.com': localAccount(['payments-developers'], { lastSignInAt: new Date(Date.now() - 3_600_000).toISOString() }) }, passwords: { 'noor@example.com': MOCK_PASSWORD }, clusters: initialClusters(), tokens: initialTokens(), robots: initialRobots(), names: initialNames(), sessions: { 'alex@example.com': 1, 'sam@example.com': 2 }, accounts: ['alex@example.com', 'sam@example.com'], transitionMs: 1500, audit: initialAudit(), requireTeam: false, staleSince: null, loginPending: true, loginSameAddress: true, refusedSignIn: null };
 }
 
 export let state: State = fresh();
@@ -44,7 +67,7 @@ export function resetMockState(): void {
 }
 
 /** Keeps the mock data across page loads in the browser; unused in unit tests. */
-export function persistMockState(init: Partial<Pick<State, 'role' | 'signedOut' | 'ssoOff' | 'clusters' | 'refusedSignIn'>>): void {
+export function persistMockState(init: Partial<Pick<State, 'role' | 'signedOut' | 'ssoOff' | 'localOn' | 'localMe' | 'clusters' | 'refusedSignIn'>>): void {
   const saved = window.sessionStorage.getItem(STATE_KEY);
   if (saved) state = JSON.parse(saved) as State;
   Object.assign(state, init);
@@ -64,7 +87,7 @@ function settle(): void {
 }
 
 const admin = () => state.role === 'admin';
-const me = () => meFor(state.role);
+const me = () => ({ ...meFor(state.role), localAccount: state.localMe });
 const inTeamOf = (c: StoredCluster, p: string) => (c.team ? (me().permissions.scopes[c.team]?.includes(p) ?? false) : false);
 const leads = (c: StoredCluster) => inTeamOf(c, 'teams:lead');
 const owns = (c: StoredCluster) => c.ownerKind === 'User' && c.owner === me().name;
@@ -247,8 +270,33 @@ function newToken(body: CreateToken, owner: string, n: number): Token {
   };
 }
 
+function endAccess(name: string): EndedAccess {
+  const sessions = state.sessions[name] ?? 0;
+  const active = state.tokens.filter((t) => t.owner === name && t.status === 'active');
+  for (const t of active) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
+  state.sessions = Object.fromEntries(Object.entries(state.sessions).filter(([k]) => k !== name));
+  const ofRobots = robotTokensOf(name);
+  for (const { token } of ofRobots) Object.assign(token, { status: 'revoked', revokedAt: new Date().toISOString() });
+  const robotTokens = ofRobots.map(({ token, robot }) => ({ id: token.id, name: token.name, robot: { team: robot.team, name: robot.name } }));
+  return { sessions, tokens: active.length, robotTokens };
+}
+
 export const handlers = [
-  http.get(`${API}/sign-in-help`, () => HttpResponse.json({ support: SUPPORT, refused: state.refusedSignIn })),
+  http.get(`${API}/sign-in-help`, () => HttpResponse.json({ support: SUPPORT, refused: state.refusedSignIn, local: state.localOn, oidc: !state.ssoOff })),
+  http.post(`${API}/sign-in`, async ({ request }) => {
+    const { name, password, newPassword } = (await request.json()) as SignIn;
+    calls.push({ method: 'POST', path: `${API}/sign-in`, body: { name, password, newPassword }, csrf: request.headers.get('X-FransHub-Request') });
+    const account = state.local[name];
+    if (!account || account.disabled || account.blocked.length || state.passwords[name] !== password) return fail(403, 'wrong_password', 'The name or the password is wrong, or sign-in is blocked for now. If this goes on, ask your team lead or administrator.');
+    if (account.mustChangePassword && !newPassword) return fail(403, 'password_change_required', 'this is a one-time password: choose a new one');
+    if (newPassword === 'password1234') return fail(400, 'weak_password', 'this password is too common');
+    if (newPassword) state.passwords[name] = newPassword;
+    account.mustChangePassword = false;
+    account.passwordUntil = null;
+    Object.assign(state, { signedOut: false, localMe: true });
+    save();
+    return new HttpResponse(null, { status: 204 });
+  }),
   http.all(`${API}/*`, async ({ request }) => {
     const url = new URL(request.url);
     const body: unknown = request.method === 'GET' ? null : await request.clone().json().catch(() => null);
@@ -429,26 +477,75 @@ export const handlers = [
   http.get(`${API}/people`, () => {
     if (!admin()) return fail(403, 'forbidden', 'requires permission tokens:admin');
     const active = state.tokens.filter((t) => t.status === 'active');
-    const names = [...new Set([...state.accounts, ...active.map((t) => t.owner), ...state.robots.flatMap((r) => r.tokens.filter((t) => t.status === 'active').map((t) => t.createdBy)), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
-    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, robotTokens: robotTokensOf(name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) }));
+    const names = [...new Set([...state.accounts, ...Object.keys(state.local), ...active.map((t) => t.owner), ...state.robots.flatMap((r) => r.tokens.filter((t) => t.status === 'active').map((t) => t.createdBy)), ...state.clusters.filter((c) => c.ownerKind === 'User').map((c) => c.owner)])].sort();
+    const items = names.map((name): Person => ({ name, sessions: state.sessions[name] ?? 0, tokens: active.filter((t) => t.owner === name).length, robotTokens: robotTokensOf(name).length, clusters: ownedBy(name).length, account: state.accounts.includes(name) || name in state.local, local: state.local[name] ?? null }));
+    return HttpResponse.json({ items, groups: ['payments-developers', 'payments-leads', 'platform-admins'] });
+  }),
+  http.post(`${API}/people`, async ({ request }) => {
+    const { name, groups } = (await request.json()) as CreatePerson;
+    if (name in state.local || state.accounts.includes(name)) return fail(409, 'name_taken', 'another account has this name');
+    state.local[name] = localAccount(groups ?? [], { mustChangePassword: true, passwordUntil: inAWeek() });
+    state.passwords[name] = MOCK_ONE_TIME;
+    record('account.create', null);
+    return HttpResponse.json({ name, password: MOCK_ONE_TIME, validUntil: inAWeek() }, { status: 201 });
+  }),
+  http.post(`${API}/people/:name/password`, ({ params }) => {
+    const name = String(params.name);
+    Object.assign(state.local[name] ?? {}, { mustChangePassword: true, passwordUntil: inAWeek() });
+    if (state.local[name]) state.local[name].blocked = [];
+    state.passwords[name] = MOCK_ONE_TIME;
+    state.sessions[name] = 0;
+    record('account.password.reset', null);
+    return HttpResponse.json({ name, password: MOCK_ONE_TIME, validUntil: inAWeek() });
+  }),
+  http.post(`${API}/people/:name/unlock`, ({ params }) => {
+    const account = state.local[String(params.name)];
+    if (!account) return fail(404, 'not_found', 'local account not found');
+    account.blocked = [];
+    record('account.unlock', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.get(`${API}/teams/:team/blocked-sign-ins`, ({ params }) => {
+    const team = String(params.team);
+    if (!manages(team)) return fail(403, 'forbidden', 'requires permission teams:lead');
+    const items = Object.entries(state.local)
+      .filter(([, a]) => a.blocked.length > 0 && a.groups.some((g) => g.startsWith(team)))
+      .map(([name, a]) => ({ name, blocked: a.blocked }));
     return HttpResponse.json({ items });
   }),
-  http.delete(`${API}/people/:name/access`, ({ params }) => {
+  http.put(`${API}/people/:name/groups`, async ({ params, request }) => {
+    const { groups } = (await request.json()) as { groups: string[] };
+    Object.assign(state.local[String(params.name)] ?? {}, { groups, access: groups.length > 0 });
+    record('account.groups', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post(`${API}/people/:name/disable`, ({ params }) => {
     const name = String(params.name);
-    const sessions = state.sessions[name] ?? 0;
-    const active = state.tokens.filter((t) => t.owner === name && t.status === 'active');
-    for (const t of active) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
-    state.sessions = Object.fromEntries(Object.entries(state.sessions).filter(([k]) => k !== name));
-    const ofRobots = robotTokensOf(name);
-    for (const { token } of ofRobots) Object.assign(token, { status: 'revoked', revokedAt: new Date().toISOString() });
+    Object.assign(state.local[name] ?? {}, { disabled: true });
+    const ended = endAccess(name);
+    record('account.disable', null);
+    return HttpResponse.json(ended);
+  }),
+  http.post(`${API}/people/:name/enable`, ({ params }) => {
+    Object.assign(state.local[String(params.name)] ?? {}, { disabled: false });
+    record('account.enable', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post(`${API}/password`, async ({ request }) => {
+    const { password, newPassword } = (await request.json()) as ChangePassword;
+    if (password !== MOCK_PASSWORD) return fail(403, 'wrong_password', 'The name or the password is wrong, or sign-in is blocked for now. If this goes on, ask your team lead or administrator.');
+    return newPassword === 'password1234' ? fail(400, 'weak_password', 'this password is too common') : new HttpResponse(null, { status: 204 });
+  }),
+  http.delete(`${API}/people/:name/access`, ({ params }) => {
+    const ended = endAccess(String(params.name));
     record('access.end', null);
-    const robotTokens = ofRobots.map(({ token, robot }) => ({ id: token.id, name: token.name, robot: { team: robot.team, name: robot.name } }));
-    return HttpResponse.json({ sessions, tokens: active.length, robotTokens } satisfies EndedAccess);
+    return HttpResponse.json(ended);
   }),
   http.delete(`${API}/people/:name/account`, ({ params }) => {
     const name = String(params.name);
     if (ownedBy(name).length) return fail(409, 'clusters_owned', 'this person still owns clusters');
     state.accounts = state.accounts.filter((n) => n !== name);
+    state.local = Object.fromEntries(Object.entries(state.local).filter(([k]) => k !== name));
     record('access.release', null);
     return new HttpResponse(null, { status: 204 });
   }),

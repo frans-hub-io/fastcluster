@@ -18,17 +18,25 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# A password hash takes seconds without optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [[bin]]
 name = "fastcluster-console"
 path = "src/main.rs"
 
 [dependencies]
-franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
-franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
-franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
-franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
-franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
-franshub-store-pg = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-local = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-store-pg = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["macros"] }

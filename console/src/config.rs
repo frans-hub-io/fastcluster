@@ -28,6 +28,8 @@ pub struct Config {
     pub database: Database,
     pub access: Access,
     #[serde(default)]
+    pub sign_in: SignIn,
+    #[serde(default)]
     pub credentials: Credentials,
     #[serde(default)]
     pub applications: Applications,
@@ -155,6 +157,29 @@ pub struct Database {
 pub struct Access {
     pub file: PathBuf,
     pub static_tokens_file: Option<PathBuf>,
+}
+
+/// How people sign in, next to the identity provider, which the environment describes.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignIn {
+    /// Accounts with a password that the console keeps.
+    pub local: Option<LocalAccounts>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalAccounts {
+    /// The account that exists from the start.
+    pub first_administrator: Option<FirstAdministrator>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirstAdministrator {
+    pub name: String,
+    /// The file with the one-time password.
+    pub password_file: PathBuf,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

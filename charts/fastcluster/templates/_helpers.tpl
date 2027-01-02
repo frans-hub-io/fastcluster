@@ -35,6 +35,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{- end -}}
 
+{{- define "fastcluster.console.signsIn" -}}
+{{- if has (index . 1) ((index . 0).Values.console.signIn | default (list "oidc")) }}true{{ end -}}
+{{- end -}}
+
+{{- define "fastcluster.console.firstAdministratorSecret" -}}
+{{- .Values.console.firstAdministrator.existingSecret | default (printf "%s-first-administrator" (include "fastcluster.console.name" .)) -}}
+{{- end -}}
+
 {{- define "fastcluster.console.config" -}}
 server:
   publicUrl: {{ .Values.console.publicUrl | quote }}
@@ -43,6 +51,13 @@ database:
   urlFile: /etc/fastcluster-console/database/{{ .Values.console.database.key }}
 access:
   file: /etc/fastcluster-console/config/access.yaml
+{{- if include "fastcluster.console.signsIn" (list . "local") }}
+signIn:
+  local:
+    firstAdministrator:
+      name: {{ .Values.console.firstAdministrator.name | quote }}
+      passwordFile: /etc/fastcluster-console/first-administrator/{{ .Values.console.firstAdministrator.key }}
+{{- end }}
 credentials:
   keyFile: /etc/fastcluster-console/credential-key/key.pem
 tokens:

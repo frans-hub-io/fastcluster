@@ -27,7 +27,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
 | `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect. `https`; for development also `http://127.0.0.1:<port>`, not `localhost` |
 | `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
-| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients |
+| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients. With local accounts the log has a warning when a proxy is missing here |
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
@@ -35,6 +35,8 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `database.urlFile` | | PostgreSQL URL. It has to name `sslmode`. With `?sslmode=verify-full` the server needs a certificate for its host name, from a public authority or from the one in `sslrootcert=<file>`. `disable` is a connection without TLS |
 | `access.file` | required | Bindings of users and groups to `viewer`, `developer`, `team-lead`, `auditor`, `admin`, with `global: true` or with `scopes`, a list of teams. A team exists when a binding names it; `"*"` means every such team. `team-lead` cannot be global |
 | `access.staticTokensFile` | none | `name:role:sha256:<hex>` lines. Static tokens own no clusters |
+| `signIn.local` | off | Accounts with a password that the console keeps. In the chart `console.signIn: [local]` |
+| `signIn.local.firstAdministrator` | none | `name` and `passwordFile`, a one-time password of 12 to 256 characters. Made once for each database, in the group `fastcluster-local-administrators`, which a binding of the access file has to give the role `admin` |
 | `credentials.keyFile` | | The key of the operator that signs credentials for virtual clusters (PKCS #8, P-256). Read again for every request. Without it nobody gets a credential |
 | `tokens.maxDays` | 90 | Longest token lifetime |
 | `audit.retentionDays` | 180 | |
@@ -57,7 +59,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `hostCapacity` | `true` | Shows what the nodes can allocate. `false` needs no right on nodes |
 | `support.text`, `support.url` | none | Whom the users ask: one line of at most 200 characters, and an `https` or `mailto` address. Shown wherever the console sends somebody to an administrator, also on the page before the sign-in, so write nothing there that only signed-in people may know. In the chart `console.support` |
 
-OIDC settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account
+OIDC is optional. Its settings are the `FASTCLUSTER_CONSOLE_OIDC_*` variables of the FransHub platform. The first account
 (`sub`) that signs in with a user name keeps it, and every use of a session or a token of a person needs a confirmation by the
 identity provider within the last hour. For that the console needs a refresh token. Many providers give one only for the scope
 `offline_access`: set `FASTCLUSTER_CONSOLE_OIDC_SCOPES`, in the chart `console.oidc.scopes`, for example to
@@ -67,6 +69,10 @@ Dex 2.46 never answers a refresh with `storage.type: memory`; use another storag
 A token acts with the groups its owner had when creating it, without those the owner has lost; create a new token after
 gaining rights. A token of a robot acts in the team of the robot, whoever created it, with permissions that its creator had in that team. No token carries `clusters:admin`, `tokens:admin`, `audit:read`,
 `usage:read` or `teams:lead`; use a static token for the automation of administrators.
+
+`fastcluster-console reset-password <name>` gives a local account a new one-time password and prints it, with the same
+configuration as the server. `fastcluster-console unlock <name>` unblocks a sign-in after failed attempts and leaves the password. Both are
+for the case that no administrator can sign in.
 
 ## Kubernetes rights
 

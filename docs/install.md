@@ -1,7 +1,7 @@
 # Install FastCluster
 
 From an empty host cluster to the first virtual cluster, for the administrator of the host. Plan an hour, most of it for DNS,
-certificates and the identity provider. [The operation guide](operations.md) is for the time after that.
+certificates and, if you use one, the identity provider. [The operation guide](operations.md) is for the time after that.
 
 This guide installs version 0.1.2 from the published chart. [Releases](releases.md) says how to check its signature. The nodes load images
 from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, see [private registries](#private-registries).
@@ -15,7 +15,7 @@ from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, see [private 
 | A Gateway of Gateway API 1.5 or newer, standard channel, whose proxies run as Pods on the Pod network. The [tests](tested.md) use 1.7.0 with Traefik | The addresses of the clusters, the applications and the console |
 | Two domains for nothing else, here `api.example.com` and `apps.example.com`, and a host name for the console outside both, here `console.example.com` | The same. A console inside one of the two domains is refused |
 | PostgreSQL | The console |
-| An identity provider with OIDC | Sign-in |
+| An identity provider with OIDC, if you want single sign-on | Sign-in. Without one the console keeps accounts with a password itself |
 | Helm 3 or newer and `kubectl` | The installation |
 
 Only for a first look? [Try it on your computer](try.md) needs none of this. Without the console you need only the first two: an
@@ -66,7 +66,33 @@ Limit what the Gateway can reach with [this egress policy](../examples/gateway-e
 it as the [host requirements](host-requirements.md) describe. The policy also lets the Gateway reach the console; take
 that rule out when the console has another way.
 
-## 3. The identity provider
+## 3. How people sign in
+
+`console.signIn` names the ways:
+
+| Value | People sign in with |
+|---|---|
+| `[local]` | A name and a password. Administrators add people in the console |
+| `[oidc]`, or nothing | The identity provider |
+| `[local, oidc]` | Either |
+
+You can start with `local` and add an identity provider later. A name belongs to one account, so a person who changes from one way to
+the other keeps the clusters only through a [change of owner](console.md#local-accounts).
+
+### Local accounts
+
+There is nothing to prepare. The chart makes the first administrator, `admin`, with a random one-time password in the Secret
+`fastcluster-console-first-administrator`, once. To choose the password yourself, make a Secret with the key `password`, 12 to 256
+characters, and name it in `console.firstAdministrator.existingSecret`. Do that also when a tool renders the chart without
+access to the cluster, as Argo CD does: the chart then cannot see the password that it made before. The console reads the
+password only when its database has had no first administrator yet. This one-time password has no end; those of people whom an
+administrator adds later work for 7 days.
+
+With local accounts, setting `console.trustedProxies` is a step of the installation: the console limits failed sign-ins for each address,
+and behind a proxy that it does not know everybody has the same one. The console writes a warning in its log when it gets
+requests of such a proxy.
+
+### An identity provider
 
 Register a client for the console:
 
@@ -96,6 +122,8 @@ printf %s "$value" | kubectl -n fastcluster create secret generic console-oidc -
 unset value
 openssl rand -hex 32 | tr -d '\n' | kubectl -n fastcluster create secret generic console-webhook --from-file=key=/dev/stdin
 ```
+
+Leave out `console-oidc` without an identity provider, and `console-webhook` without notifications.
 
 So the values are neither in a file nor in the history of the shell. The receiver of the webhook needs the same key:
 `kubectl -n fastcluster get secret console-webhook -o jsonpath='{.data.key}' | base64 -d`. Both sides sign with exactly these 64 characters.
@@ -158,6 +186,16 @@ console:
     totalPerTeam: {cpu: "20", memory: 40Gi, storage: 100Gi}
 ```
 
+With local accounts only, put this in place of `oidc`:
+
+```yaml
+console:
+  signIn: [local]
+```
+
+The chart gives the first administrator the role `admin` by itself, so `access` needs only the teams. Its groups are the ones that
+you choose for each person on the page **People**.
+
 [Chart values](values.md) lists every value.
 
 What people get wrong most often:
@@ -190,7 +228,9 @@ helm upgrade --install fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster
 | `kubectl get validatingadmissionpolicies \| grep fastcluster` | The policies of the chart |
 | `kubectl -n fastcluster get httproute fastcluster-console -o yaml` | The Gateway has accepted the route |
 | `https://console.example.com` in a browser | The page **Sign in** |
-| Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` the groups of the provider do not match `console.access` |
+| With local accounts, `kubectl -n fastcluster logs deploy/fastcluster-console \| grep trustedProxies` after the first visit in the browser | No line |
+| With local accounts, the command that `helm` printed | The one-time password of `admin`. The first sign-in asks for a new one |
+| Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` your groups do not match `console.access` |
 
 Then let only the Gateway and your monitoring connect to the console, with
 [this ingress policy](../examples/console-ingress.yaml). It has the namespace and the labels of the proxies on port 8080 and the
@@ -202,7 +242,7 @@ console names the setting that it refuses.
 
 ## 7. The first cluster
 
-Sign in as a developer, choose **New cluster**, and wait until its page says `Ready`. Then
+Sign in as a developer, with a local account after **Add person** on the page **People**, choose **New cluster**, and wait until its page says `Ready`. Then
 [install the program](releases.md#install-the-program) on the computer of the developer:
 
 ```sh

@@ -26,6 +26,8 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
         "/api/v1/logins",
         "/api/v1/logins/token",
         "/api/v1/sign-in-help",
+        // tests/local.rs checks who gets in here.
+        "/api/v1/sign-in",
     ];
     for (path, item) in doc["paths"].as_object().unwrap() {
         if open.contains(&path.as_str()) {
@@ -50,7 +52,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 32);
+    assert_eq!(seen, 40);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;

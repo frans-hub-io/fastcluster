@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useTeams, useUsage } from '../api/hooks';
 import type { ClusterUsage, Member, Resources, SubjectUsage, Team, UsageReport } from '../api/types';
+import { BlockedInTeam } from '../components/BlockedSignIn';
 import { PageHeader } from '../components/PageHeader';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { QueryState, StaleAlert } from '../components/QueryState';
@@ -149,6 +150,7 @@ function TeamUsage({ report, team }: { report: UsageReport; team: Team | undefin
           It is written on a cluster, but gives nobody rights.
         </Alert>
       )}
+      {team?.lead && <BlockedInTeam team={name} />}
       <QuotaCard title={`Quota of the team ${name}`} quota={report.quota} />
       {report.members ? (
         <>

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FastCluster console",
-    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:connect, clusters:admin, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
+    "description": "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:connect, clusters:admin, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: POST /api/v1/sign-in with a local account, GET /auth/login?return=/path with the identity provider, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -1442,12 +1442,83 @@
         }
       }
     },
+    "/api/v1/password": {
+      "post": {
+        "tags": [
+          "meta"
+        ],
+        "description": "Changes the password of the caller's local account. All their browser sessions end, and this browser gets a new one. Tokens stay. Only in a browser session.",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed"
+          },
+          "400": {
+            "description": "weak_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong_password, sign_in_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/people": {
       "get": {
         "tags": [
           "people"
         ],
-        "description": "Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin.",
+        "description": "Everybody who has signed in, has an active token or owns a cluster. account says whether an account holds the name, and local describes it when it is a local one. Needs tokens:admin and clusters:admin.",
         "operationId": "list_people",
         "responses": {
           "200": {
@@ -1487,6 +1558,89 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Adds a person with a local account. The answer has a one-time password, once. The name must be free among all accounts. The account cannot get permissions that the caller does not have. Needs tokens:admin and clusters:admin. 404 when local accounts are not configured.",
+        "operationId": "create_person",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePerson"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OneTimePassword"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/people/{name}/access": {
@@ -1494,7 +1648,7 @@
         "tags": [
           "people"
         ],
-        "description": "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
+        "description": "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider; disable a local account instead. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
         "operationId": "end_access",
         "parameters": [
           {
@@ -1551,7 +1705,7 @@
         "tags": [
           "people"
         ],
-        "description": "Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
+        "description": "Releases a user name. An account keeps its name, and another one with the same name is refused. A local account is deleted, and the active tokens that the person created for robots are revoked. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
         "operationId": "release_name",
         "parameters": [
           {
@@ -1595,7 +1749,358 @@
             }
           },
           "409": {
-            "description": "clusters_owned",
+            "description": "clusters_owned, last_administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/disable": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Disables a local account: the person cannot sign in, their browser sessions end, and their active tokens are revoked with those that they created for robots. The clusters stay. Needs tokens:admin and clusters:admin.",
+        "operationId": "disable_person",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndedAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "last_administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/enable": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Enables a local account again, with the password that it had. Revoked tokens stay revoked. Needs tokens:admin and clusters:admin.",
+        "operationId": "enable_person",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Enabled"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/groups": {
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "description": "Changes the groups of a local account, at once for its sessions. Tokens keep no group that the person has lost. Needs tokens:admin and clusters:admin.",
+        "operationId": "change_groups",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeGroups"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "last_administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/password": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Gives a local account a new one-time password, which the answer has once, and ends the browser sessions of the person. Tokens stay. Needs tokens:admin and clusters:admin.",
+        "operationId": "reset_password",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OneTimePassword"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/people/{name}/unlock": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Unblocks the sign-in of a local account after failed attempts, for all browsers. The password, the groups and a disabled account stay as they are. Needs tokens:admin and clusters:admin, or teams:lead in every team in which the person has rights, when they have no others. A lead cannot unblock themselves and gets 404 for everybody else.",
+        "operationId": "unlock_person",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unblocked"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1931,12 +2436,86 @@
         }
       }
     },
+    "/api/v1/sign-in": {
+      "post": {
+        "tags": [
+          "meta"
+        ],
+        "description": "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every refusal has the same answer: a wrong name or password, a disabled account, and a sign-in that failed attempts have blocked. 404 when local accounts are not configured.",
+        "operationId": "sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in"
+          },
+          "400": {
+            "description": "weak_password: 12 to 256 characters, no common password, not the name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong_password, password_change_required, forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/sign-in-help": {
       "get": {
         "tags": [
           "meta"
         ],
-        "description": "Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
+        "description": "The ways to sign in, who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
         "operationId": "sign_in_help",
         "responses": {
           "200": {
@@ -1972,6 +2551,72 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/teams/{team}/blocked-sign-ins": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "description": "The people of the team whose sign-in is blocked after failed attempts and whom the caller may unblock. Needs teams:lead in the team, or tokens:admin and clusters:admin.",
+        "operationId": "blocked_sign_ins",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockedPeople"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2426,6 +3071,38 @@
           "managedToken"
         ]
       },
+      "BlockedPeople": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedPerson"
+            }
+          }
+        }
+      },
+      "BlockedPerson": {
+        "type": "object",
+        "required": [
+          "name",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInBlock"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "Budget": {
         "type": "object",
         "required": [
@@ -2461,6 +3138,38 @@
           "token",
           "apiToken"
         ]
+      },
+      "ChangeGroups": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangePassword": {
+        "type": "object",
+        "required": [
+          "password",
+          "newPassword"
+        ],
+        "properties": {
+          "newPassword": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "The present password."
+          }
+        },
+        "additionalProperties": false
       },
       "Cluster": {
         "type": "object",
@@ -2836,6 +3545,24 @@
         },
         "additionalProperties": false
       },
+      "CreatePerson": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateRobot": {
         "type": "object",
         "required": [
@@ -3077,6 +3804,10 @@
           "owner_not_allowed",
           "owner_name_not_supported",
           "sign_in_required",
+          "wrong_password",
+          "password_change_required",
+          "weak_password",
+          "last_administrator",
           "login_refused",
           "not_found",
           "method_not_allowed",
@@ -3158,14 +3889,20 @@
         "type": "object",
         "required": [
           "oidc",
+          "local",
           "mcp"
         ],
         "properties": {
+          "local": {
+            "type": "boolean",
+            "description": "Sign-in with accounts that the console keeps."
+          },
           "mcp": {
             "type": "boolean"
           },
           "oidc": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Sign-in with the identity provider."
           }
         }
       },
@@ -3340,6 +4077,63 @@
           "storage"
         ]
       },
+      "LocalAccount": {
+        "type": "object",
+        "description": "The account that the console keeps for a person.",
+        "required": [
+          "groups",
+          "access",
+          "disabled",
+          "mustChangePassword",
+          "createdAt",
+          "blocked"
+        ],
+        "properties": {
+          "access": {
+            "type": "boolean",
+            "description": "Whether a binding fits. Without one the person cannot sign in."
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInBlock"
+            },
+            "description": "Failed attempts have blocked the sign-in. Empty when they have not."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lastSignInAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "mustChangePassword": {
+            "type": "boolean",
+            "description": "The password is a one-time password, which the person has not changed yet."
+          },
+          "passwordUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the one-time password stops working. Null when it does not, or when the person has their own password."
+          }
+        }
+      },
       "LoginCode": {
         "type": "object",
         "required": [
@@ -3359,6 +4153,7 @@
           "name",
           "authMethod",
           "ownerSupported",
+          "localAccount",
           "roles",
           "permissions",
           "groups",
@@ -3381,10 +4176,14 @@
             "items": {
               "type": "string"
             },
-            "description": "The groups that the identity provider gave. Empty for every kind of token."
+            "description": "The groups that the identity provider gave, or those of the local account. Empty for every kind of token."
           },
           "kind": {
             "$ref": "#/components/schemas/CallerKind"
+          },
+          "localAccount": {
+            "type": "boolean",
+            "description": "The person has an account of the console, with a password that they can change here."
           },
           "name": {
             "type": "string"
@@ -3499,6 +4298,28 @@
           },
           "used": {
             "$ref": "#/components/schemas/Resources"
+          }
+        }
+      },
+      "OneTimePassword": {
+        "type": "object",
+        "description": "Shown once. The person chooses another one at the first sign-in.",
+        "required": [
+          "name",
+          "password",
+          "validUntil"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The password does not work after this."
           }
         }
       },
@@ -3617,12 +4438,23 @@
         "properties": {
           "account": {
             "type": "boolean",
-            "description": "Whether an account of the identity provider holds the name."
+            "description": "Whether an account holds the name, one of the identity provider or a local one."
           },
           "clusters": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "local": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalAccount",
+                "description": "The local account. Without it the account is one of the identity provider."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -3647,9 +4479,17 @@
       "PersonList": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "groups"
         ],
         "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups that the access bindings name. Empty without local accounts."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -4083,13 +4923,75 @@
           "Shared"
         ]
       },
+      "SignIn": {
+        "type": "object",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "newPassword": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The password to use from now on. Needed with a one-time password, and refused with any other."
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignInBlock": {
+        "type": "object",
+        "description": "A lock after failed attempts. Each browser in which the person has signed in before has its own; all others share one.",
+        "required": [
+          "knownBrowser",
+          "step",
+          "since",
+          "clientAddress"
+        ],
+        "properties": {
+          "clientAddress": {
+            "type": "string",
+            "description": "The address of the last attempt that counted."
+          },
+          "knownBrowser": {
+            "type": "boolean",
+            "description": "It is for a browser in which the person has signed in before."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "step": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1: for 5 minutes, 2: for 30 minutes, 3: until somebody unlocks the account.",
+            "minimum": 0
+          }
+        }
+      },
       "SignInHelp": {
         "type": "object",
         "description": "What the page before the sign-in shows.",
         "required": [
-          "support"
+          "support",
+          "local",
+          "oidc"
         ],
         "properties": {
+          "local": {
+            "type": "boolean",
+            "description": "The ways to sign in."
+          },
+          "oidc": {
+            "type": "boolean"
+          },
           "refused": {
             "oneOf": [
               {
@@ -4639,7 +5541,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "__Host-fastcluster_session",
-        "description": "Set by GET /auth/login. Every request other than GET and HEAD also needs the header X-FransHub-Request: 1"
+        "description": "Set by POST /api/v1/sign-in or by GET /auth/login. Every request other than GET and HEAD also needs the header X-FransHub-Request: 1"
       }
     }
   },

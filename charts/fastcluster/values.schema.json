@@ -271,7 +271,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {
-          "description": "Installs the console. It needs `publicUrl`, `database`, `oidc` and `access`.",
+          "description": "Installs the console. It needs `publicUrl`, `database`, a way to sign in and `access`.",
           "type": "boolean"
         },
         "image": {
@@ -339,8 +339,40 @@
             }
           }
         },
+        "signIn": {
+          "description": "How people sign in: `local` for accounts with a password that the console keeps, `oidc` for an identity provider, or both. Empty means `oidc`.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "local",
+              "oidc"
+            ]
+          }
+        },
+        "firstAdministrator": {
+          "description": "The local account that exists from the start, with the role `admin`. Only with `local` in `signIn`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "User name.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._%+@-]{0,252}$"
+            },
+            "existingSecret": {
+              "description": "Secret with the one-time password, 12 to 256 characters. Empty means that the chart makes `<release>-console-first-administrator` with a random one.",
+              "type": "string"
+            },
+            "key": {
+              "description": "Key of the password in that Secret.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
         "oidc": {
-          "description": "The identity provider.",
+          "description": "The identity provider. Only with `oidc` in `signIn`, or with an empty `signIn`.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -384,7 +416,7 @@
           }
         },
         "access": {
-          "description": "Who may do what. A team exists when a binding names it. At least one binding with the console.",
+          "description": "Who may do what. A team exists when a binding names it. At least one binding with the console, unless `signIn` has `local`: then the chart adds one for the group of the first administrator.",
           "type": "array",
           "items": {
             "type": "object",
@@ -863,9 +895,6 @@
           "publicUrl": {
             "pattern": "^https?://[^/]+$"
           },
-          "access": {
-            "minItems": 1
-          },
           "database": {
             "properties": {
               "existingSecret": {
@@ -873,24 +902,72 @@
                 "minLength": 1
               }
             }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "signIn"
+              ],
+              "properties": {
+                "signIn": {
+                  "contains": {
+                    "const": "local"
+                  }
+                }
+              }
+            },
+            "then": true,
+            "else": {
+              "properties": {
+                "access": {
+                  "minItems": 1
+                }
+              }
+            }
           },
-          "oidc": {
-            "properties": {
-              "issuer": {
-                "type": "string",
-                "minLength": 1
-              },
-              "clientId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "existingSecret": {
-                "type": "string",
-                "minLength": 1
+          {
+            "if": {
+              "required": [
+                "signIn"
+              ],
+              "properties": {
+                "signIn": {
+                  "contains": {
+                    "const": "local"
+                  },
+                  "not": {
+                    "contains": {
+                      "const": "oidc"
+                    }
+                  }
+                }
+              }
+            },
+            "then": true,
+            "else": {
+              "properties": {
+                "oidc": {
+                  "properties": {
+                    "issuer": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "clientId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "existingSecret": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
               }
             }
           }
-        }
+        ]
       }
     }
   }

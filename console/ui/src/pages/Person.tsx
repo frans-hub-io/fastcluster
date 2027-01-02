@@ -4,17 +4,21 @@ import { notifications } from '@mantine/notifications';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { errorMessage } from '../api/client';
-import { useClusters, useEndAccess, usePeople, useReleaseName } from '../api/hooks';
-import type { Cluster, EndedAccess } from '../api/types';
+import { useClusters, useEnableAccount, useEndAccess, usePeople, useReleaseName } from '../api/hooks';
+import type { Cluster, EndedAccess, LocalAccount } from '../api/types';
+import { DisableDialog, GroupsDialog, ResetPasswordDialog } from '../components/AccountDialogs';
+import { BlockedSignIn } from '../components/BlockedSignIn';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
+import { Groups } from '../components/Groups';
 import { managesPeople } from '../lib/access';
+import { formatDateTime, formatRelative } from '../lib/format';
 
 const count = (n: number, one: string) => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
-function EndAccessDialog({ name, robotTokens, onClose }: { name: string; robotTokens: number; onClose: () => void }) {
+function EndAccessDialog({ name, local, robotTokens, onClose }: { name: string; local: boolean; robotTokens: number; onClose: () => void }) {
   const end = useEndAccess();
   const ended = ({ robotTokens: revoked }: EndedAccess) => {
     const robots = [...new Set(revoked.map((t) => `${t.robot.team}/${t.robot.name}`))];
@@ -32,7 +36,7 @@ function EndAccessDialog({ name, robotTokens, onClose }: { name: string; robotTo
             This person created {robotTokens === 1 ? 'it' : 'them'} and can know the value. A pipeline that uses one stops until somebody creates a new token on the page Robots.
           </Alert>
         )}
-        <Alert color="yellow">A person who is not disabled at the identity provider can sign in again at once.</Alert>
+        <Alert color="yellow">{local ? 'The person can sign in again at once. To prevent that, disable the account.' : 'A person who is not disabled at the identity provider can sign in again at once.'}</Alert>
         {end.isError && (
           <Alert color="red" title="The access has not ended completely" role="alert">
             {errorMessage(end.error)}
@@ -51,16 +55,24 @@ function EndAccessDialog({ name, robotTokens, onClose }: { name: string; robotTo
   );
 }
 
-function ReleaseDialog({ name, onClose }: { name: string; onClose: () => void }) {
+function ReleaseDialog({ name, local, onClose }: { name: string; local: boolean; onClose: () => void }) {
   const release = useReleaseName();
   return (
-    <Dialog title="Release the user name" onClose={onClose}>
+    <Dialog title={local ? 'Delete the account' : 'Release the user name'} onClose={onClose}>
       <Stack gap="sm">
         <Text size="sm" className="fc-break">
-          The next account that signs in as <b>{name}</b> gets the name. The sessions and tokens of the account that has it now end.
+          {local ? (
+            <>
+              This deletes the account <b>{name}</b> with its sessions and tokens, also those that the person created for robots. Another person can get the name after that.
+            </>
+          ) : (
+            <>
+              The next account that signs in as <b>{name}</b> gets the name. The sessions and tokens of the account that has it now end.
+            </>
+          )}
         </Text>
         {release.isError && (
-          <Alert color="red" title="Not released" role="alert">
+          <Alert color="red" title={local ? 'Not deleted' : 'Not released'} role="alert">
             {errorMessage(release.error)}
           </Alert>
         )}
@@ -69,7 +81,7 @@ function ReleaseDialog({ name, onClose }: { name: string; onClose: () => void })
             Cancel
           </Button>
           <Button color="red" loading={release.isPending} onClick={() => release.mutate(name, { onSuccess: onClose })}>
-            Release name
+            {local ? 'Delete account' : 'Release name'}
           </Button>
         </Group>
       </Stack>
@@ -93,6 +105,62 @@ function Step({ title, action, children }: { title: string; action?: ReactNode; 
   );
 }
 
+function oneTime({ passwordUntil: until }: LocalAccount) {
+  if (until && Date.parse(until) <= Date.now()) return 'The one-time password does not work any more. Reset the password to give the person a new one.';
+  return `The person has a one-time password and chooses their own at the next sign-in.${until ? ` It works until ${formatDateTime(until)}.` : ''}`;
+}
+
+function AccountStep({ name, account, known, robotTokens }: { name: string; account: LocalAccount; known: string[]; robotTokens: number }) {
+  const enable = useEnableAccount();
+  const [open, setOpen] = useState<'password' | 'groups' | 'disable' | null>(null);
+  const close = () => setOpen(null);
+  return (
+    <Step title="1. Account">
+      <Text size="sm" data-testid="local-account">
+        {account.disabled
+          ? 'This local account is disabled: the person cannot sign in.'
+          : account.mustChangePassword
+            ? oneTime(account)
+            : 'The person signs in with a name and a password. When they leave, disable the account first.'}{' '}
+        {account.lastSignInAt ? `Last sign-in ${formatRelative(account.lastSignInAt)}.` : 'Nobody has signed in with it yet.'}
+      </Text>
+      <BlockedSignIn name={name} blocks={account.blocked} />
+      {!account.access && <Alert color="yellow">No access rule gives a role to this name or to one of its groups, so the person cannot sign in.</Alert>}
+      <div>
+        <Text size="xs" c="dimmed">
+          Groups
+        </Text>
+        <Groups groups={account.groups} />
+      </div>
+      {enable.isError && (
+        <Alert color="red" title="Not enabled" role="alert">
+          {errorMessage(enable.error)}
+        </Alert>
+      )}
+      <Group gap="xs">
+        <Button variant="default" onClick={() => setOpen('groups')}>
+          Change groups
+        </Button>
+        <Button variant="default" onClick={() => setOpen('password')}>
+          Reset password
+        </Button>
+        {account.disabled ? (
+          <Button variant="default" loading={enable.isPending} onClick={() => enable.mutate(name)}>
+            Enable
+          </Button>
+        ) : (
+          <Button color="red" variant="light" onClick={() => setOpen('disable')}>
+            Disable
+          </Button>
+        )}
+      </Group>
+      {open === 'groups' && <GroupsDialog name={name} groups={account.groups} known={known} onClose={close} />}
+      {open === 'password' && <ResetPasswordDialog name={name} disabled={account.disabled} onClose={close} onDisable={() => setOpen('disable')} />}
+      {open === 'disable' && <DisableDialog name={name} robotTokens={robotTokens} onClose={close} />}
+    </Step>
+  );
+}
+
 function Steps({ name }: { name: string }) {
   const people = usePeople();
   const clusters = useClusters();
@@ -100,6 +168,7 @@ function Steps({ name }: { name: string }) {
   const [releasing, setReleasing] = useState(false);
   const [giving, setGiving] = useState<Cluster[] | null>(null);
   const person = people.data?.items.find((p) => p.name === name);
+  const local = person?.local ?? null;
   const sessions = person?.sessions ?? 0;
   const tokens = person?.tokens ?? 0;
   const robotTokens = person?.robotTokens ?? 0;
@@ -108,9 +177,17 @@ function Steps({ name }: { name: string }) {
   return (
     <Stack gap="md">
       <Text size="sm">When a person leaves, do these steps in this order.</Text>
-      <Step title="1. Identity provider">
-        <Text size="sm">Disable the person there first. Otherwise they can sign in to the console again. Alone, this ends their access within an hour.</Text>
-      </Step>
+      <QueryState query={people}>
+        {() =>
+          local ? (
+            <AccountStep name={name} account={local} known={people.data?.groups ?? []} robotTokens={robotTokens} />
+          ) : (
+            <Step title="1. Identity provider">
+              <Text size="sm">Disable the person there first. Otherwise they can sign in to the console again. Alone, this ends their access within an hour.</Text>
+            </Step>
+          )
+        }
+      </QueryState>
       <QueryState query={people}>
         {() => (
           <Step
@@ -166,25 +243,27 @@ function Steps({ name }: { name: string }) {
       <QueryState query={people}>
         {() => (
           <Step
-            title="4. User name"
+            title={local ? '4. Delete the account' : '4. User name'}
             action={
               person?.account && (
                 <Button variant="default" disabled={!clusters.data || owned.length > 0} onClick={() => setReleasing(true)}>
-                  Release name
+                  {local ? 'Delete account' : 'Release name'}
                 </Button>
               )
             }
           >
             <Text size="sm" data-testid="account">
-              {person?.account
+              {local
+                ? 'This frees the name for another person. It needs all clusters handed over. A disabled account can also stay.'
+                : person?.account
                 ? 'The name belongs to the account of this person. Release it only when somebody else gets the same name. That needs all clusters handed over.'
                 : 'No account holds this name.'}
             </Text>
           </Step>
         )}
       </QueryState>
-      {releasing && <ReleaseDialog name={name} onClose={() => setReleasing(false)} />}
-      {ending && <EndAccessDialog name={name} robotTokens={robotTokens} onClose={() => setEnding(false)} />}
+      {releasing && <ReleaseDialog name={name} local={!!local} onClose={() => setReleasing(false)} />}
+      {ending && <EndAccessDialog name={name} local={!!local} robotTokens={robotTokens} onClose={() => setEnding(false)} />}
       {giving && <OwnerDialog clusters={giving} onClose={() => setGiving(null)} />}
     </Stack>
   );
