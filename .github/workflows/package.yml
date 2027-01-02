@@ -107,6 +107,9 @@ jobs:
         run: cargo test --locked -p fastcluster
       - name: Build
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export CARGO_HOME='C:\cargo'
+          fi
           crates=${CARGO_HOME:-$HOME/.cargo}
           source=$PWD
           if [ "$RUNNER_OS" = Windows ]; then

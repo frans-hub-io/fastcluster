@@ -4,6 +4,13 @@ All notable changes to FastCluster are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Security
+
+- The console and the command line use rustls 0.23.49 with aws-lc-rs. TLS 1.3 connections prefer the hybrid post-quantum key exchange
+  X25519MLKEM768 when the other side supports it, and a classical one otherwise.
+
 <!-- --8<-- [start:releases] -->
 ## 0.1.2 - 2027-01-01
 

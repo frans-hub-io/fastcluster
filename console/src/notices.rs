@@ -65,6 +65,7 @@ pub struct Webhook {
 impl Webhook {
     pub fn new(cfg: &config::Webhook) -> anyhow::Result<Self> {
         let url = cfg.address()?;
+        franshub_http::install_crypto_provider();
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
@@ -569,6 +570,7 @@ mod tests {
             assert!(done.status.success() && text.contains("1 passed"), "{text}");
             return;
         }
+        franshub_http::install_crypto_provider();
         let rt = tokio::runtime::Builder::new_current_thread();
         let rt = { rt }.enable_all().build().unwrap();
         rt.block_on(async {
