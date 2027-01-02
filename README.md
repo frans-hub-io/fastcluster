@@ -1,7 +1,10 @@
 # FastCluster
 
-FastCluster gives each developer a Kubernetes cluster of their own inside a shared host cluster, with a fixed resource
-budget. The developer is `cluster-admin` in the virtual cluster and has no rights on the host.
+**A Kubernetes cluster for each developer, inside the one you already have.** A developer opens a web page, chooses **New cluster**, and about
+a minute later is the administrator of a cluster of their own. They can install operators, create namespaces and break things, and
+nobody else notices. Each cluster has a fixed size and ends by itself when nobody uses it.
+
+[What is FastCluster](docs/concepts.md) explains it with an example.
 
 **Status: 0.1.2 is the newest release**, see the [changelog](CHANGELOG.md). Images, chart and program are signed, see [releases](docs/releases.md). The API is
 `v1beta1` and can still change before 1.0. A whole day of use, from the first sign-in to the end of the clusters, is tested on host Kubernetes 1.36 and 1.37. The
@@ -16,34 +19,65 @@ You need Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installa
 [kubectl](https://kubernetes.io/docs/tasks/tools/). On macOS: `brew install kind helm kubectl`, and start Docker.
 
 <!-- --8<-- [start:try] -->
-**1. Start it.** The first time takes about five minutes:
+### 1. Start it
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/frans-hub-io/fastcluster/main/examples/try.sh
 bash try.sh
 ```
 
-The script makes a local Kubernetes cluster with kind and installs FastCluster from the published images, with its console, a database and a
-test sign-in. Leave the window open.
+The script makes a small Kubernetes cluster in Docker. It plays the part of the host, the cluster that a company already has. Then it installs
+FastCluster in it. After two to five minutes you see:
 
-**2. Open the console** at `http://127.0.0.1:8800`. Sign in as `you@example.com` with the password `password`.
+```text
+FastCluster runs. Leave this window open.
+```
 
-**3. Create a cluster.** Choose **New cluster**, name it `demo`, and wait until its page says `Ready`.
+### 2. Open the console
 
-**4. Use it.** In a second window, in the same directory:
+Go to `http://127.0.0.1:8800` and sign in as `you@example.com` with the password `password`. You see an empty list: there are no
+clusters yet.
+
+### 3. Create a cluster
+
+Choose **New cluster**, enter the name `demo` and choose **Create cluster**. After about a minute its page says `Ready`. Without FastCluster, a
+developer would ask an administrator and wait.
+
+### 4. Work in it
+
+Open a second window in the same directory. The first command opens a shell in which `kubectl` talks to your new cluster:
 
 ```sh
 bash try.sh shell demo
-kubectl create deployment web --image=nginx
-kubectl get pods
+kubectl create namespace shop
+kubectl create deployment web --image=nginx --namespace shop
+kubectl get pods --namespace shop
 ```
 
-In this shell `kubectl` talks to your virtual cluster. `exit` leaves it.
+`web` is `Running`. You made a namespace and started an application, as the administrator of the cluster `demo`. Look at its page in the console
+again: it shows how much of its size is in use.
 
-**5. Remove everything** with `bash try.sh delete`.
+### 5. Look from the outside
 
-The trial is only reachable from your computer and has no web addresses for applications or clusters. That is why it uses `bash try.sh shell`
-in place of the program `fastcluster`, which an installation for a team uses.
+Leave the shell and ask the host for the same Pod:
+
+```sh
+exit
+kubectl --context kind-fastcluster-try get namespace shop
+kubectl --context kind-fastcluster-try get pods --namespace vc-demo
+```
+
+The host does not know a namespace `shop`; the first command says `NotFound`. The second one shows that your Pod runs in `vc-demo`, the place
+for everything of the cluster `demo`. That is the whole idea: inside you can do anything, and outside it stays in its box.
+
+### 6. Remove everything
+
+```sh
+bash try.sh delete
+```
+
+The trial can only be reached from your computer and gives applications no web address. In an installation for a team, the program
+`fastcluster` takes the place of `bash try.sh shell`.
 <!-- --8<-- [end:try] -->
 
 For a team, go on with [the installation](docs/install.md).

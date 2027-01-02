@@ -243,8 +243,12 @@ jobs:
             -d '{"name":"demo","team":"demo","profile":"small"}' http://127.0.0.1:8800/api/v1/clusters
       - name: Use it
         run: |
-          printf '%s\n' 'set -e' 'kubectl create deployment web --image=nginx' 'kubectl rollout status deployment/web --timeout=5m' 'kubectl get pods' |
+          printf '%s\n' 'set -e' 'kubectl create namespace shop' 'kubectl create deployment web --image=nginx --namespace shop' \
+            'kubectl rollout status deployment/web --namespace shop --timeout=5m' 'kubectl get pods --namespace shop' |
             SHELL=/bin/bash bash examples/try.sh shell demo
+          ! kubectl --context kind-fastcluster-try get namespace shop || exit 1
+          kubectl --context kind-fastcluster-try get pods --namespace vc-demo | tee pods.txt
+          grep -q '^web-.*Running' pods.txt
       - name: Diagnostics
         if: failure()
         run: |
