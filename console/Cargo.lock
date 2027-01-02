@@ -976,7 +976,7 @@ dependencies = [
 [[package]]
 name = "franshub-access"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -990,7 +990,7 @@ dependencies = [
 [[package]]
 name = "franshub-auth"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1014,7 +1014,7 @@ dependencies = [
 [[package]]
 name = "franshub-http"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "axum",
@@ -1039,7 +1039,7 @@ dependencies = [
 [[package]]
 name = "franshub-observe"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "axum",
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "franshub-oidc"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "franshub-store-pg"
 version = "0.1.0"
-source = "git+https://github.com/frans-hub-io/franshub-platform?rev=91e3665990904da015cbfe93692b2ae98f1b7586#91e3665990904da015cbfe93692b2ae98f1b7586"
+source = "git+https://github.com/frans-hub-io/franshub-platform?rev=5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab#5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab"
 dependencies = [
  "anyhow",
  "async-trait",
