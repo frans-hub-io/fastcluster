@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use franshub_access::{AuditEvent, AuditStore};
-use franshub_oidc::session::{PendingLogin, digest};
+use franshub_http::ClientAddr;
+use franshub_oidc::session::PendingLogin;
 use franshub_oidc::{CALLBACK_PATH, Oidc, OidcRuntime, cookie_value};
 use serde::Deserialize;
 use serde_json::json;
@@ -145,20 +146,12 @@ async fn pending(
     headers: &HeaderMap,
     state: Option<&str>,
 ) -> Result<PendingLogin, Failed> {
-    let pending = match state {
-        Some(state) => rt.sessions().take_login(state).await,
-        None => Ok(None),
-    };
+    let pending = rt.take_login(headers, state).await;
     let pending = pending.map_err(|e| unavailable("reading a pending login", e))?;
-    pending
-        .filter(|p| {
-            cookie_value(headers, &rt.oidc.login_cookie_name())
-                .is_some_and(|b| digest(b) == p.browser)
-        })
-        .ok_or_else(|| {
-            tracing::warn!(target: "audit", "sign-in callback rejected: unknown, used or expired state, or another browser");
-            Failed::quiet("invalid_state")
-        })
+    pending.ok_or_else(|| {
+        tracing::warn!(target: "audit", "sign-in callback rejected: unknown, used or expired state, or another browser");
+        Failed::quiet("invalid_state")
+    })
 }
 
 /// The new session and where the browser goes.
@@ -166,6 +159,7 @@ async fn sign_in(
     s: &AppState,
     rt: &OidcRuntime,
     provider: &Provider,
+    client: ClientAddr,
     headers: &HeaderMap,
     q: Callback,
 ) -> Result<(String, String), Failed> {
@@ -182,7 +176,12 @@ async fn sign_in(
     }
     let code = q.code.filter(|c| !c.is_empty() && c.len() <= 4096);
     let code = code.ok_or_else(|| Failed::quiet("invalid_state"))?;
+    let turn = rt.oidc.exchange_turn(client).await.ok_or_else(|| {
+        tracing::warn!("too many sign-ins at once: one ended without a token request");
+        Failed::quiet("unavailable")
+    })?;
     let tokens = provider.exchange(&code, &pending.verifier).await;
+    drop(turn);
     let tokens = tokens.map_err(|e| {
         match e {
             Failure::Refused(code) => tracing::warn!(%code, "code exchange refused"),
@@ -268,6 +267,7 @@ async fn sign_in(
 
 async fn callback(
     State(s): State<AppState>,
+    extensions: Extensions,
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Response {
@@ -276,7 +276,7 @@ async fn callback(
     };
     let oidc = &rt.oidc;
     let no_login = oidc.cookie(&oidc.login_cookie_name(), "", Duration::ZERO);
-    let done = sign_in(&s, rt, provider, &headers, q).await;
+    let done = sign_in(&s, rt, provider, ClientAddr::of(&extensions), &headers, q).await;
     let result = done.as_ref().map_or_else(|f| f.result, |_| "success");
     metrics::counter!("oidc_logins_total", "result" => result).increment(1);
     match done {
@@ -286,7 +286,10 @@ async fn callback(
             redirect(&to, &[cookie, no_login, refused_cookie(oidc, None)])
         }
         Err(f) => {
-            if let Some((name, reason)) = f.audit {
+            let audit = f
+                .audit
+                .filter(|(name, _)| name.is_some() || rt.audits_unknown_failure());
+            if let Some((name, reason)) = audit {
                 let name = name.as_deref().unwrap_or("unknown");
                 let mut detail = json!({"reason": reason});
                 if let Some(arrived) = &f.arrived {

@@ -10,6 +10,9 @@ All notable changes to FastCluster are documented here. The format follows
 
 - The console and the command line use rustls 0.23.49 with aws-lc-rs. TLS 1.3 connections prefer the hybrid post-quantum key exchange
   X25519MLKEM768 when the other side supports it, and a classical one otherwise.
+- A pending sign-in to the console is an encrypted cookie in the browser instead of a row in the database, and each one is used once.
+  Token requests to the identity provider wait for a turn, and a client has only a part of the turns. During a rolling update a sign-in
+  that began on a new replica and comes back to an old one has to start again.
 
 <!-- --8<-- [start:releases] -->
 ## 0.1.2 - 2027-01-01

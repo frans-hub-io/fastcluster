@@ -157,6 +157,11 @@ pub async fn client_addr(State(s): State<AppState>, mut req: Request, next: Next
     let known = is_client(&s.cfg.server.trusted_proxies, peer, ip, req.headers());
     req.extensions_mut().insert(ClientAddr(ip));
     req.extensions_mut().insert(ClientKnown(known));
+    req.extensions_mut().insert(franshub_http::ClientAddr {
+        ip,
+        forwarded: ip != peer.to_canonical(),
+        unknown: !known,
+    });
     crate::audit::CLIENT.scope(ip, next.run(req)).await
 }
 
