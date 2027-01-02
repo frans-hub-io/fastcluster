@@ -112,7 +112,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             crates=$(cygpath -w "$crates")
             source=$(cygpath -w "$source")
-            export CFLAGS_x86_64_pc_windows_msvc="-DNDEBUG -d1trimfile:$crates\\"
+            export CFLAGS_x86_64_pc_windows_msvc="-DNDEBUG -d1trimfile:$(cygpath -w -s "$crates")\\"
           fi
           export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$crates=/cargo --remap-path-prefix=$source=/build"
           for build in $BUILDS; do
