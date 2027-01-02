@@ -10,6 +10,44 @@ upstream Kubernetes conformance tests run against a virtual cluster on host Kube
 
 ![FastCluster console: the clusters of a developer and of the team, with state, owner, budget, use and end](docs/assets/screens/clusters.webp)
 
+## Start here: FastCluster on your computer
+
+You need Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation), [Helm](https://helm.sh/docs/intro/install/) and
+[kubectl](https://kubernetes.io/docs/tasks/tools/). On macOS: `brew install kind helm kubectl`, and start Docker.
+
+<!-- --8<-- [start:try] -->
+**1. Start it.** The first time takes about five minutes:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/frans-hub-io/fastcluster/main/examples/try.sh
+bash try.sh
+```
+
+The script makes a local Kubernetes cluster with kind and installs FastCluster from the published images, with its console, a database and a
+test sign-in. Leave the window open.
+
+**2. Open the console** at `http://127.0.0.1:8800`. Sign in as `you@example.com` with the password `password`.
+
+**3. Create a cluster.** Choose **New cluster**, name it `demo`, and wait until its page says `Ready`.
+
+**4. Use it.** In a second window, in the same directory:
+
+```sh
+bash try.sh shell demo
+kubectl create deployment web --image=nginx
+kubectl get pods
+```
+
+In this shell `kubectl` talks to your virtual cluster. `exit` leaves it.
+
+**5. Remove everything** with `bash try.sh delete`.
+
+The trial is only reachable from your computer and has no web addresses for applications or clusters. That is why it uses `bash try.sh shell`
+in place of the program `fastcluster`, which an installation for a team uses.
+<!-- --8<-- [end:try] -->
+
+For a team, go on with [the installation](docs/install.md).
+
 ## What you get
 
 - **For a developer:** a cluster of their own, with Pods, Services, volumes, custom resources, webhooks and operators, and
@@ -91,36 +129,6 @@ The syncer copies Pods, Services, volumes and routes to the host, where the sche
 has no rights there.
 <!-- --8<-- [end:how] -->
 
-## Try it without the console
-
-You need Docker, kind, Helm, kubectl, Go and make, and a clone of the repository. This makes a local kind cluster with Cilium:
-
-```sh
-make image
-test/e2e/setup.sh
-kubectl apply -f examples/virtualcluster.yaml
-kubectl wait vc anna --for=condition=Ready --timeout=3m
-```
-
-Connect with the kubeconfig for administrators of the host. Its certificate is valid for 24 hours, and the operator renews it.
-
-```sh
-kubectl -n vc-anna-system get secret kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > anna.kubeconfig
-kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
-kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
-```
-
-Clean up. The example deletes its volumes with the cluster:
-
-```sh
-kill %1
-kubectl delete -f examples/virtualcluster.yaml
-rm anna.kubeconfig
-```
-
-After that you can apply the example again. `kind delete cluster --name fastcluster-dev` removes everything, and you can start
-from the top.
-
 ## Good to know as a developer
 
 - **A cluster ends.** Its page says when. If the reason is that nobody uses it, a `kubectl` command, **Keep** or `fastcluster keep`
@@ -142,7 +150,8 @@ from the top.
 
 ## Development
 
-`make vet`, `make test` (unit and envtest) and `make lint-chart`. `mkdocs build --strict` builds the site from `docs/`, with the packages
+`make vet`, `make test` (unit and envtest) and `make lint-chart`. `make image` and `test/e2e/setup.sh` make a kind cluster with the
+FastCluster of your working copy. `mkdocs build --strict` builds the site from `docs/`, with the packages
 of `.github/requirements/docs.txt`. The scripts in `test/e2e` need the kind cluster;
 `test/e2e/day.sh` walks a whole day as a person, a robot and an agent. It runs for every pull request on host Kubernetes 1.37, and
 with the label `host-1.36` on 1.36.

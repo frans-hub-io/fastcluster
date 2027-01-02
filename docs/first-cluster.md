@@ -1,7 +1,8 @@
 # Your first cluster
 
 From the sign-in to an application that your team can open, for a developer. You need the address of the console from your
-administrator, here `https://console.example.com`, and `kubectl`.
+administrator, here `https://console.example.com`, and `kubectl`. No FastCluster yet?
+[Try it on your computer](try.md) or [install it for a team](install.md).
 
 ## 1. Create it
 

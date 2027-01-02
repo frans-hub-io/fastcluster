@@ -13,9 +13,9 @@ a token, agents over MCP. FastCluster is open source (Apache-2.0). Version 0.1.2
 newest release, see [what changed](release-notes.md).
 
 <div class="fc-hero__actions" markdown>
-[Get started :material-arrow-right:](first-cluster.md){ .md-button .md-button--primary }
+[Try it on your computer :material-arrow-right:](try.md){ .md-button .md-button--primary }
+[Install for a team](install.md){ .md-button }
 [Concepts](concepts.md){ .md-button }
-[Reference](console.md){ .md-button }
 </div>
 
 </div>
