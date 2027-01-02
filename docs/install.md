@@ -18,8 +18,8 @@ from `docker.io`, `registry.k8s.io` and `ghcr.io`. If they cannot, see [private 
 | An identity provider with OIDC | Sign-in |
 | Helm 3 or newer and `kubectl` | The installation |
 
-Without the console you need only the first two: an administrator then makes clusters with `kubectl`, see
-[the README](../README.md).
+Only for a first look? [Try it on your computer](try.md) needs none of this. Without the console you need only the first two: an
+administrator then makes clusters with `kubectl` from [this example](../examples/virtualcluster.yaml).
 
 ## 2. The Gateway
 

@@ -224,15 +224,28 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cluster-tools
-      - run: bash examples/try.sh
-      - name: Use the virtual cluster as the README says
+      - name: Start it
         run: |
-          bash examples/try.sh connect &
-          export KUBECONFIG=$PWD/demo.kubeconfig
-          timeout 60 bash -c 'until kubectl get namespaces; do sleep 1; done'
-          kubectl create deployment web --image=nginx
-          kubectl rollout status deployment/web --timeout=5m
-          kubectl get pods
+          nohup bash examples/try.sh > try.log 2>&1 &
+          timeout 900 bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:8800/; do sleep 3; done' || { cat try.log; exit 1; }
+          cat try.log
+      - name: Sign in and create a cluster
+        run: |
+          form=$(curl -fsSL -b jar -c jar -o /dev/null -w '%{url_effective}' http://127.0.0.1:8800/auth/login)
+          end=$(curl -fsSL -b jar -c jar -o /dev/null -w '%{url_effective}' --data-urlencode login=you@example.com --data-urlencode password=password "$form")
+          [ "$end" = http://127.0.0.1:8800/ ] || { echo "the sign-in ended at $end"; exit 1; }
+          curl -fsS -b jar -H 'X-FransHub-Request: 1' -H 'Content-Type: application/json' \
+            -d '{"name":"demo","team":"demo","profile":"small"}' http://127.0.0.1:8800/api/v1/clusters
+      - name: Use it
+        run: |
+          printf '%s\n' 'set -e' 'kubectl create deployment web --image=nginx' 'kubectl rollout status deployment/web --timeout=5m' 'kubectl get pods' |
+            SHELL=/bin/bash bash examples/try.sh shell demo
+      - name: Diagnostics
+        if: failure()
+        run: |
+          cat try.log
+          kubectl --context kind-fastcluster-try get pods -A
+          kubectl --context kind-fastcluster-try -n fastcluster logs deploy/fastcluster-console --all-containers --tail=60
       - run: docker stats --no-stream
       - run: bash examples/try.sh delete
   passed:

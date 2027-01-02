@@ -10,6 +10,44 @@ upstream Kubernetes conformance tests run against a virtual cluster on host Kube
 
 ![FastCluster console: the clusters of a developer and of the team, with state, owner, budget, use and end](docs/assets/screens/clusters.webp)
 
+## Start here: FastCluster on your computer
+
+You need Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation), [Helm](https://helm.sh/docs/intro/install/) and
+[kubectl](https://kubernetes.io/docs/tasks/tools/). On macOS: `brew install kind helm kubectl`, and start Docker.
+
+<!-- --8<-- [start:try] -->
+**1. Start it.** The first time takes about five minutes:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/frans-hub-io/fastcluster/main/examples/try.sh
+bash try.sh
+```
+
+The script makes a local Kubernetes cluster with kind and installs FastCluster from the published images, with its console, a database and a
+test sign-in. Leave the window open.
+
+**2. Open the console** at `http://127.0.0.1:8800`. Sign in as `you@example.com` with the password `password`.
+
+**3. Create a cluster.** Choose **New cluster**, name it `demo`, and wait until its page says `Ready`.
+
+**4. Use it.** In a second window, in the same directory:
+
+```sh
+bash try.sh shell demo
+kubectl create deployment web --image=nginx
+kubectl get pods
+```
+
+In this shell `kubectl` talks to your virtual cluster. `exit` leaves it.
+
+**5. Remove everything** with `bash try.sh delete`.
+
+The trial is only reachable from your computer and has no web addresses for applications or clusters. That is why it uses `bash try.sh shell`
+in place of the program `fastcluster`, which an installation for a team uses.
+<!-- --8<-- [end:try] -->
+
+For a team, go on with [the installation](docs/install.md).
+
 ## What you get
 
 - **For a developer:** a cluster of their own, with Pods, Services, volumes, custom resources, webhooks and operators, and
@@ -90,28 +128,6 @@ The operator then makes two host namespaces:
 The syncer copies Pods, Services, volumes and routes to the host, where the scheduler and the nodes of the host run them. The developer
 has no rights there.
 <!-- --8<-- [end:how] -->
-
-## Try it on your computer
-
-One script makes a local cluster with kind, installs the newest release from the published images and makes one virtual cluster. You
-need Docker, [kind](https://kind.sigs.k8s.io), Helm and kubectl. There is no console in this trial: it needs an identity
-provider and PostgreSQL.
-
-```sh
-curl -fsSLO https://raw.githubusercontent.com/frans-hub-io/fastcluster/main/examples/try.sh
-bash try.sh
-bash try.sh connect
-```
-
-`connect` keeps running. Use the virtual cluster in a second terminal, in the same directory:
-
-```sh
-export KUBECONFIG=$PWD/demo.kubeconfig
-kubectl create deployment web --image=nginx
-kubectl get pods
-```
-
-`bash try.sh delete` removes everything. The kubeconfig is the one for administrators of the host; its certificate is valid for 24 hours.
 
 ## Good to know as a developer
 

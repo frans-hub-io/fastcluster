@@ -95,6 +95,7 @@ validation:
 
 nav:
   - Home: index.md
+  - Try it: try.md
   - Concepts: concepts.md
   - For developers:
       - First cluster: first-cluster.md
