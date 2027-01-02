@@ -215,9 +215,47 @@ jobs:
     uses: ./.github/workflows/upgrade.yml
     permissions:
       contents: read
+  try:
+    name: try on your computer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cluster-tools
+      - name: Start it
+        timeout-minutes: 12
+        run: |
+          nohup bash examples/try.sh > try.log 2>&1 &
+          script=$!
+          until curl -fsS -o /dev/null http://127.0.0.1:8800/; do
+            kill -0 "$script" || { cat try.log; exit 1; }
+            sleep 3
+          done
+          cat try.log
+      - name: Sign in and create a cluster
+        run: |
+          form=$(curl -fsSL -b jar -c jar -o /dev/null -w '%{url_effective}' http://127.0.0.1:8800/auth/login)
+          end=$(curl -fsSL -b jar -c jar -o /dev/null -w '%{url_effective}' --data-urlencode login=you@example.com --data-urlencode password=password "$form")
+          [ "$end" = http://127.0.0.1:8800/ ] || { echo "the sign-in ended at $end"; exit 1; }
+          curl -fsS -b jar -H 'X-FransHub-Request: 1' -H 'Content-Type: application/json' \
+            -d '{"name":"demo","team":"demo","profile":"small"}' http://127.0.0.1:8800/api/v1/clusters
+      - name: Use it
+        run: |
+          printf '%s\n' 'set -e' 'kubectl create deployment web --image=nginx' 'kubectl rollout status deployment/web --timeout=5m' 'kubectl get pods' |
+            SHELL=/bin/bash bash examples/try.sh shell demo
+      - name: Diagnostics
+        if: failure()
+        run: |
+          cat try.log
+          kubectl --context kind-fastcluster-try get pods -A
+          kubectl --context kind-fastcluster-try -n fastcluster logs deploy/fastcluster-console --all-containers --tail=60
+      - run: docker stats --no-stream
+      - run: bash examples/try.sh delete
   passed:
     name: ci passed
-    needs: [release-scripts, test, race, dependencies, e2e, e2e-failures, interface, console, console-e2e, upgrade]
+    needs: [release-scripts, test, race, dependencies, e2e, e2e-failures, interface, console, console-e2e, upgrade, try]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
