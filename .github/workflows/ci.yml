@@ -225,9 +225,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/cluster-tools
       - name: Start it
+        timeout-minutes: 12
         run: |
           nohup bash examples/try.sh > try.log 2>&1 &
-          timeout 900 bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:8800/; do sleep 3; done' || { cat try.log; exit 1; }
+          script=$!
+          until curl -fsS -o /dev/null http://127.0.0.1:8800/; do
+            kill -0 "$script" || { cat try.log; exit 1; }
+            sleep 3
+          done
           cat try.log
       - name: Sign in and create a cluster
         run: |

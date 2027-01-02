@@ -153,7 +153,7 @@ spec:
         - {name: sign-in-data, emptyDir: {}}
 EOF
 )" >/dev/null
-  kubectl "${host[@]}" -n fastcluster rollout status deploy/fastcluster --timeout=10m >/dev/null
+  kubectl "${host[@]}" -n fastcluster rollout status deploy/fastcluster-operator --timeout=10m >/dev/null
   kubectl "${host[@]}" -n fastcluster rollout status deploy/fastcluster-console --timeout=10m >/dev/null
   kubectl "${host[@]}" -n fastcluster label ns fastcluster try=ready --overwrite >/dev/null
 }
