@@ -12,8 +12,11 @@ All notable changes to FastCluster are documented here. The format follows
   keeps; `[local, oidc]` offers both, and existing values work as before. The chart makes the first administrator with a random
   one-time password in a Secret, and the install notes name the command that prints it. Administrators add people on the page **People**, give
   them groups, reset passwords, disable, enable and delete accounts. Everybody with such an account changes the own password on **About**.
-  `fastcluster login`, tokens, robots and MCP work for them as for everybody.
-- `fastcluster-console reset-password <name>` gives a local account a new one-time password when no administrator can sign in.
+  `fastcluster login`, tokens, robots and MCP work for them as for everybody. One-time passwords of added and reset accounts end after 7 days.
+  Failed sign-ins block an account in steps: for 5 minutes, for 30 minutes, and then until an administrator, or a lead of the team, unlocks it.
+  A browser in which the person has signed in before counts alone, so strangers do not lock anybody out of it.
+- `fastcluster-console reset-password <name>` gives a local account a new one-time password when no administrator can sign in, and
+  `fastcluster-console unlock <name>` unblocks its sign-in.
 
 ### Changed
 

@@ -21,6 +21,7 @@ function Status({ person }: { person: Person }) {
     </Badge>
   );
   if (local.disabled) return badge('red', 'Disabled');
+  if (local.blocked.length) return badge('orange', 'Sign-in blocked');
   if (!local.access) return badge('yellow', 'No role');
   return local.mustChangePassword ? badge('blue', 'One-time password') : null;
 }

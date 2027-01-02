@@ -382,10 +382,10 @@ async fn groups_change_at_once() {
     let r = me(&app, &ann).await;
     assert_eq!(r.body["groups"], json!(["view"]));
     assert_eq!(r.body["roles"], json!(["viewer"]));
-    for bad in [json!([""]), json!([" x"]), json!(vec!["x"; 51])] {
+    for bad in [json!([""]), json!(["next-year"]), json!(vec!["dev"; 51])] {
         assert_eq!(set(bad).await.status, 400);
     }
-    assert_eq!(set(json!(["nothing"])).await.status, 204);
+    assert_eq!(set(json!([])).await.status, 204);
     assert_eq!(me(&app, &ann).await.status, 403);
     assert_eq!(person(&app, &admin, "ann").await["local"]["access"], false);
     let r = app.local_sign_in("ann", OWN, None).await;

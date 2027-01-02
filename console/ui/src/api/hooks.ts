@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, ChangePassword, Cluster, ClusterList, CreateCluster, CreatePerson, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OneTimePassword, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, SignIn, SignInHelp, TeamList, Timeline, Token, TokenList, UsageReport } from './types';
+import type { AuditList, BlockedPeople, ChangePassword, Cluster, ClusterList, CreateCluster, CreatePerson, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OneTimePassword, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, SignIn, SignInHelp, TeamList, Timeline, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -19,6 +19,7 @@ export const qk = {
   teams: ['teams'] as const,
   robots: ['robots'] as const,
   people: ['people'] as const,
+  blocked: (team: string) => ['blocked', team] as const,
   names: ['names'] as const,
   usage: (scope: string) => ['usage', scope] as const,
   audit: (f: AuditFilters) => ['audit', f] as const,
@@ -214,6 +215,19 @@ export const useResetPassword = () => useAccount((name: string) => request<OneTi
 export const useSetGroups = () => useAccount(({ name, groups }: { name: string; groups: string[] }) => request<undefined>(`${person(name)}/groups`, { method: 'PUT', json: { groups } }));
 export const useDisableAccount = () => useAccount((name: string) => request<EndedAccess>(`${person(name)}/disable`, { method: 'POST' }));
 export const useEnableAccount = () => useAccount((name: string) => request<undefined>(`${person(name)}/enable`, { method: 'POST' }));
+
+export function useUnlock() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => request<undefined>(`${person(name)}/unlock`, { method: 'POST' }),
+    onSettled: () => Promise.all([qk.people, ['blocked']].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+/** The people of a team whom the caller may unlock. */
+export function useBlockedSignIns(team: string) {
+  return useQuery({ queryKey: qk.blocked(team), queryFn: () => request<BlockedPeople>(`${API}/teams/${encodeURIComponent(team)}/blocked-sign-ins`), staleTime: 0 });
+}
 
 export function useLocalSignIn() {
   return useMutation({ mutationFn: (body: SignIn) => request<undefined>(`${API}/sign-in`, { method: 'POST', json: body }), gcTime: 0 });

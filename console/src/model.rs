@@ -710,8 +710,36 @@ pub struct LocalAccount {
     pub disabled: bool,
     /// The password is a one-time password, which the person has not changed yet.
     pub must_change_password: bool,
+    /// When the one-time password stops working. Null when it does not, or when the person has their own password.
+    pub password_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub last_sign_in_at: Option<DateTime<Utc>>,
+    /// Failed attempts have blocked the sign-in. Empty when they have not.
+    pub blocked: Vec<SignInBlock>,
+}
+
+/// A lock after failed attempts. Each browser in which the person has signed in before has its own; all others share one.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInBlock {
+    /// It is for a browser in which the person has signed in before.
+    pub known_browser: bool,
+    /// 1: for 5 minutes, 2: for 30 minutes, 3: until somebody unlocks the account.
+    pub step: u8,
+    pub since: DateTime<Utc>,
+    /// The address of the last attempt that counted.
+    pub client_address: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BlockedPerson {
+    pub name: String,
+    pub blocked: Vec<SignInBlock>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BlockedPeople {
+    pub items: Vec<BlockedPerson>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -747,10 +775,13 @@ pub struct ChangeGroups {
 
 /// Shown once. The person chooses another one at the first sign-in.
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct OneTimePassword {
     pub name: String,
     #[schema(value_type = String)]
     pub password: Sensitive,
+    /// The password does not work after this.
+    pub valid_until: DateTime<Utc>,
 }
 
 /// What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,

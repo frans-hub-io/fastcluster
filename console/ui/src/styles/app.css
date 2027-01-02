@@ -288,16 +288,16 @@ details[open] > .fc-summary .fc-chevron {
 }
 
 @media (max-width: 62em) {
-  .mantine-TagsInput-inputField,
-  .mantine-TagsInput-option {
+  .mantine-MultiSelect-inputField,
+  .mantine-MultiSelect-option {
     min-height: 44px;
   }
 
-  .mantine-TagsInput-pill {
+  .mantine-MultiSelect-pill {
     --pill-height: 36px;
   }
 
-  .mantine-TagsInput-pill .mantine-Pill-remove {
+  .mantine-MultiSelect-pill .mantine-Pill-remove {
     min-width: 36px;
     min-height: 36px;
   }

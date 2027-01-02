@@ -28,6 +28,10 @@ enum Command {
     ResetPassword {
         name: String,
     },
+    /// Unblocks the sign-in of a local account after failed attempts. The password stays.
+    Unlock {
+        name: String,
+    },
     Openapi {
         #[arg(long, short)]
         out: Option<PathBuf>,
@@ -113,13 +117,25 @@ async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn reset_password(name: &str) -> anyhow::Result<()> {
+async fn stores() -> anyhow::Result<(Db, Audit)> {
     let cfg = Config::load(&env)?;
     let db = Db::connect(&cfg.database_url(&env)?)
         .await
         .context("connecting to PostgreSQL")?;
     let audit = Audit::new(Arc::new(PgPlatformStore::new(db.pool().clone())));
+    Ok((db, audit))
+}
+
+async fn reset_password(name: &str) -> anyhow::Result<()> {
+    let (db, audit) = stores().await?;
     println!("{}", local::reset_by_operator(&db, &audit, name).await?);
+    Ok(())
+}
+
+async fn unlock(name: &str) -> anyhow::Result<()> {
+    let (db, audit) = stores().await?;
+    local::unlock_by_operator(&db, &audit, name).await?;
+    println!("the sign-in of {name} is not blocked any more");
     Ok(())
 }
 
@@ -143,6 +159,10 @@ fn run(command: Command) -> anyhow::Result<()> {
             .enable_all()
             .build()?
             .block_on(reset_password(&name)),
+        Command::Unlock { name } => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(unlock(&name)),
         Command::Serve => {
             #[cfg(unix)]
             pin_log_environment()?;

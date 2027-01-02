@@ -85,7 +85,12 @@ There is nothing to prepare. The chart makes the first administrator, `admin`, w
 `fastcluster-console-first-administrator`, once. To choose the password yourself, make a Secret with the key `password`, 12 to 256
 characters, and name it in `console.firstAdministrator.existingSecret`. Do that also when a tool renders the chart without
 access to the cluster, as Argo CD does: the chart then cannot see the password that it made before. The console reads the
-password only when its database has had no first administrator yet.
+password only when its database has had no first administrator yet. This one-time password has no end; those of people whom an
+administrator adds later work for 7 days.
+
+With local accounts, setting `console.trustedProxies` is a step of the installation: the console limits failed sign-ins for each address,
+and behind a proxy that it does not know everybody has the same one. The console writes a warning in its log when it gets
+requests of such a proxy.
 
 ### An identity provider
 
@@ -223,6 +228,7 @@ helm upgrade --install fastcluster oci://ghcr.io/frans-hub-io/charts/fastcluster
 | `kubectl get validatingadmissionpolicies \| grep fastcluster` | The policies of the chart |
 | `kubectl -n fastcluster get httproute fastcluster-console -o yaml` | The Gateway has accepted the route |
 | `https://console.example.com` in a browser | The page **Sign in** |
+| With local accounts, `kubectl -n fastcluster logs deploy/fastcluster-console \| grep trustedProxies` after the first visit in the browser | No line |
 | With local accounts, the command that `helm` printed | The one-time password of `admin`. The first sign-in asks for a new one |
 | Sign in as an administrator, page **About** | Your name, and the roles that your groups give. With the role `none` your groups do not match `console.access` |
 

@@ -38,8 +38,20 @@ interface State {
   refusedSignIn: RefusedSignIn | null;
 }
 
+/** A person whose sign-in strangers and a browser of their own have blocked. */
+export function blockedAccounts(): Record<string, LocalAccount> {
+  const since = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const blocked = [
+    { knownBrowser: true, step: 1, since: since(2), clientAddress: '198.51.100.7' },
+    { knownBrowser: false, step: 3, since: since(180), clientAddress: '2001:db8:1f:22::a9' },
+  ];
+  return { 'noor@example.com': localAccount(['payments-developers'], { lastSignInAt: since(600), blocked }) };
+}
+
+const inAWeek = () => new Date(Date.now() + 7 * 86_400_000).toISOString();
+
 function localAccount(groups: string[], more: Partial<LocalAccount> = {}): LocalAccount {
-  return { groups, access: groups.length > 0, disabled: false, mustChangePassword: false, createdAt: new Date(Date.now() - 86_400_000).toISOString(), lastSignInAt: null, ...more };
+  return { groups, access: groups.length > 0, disabled: false, mustChangePassword: false, passwordUntil: null, blocked: [], createdAt: new Date(Date.now() - 86_400_000).toISOString(), lastSignInAt: null, ...more };
 }
 
 function fresh(): State {
@@ -275,11 +287,12 @@ export const handlers = [
     const { name, password, newPassword } = (await request.json()) as SignIn;
     calls.push({ method: 'POST', path: `${API}/sign-in`, body: { name, password, newPassword }, csrf: request.headers.get('X-FransHub-Request') });
     const account = state.local[name];
-    if (!account || account.disabled || state.passwords[name] !== password) return fail(403, 'wrong_password', 'the name or the password is wrong');
+    if (!account || account.disabled || account.blocked.length || state.passwords[name] !== password) return fail(403, 'wrong_password', 'The name or the password is wrong, or sign-in is blocked for now. If this goes on, ask your team lead or administrator.');
     if (account.mustChangePassword && !newPassword) return fail(403, 'password_change_required', 'this is a one-time password: choose a new one');
     if (newPassword === 'password1234') return fail(400, 'weak_password', 'this password is too common');
     if (newPassword) state.passwords[name] = newPassword;
     account.mustChangePassword = false;
+    account.passwordUntil = null;
     Object.assign(state, { signedOut: false, localMe: true });
     save();
     return new HttpResponse(null, { status: 204 });
@@ -471,18 +484,34 @@ export const handlers = [
   http.post(`${API}/people`, async ({ request }) => {
     const { name, groups } = (await request.json()) as CreatePerson;
     if (name in state.local || state.accounts.includes(name)) return fail(409, 'name_taken', 'another account has this name');
-    state.local[name] = localAccount(groups ?? [], { mustChangePassword: true });
+    state.local[name] = localAccount(groups ?? [], { mustChangePassword: true, passwordUntil: inAWeek() });
     state.passwords[name] = MOCK_ONE_TIME;
     record('account.create', null);
-    return HttpResponse.json({ name, password: MOCK_ONE_TIME }, { status: 201 });
+    return HttpResponse.json({ name, password: MOCK_ONE_TIME, validUntil: inAWeek() }, { status: 201 });
   }),
   http.post(`${API}/people/:name/password`, ({ params }) => {
     const name = String(params.name);
-    Object.assign(state.local[name] ?? {}, { mustChangePassword: true });
+    Object.assign(state.local[name] ?? {}, { mustChangePassword: true, passwordUntil: inAWeek() });
+    if (state.local[name]) state.local[name].blocked = [];
     state.passwords[name] = MOCK_ONE_TIME;
     state.sessions[name] = 0;
     record('account.password.reset', null);
-    return HttpResponse.json({ name, password: MOCK_ONE_TIME });
+    return HttpResponse.json({ name, password: MOCK_ONE_TIME, validUntil: inAWeek() });
+  }),
+  http.post(`${API}/people/:name/unlock`, ({ params }) => {
+    const account = state.local[String(params.name)];
+    if (!account) return fail(404, 'not_found', 'local account not found');
+    account.blocked = [];
+    record('account.unlock', null);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.get(`${API}/teams/:team/blocked-sign-ins`, ({ params }) => {
+    const team = String(params.team);
+    if (!manages(team)) return fail(403, 'forbidden', 'requires permission teams:lead');
+    const items = Object.entries(state.local)
+      .filter(([, a]) => a.blocked.length > 0 && a.groups.some((g) => g.startsWith(team)))
+      .map(([name, a]) => ({ name, blocked: a.blocked }));
+    return HttpResponse.json({ items });
   }),
   http.put(`${API}/people/:name/groups`, async ({ params, request }) => {
     const { groups } = (await request.json()) as { groups: string[] };
@@ -504,7 +533,7 @@ export const handlers = [
   }),
   http.post(`${API}/password`, async ({ request }) => {
     const { password, newPassword } = (await request.json()) as ChangePassword;
-    if (password !== MOCK_PASSWORD) return fail(403, 'wrong_password', 'the name or the password is wrong');
+    if (password !== MOCK_PASSWORD) return fail(403, 'wrong_password', 'The name or the password is wrong, or sign-in is blocked for now. If this goes on, ask your team lead or administrator.');
     return newPassword === 'password1234' ? fail(400, 'weak_password', 'this password is too common') : new HttpResponse(null, { status: 204 });
   }),
   http.delete(`${API}/people/:name/access`, ({ params }) => {

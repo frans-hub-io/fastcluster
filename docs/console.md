@@ -105,25 +105,58 @@ Administrators (`tokens:admin` with `clusters:admin`, as the role `admin` has th
 
 | Action | What happens |
 |---|---|
-| **Add person** | A name, and the groups to which the access rules give roles. The console shows a one-time password once. The first sign-in asks for a new one |
+| **Add person** | A name, and the groups to which the access rules give roles. The console shows a one-time password once. It works for 7 days, and the first sign-in asks for a new one |
 | **Change groups** | Counts at once. Tokens of the person lose the rights of a removed group for good |
-| **Reset password** | A new one-time password. The sessions of the person end, tokens go on |
+| **Unlock** | Unblocks the sign-in after failed attempts. Nothing else changes |
+| **Reset password** | A new one-time password for 7 days, and the sign-in is not blocked any more. The sessions of the person end, tokens go on. For an account that somebody else has used, take **Disable** first |
 | **Disable** | The person cannot sign in. Sessions, tokens and the tokens that the person made for robots end at once, as with **End access**. Clusters stay |
 | **Enable** | The person signs in with the same password again. Ended tokens stay ended |
 | **Delete account** | Frees the name. Possible only when the person owns no cluster any more |
 
 - Everybody with a local account changes their own password on the page **About**. All other sessions end.
-- A password has 12 to 256 characters of any kind. Common ones and the name itself are refused. The console stores an Argon2id hash.
+- A password has 12 to 256 characters of any kind. About 20 000 common ones, one repeated character and the name itself are
+  refused. The console stores an Argon2id hash.
+- Failed sign-ins block the sign-in in steps, as the table below says.
 - Local people work like all others: the same access rules, tokens, robots, `fastcluster login`, MCP.
 - **A name belongs to one account.** A local account cannot get a name that somebody of the identity provider has, whatever its
-  case, and nobody of the identity provider gets the name of a local account (`name_taken`). So clusters, which belong to a name, and
+  case, and nobody new of the identity provider gets the name of a local account, whatever its case (`name_taken`). So clusters, which belong to a name, and
   tokens never pass from one to the other. To move a person, give the clusters to the team or to somebody else, release the name or
   delete the account, let the person in the other way, and give the clusters back.
-- An administrator gives only rights that they have themselves.
+- An account has only groups that an access rule names.
+- An administrator gives only rights that they have themselves, and resets, disables and deletes only accounts with such rights. Rights in a
+  team need the same rights in that team; only somebody with every permission manages the members of all teams. Each change checks
+  again whether the administrator still may do it.
+- A static token with the role `admin` manages local accounts too, so keep such tokens few.
 - Without an identity provider the last enabled local administrator cannot be disabled, deleted or taken out of the groups
   (`last_administrator`).
 - The first administrator comes from the configuration, once for each database. Its group `fastcluster-local-administrators` counts
   only for local accounts.
+
+#### Blocked sign-in
+
+| Failed attempts | The sign-in is blocked |
+|---|---|
+| 5 | For 5 minutes |
+| 5 more | For 30 minutes |
+| 5 more | Until somebody unlocks it |
+
+- This holds for everybody, from a developer to an administrator, and for all replicas together. The right password clears the count.
+  Attempts while the sign-in is blocked do not count and do not make it longer.
+- **Strangers do not lock a person out of their own browser.** A browser in which the person has signed in before has a count of its own;
+  all other browsers share one. The console knows such a browser by a cookie, for 180 days after the last sign-in there, until
+  the password is changed or reset or the account is disabled. The cookie gives no access.
+- While the others are blocked, a first sign-in from a **new** browser does not work, also with the right password. Open sessions and tokens go on.
+- The page for the sign-in has the same answer for a wrong name, a wrong password, a disabled account and a blocked sign-in. It says neither how
+  long that lasts nor how many attempts are left.
+
+| Who unlocks | Whom | Where |
+|---|---|---|
+| An administrator | Accounts with rights that they have themselves | **Unlock** on the page of the person, which also has the step, the time and the last address |
+| A lead (`teams:lead`) | People with rights only in teams that they lead. Never an administrator or themselves | **Usage**, **Team**. A lead can do nothing else with an account |
+| An operator | Everybody | `fastcluster-console unlock <name>` in a Pod of the console. `reset-password <name>` unlocks too |
+
+The first administrator can be alone: then the command always helps, see [operations](operations.md#a-blocked-sign-in). An unlock
+counts for all browsers. To end the access of a person, disable the account.
 
 ### Change of owner
 
@@ -492,7 +525,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in with the `sub`, a failed one with a local account, its creation, groups, password, disabling, enabling and deletion (`account.*`), a refusal with the groups that arrived, the first use of a user name by an account, cluster create
+- **Console events**: sign-in with the `sub`, a failed one with a local account, its creation, groups, password, disabling, enabling, blocking, unlocking and deletion (`account.*`), a refusal with the groups that arrived, the first use of a user name by an account, cluster create
   (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
   that was not delivered, token create and revoke, robot create and delete, end of access,
   release of a user name, a freed cluster name, a person whom the provider refuses, the end of the robot tokens of such a person, a confirmed or refused sign-in of the
@@ -586,6 +619,8 @@ keeps them with `auth.login_failed`. **About** shows a signed-in person the same
 | `POST /api/v1/people` | Add a local account. The answer has the one-time password |
 | `POST /api/v1/people/{name}/password`, `PUT /api/v1/people/{name}/groups` | New one-time password; groups of a local account |
 | `POST /api/v1/people/{name}/disable`, `POST /api/v1/people/{name}/enable` | Disable or enable a local account |
+| `POST /api/v1/people/{name}/unlock` | Unblock a sign-in after failed attempts. Also for a lead |
+| `GET /api/v1/teams/{team}/blocked-sign-ins` | The people of a team whose sign-in is blocked, for a lead |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |
 

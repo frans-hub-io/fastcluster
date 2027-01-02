@@ -22,13 +22,15 @@ forward_console() {
 }
 enter() {
   local who=$1 name=$2 password=$3 new=${4:-}
-  rm -f "$WORK/$who.jar"
+  [[ -n "${SAME_BROWSER:-}" ]] || rm -f "$WORK/$who.jar"
+  touch "$WORK/$who.jar"
   jq -n --arg name "$name" --arg password "$password" --arg new "$new" \
     '{name: $name, password: $password} + (if $new == "" then {} else {newPassword: $new} end)' > "$WORK/enter.json"
-  web -X POST -c "$WORK/$who.jar" -o "$WORK/body" -w '%{http_code}' -H "Content-Type: application/json" \
+  web -X POST -b "$WORK/$who.jar" -c "$WORK/$who.jar" -o "$WORK/body" -w '%{http_code}' -H "Content-Type: application/json" \
     -H "X-FransHub-Request: 1" -H "Origin: $CONSOLE" -d "@$WORK/enter.json" "$CONSOLE/api/v1/sign-in"
 }
 enters() { local want=$1 got; shift; got=$(enter "$@"); echo "  status $got, want $want"; head -c 400 "$WORK/body"; [[ "$got" == "$want" ]]; }
+enters_again() { local SAME_BROWSER=1; enters "$@"; }
 enters_not() { local code=$1; shift; enters 403 "$@" && value_is "$code" jq -r .code "$WORK/body"; }
 first_password() { kubectl -n fastcluster get secret fastcluster-console-first-administrator -o go-template='{{index .data "password" | base64decode}}'; }
 install_chart() {
@@ -116,6 +118,18 @@ check "ann signs the program in" login ann
 check "and creates a cluster" as ann fastcluster create "$A" --team payments --wait
 check "the cluster belongs to ann" value_is "User $ANN" kubectl get virtualcluster "$A" -o jsonpath='{.spec.owner.kind} {.spec.owner.name}'
 check "kubectl gets a credential" as ann fastcluster credential "$A"
+
+echo "== a blocked sign-in"
+for _ in 1 2 3 4 5; do enters_not wrong_password new "$ANN" "$OWN" > /dev/null; done
+check "after 5 failed attempts the right password gets the same answer" enters_not wrong_password new "$ANN" "$NEXT"
+check "the browser of ann signs in" enters_again 204 ann "$ANN" "$NEXT"
+check "the administrator sees it" field_is "1 false" ".items[] | select(.name == \"$ANN\") | .local.blocked[0] | \"\(.step) \(.knownBrowser)\"" admin GET /api/v1/people
+check "the administrator unlocks it" answers 204 admin POST "/api/v1/people/$ANN/unlock"
+check "ann signs in from a new browser" enters 204 new "$ANN" "$NEXT"
+for _ in 1 2 3 4 5; do enters_not wrong_password new2 admin "$NEXT" > /dev/null; done
+check "the sign-in of the administrator is blocked" enters_not wrong_password new2 admin "$OWN"
+check "an operator unlocks it" kubectl -n fastcluster exec deploy/fastcluster-console -- /fastcluster-console unlock admin
+check "the administrator signs in again" enters 204 new2 admin "$OWN"
 
 echo "== the end of the access"
 check "the last administrator stays" refused 409 last_administrator admin POST /api/v1/people/admin/disable

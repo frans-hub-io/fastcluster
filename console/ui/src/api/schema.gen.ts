@@ -449,6 +449,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/people/{name}/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Unblocks the sign-in of a local account after failed attempts, for all browsers. The password, the groups and a disabled account stay as they are. Needs tokens:admin and clusters:admin, or teams:lead in every team in which the person has rights, when they have no others. A lead cannot unblock themselves and gets 404 for everybody else. */
+        post: operations["unlock_person"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles": {
         parameters: {
             query?: never;
@@ -527,7 +544,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every wrong attempt has the same answer, and many of them make the next ones slower. 404 when local accounts are not configured. */
+        /** @description Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every refusal has the same answer: a wrong name or password, a disabled account, and a sign-in that failed attempts have blocked. 404 when local accounts are not configured. */
         post: operations["sign_in"];
         delete?: never;
         options?: never;
@@ -561,6 +578,23 @@ export interface paths {
         };
         /** @description The teams of the caller with their quota. An administrator gets every team, also those that only a cluster names (known is false). */
         get: operations["list_teams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/teams/{team}/blocked-sign-ins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The people of the team whose sign-in is blocked after failed attempts and whom the caller may unblock. Needs teams:lead in the team, or tokens:admin and clusters:admin. */
+        get: operations["blocked_sign_ins"];
         put?: never;
         post?: never;
         delete?: never;
@@ -662,6 +696,13 @@ export interface components {
         };
         /** @enum {string} */
         AuthKind: "session" | "bearer" | "staticToken" | "managedToken";
+        BlockedPeople: {
+            items: components["schemas"]["BlockedPerson"][];
+        };
+        BlockedPerson: {
+            blocked: components["schemas"]["SignInBlock"][];
+            name: string;
+        };
         Budget: {
             cpu: string;
             ephemeralStorage?: string;
@@ -922,6 +963,8 @@ export interface components {
         LocalAccount: {
             /** @description Whether a binding fits. Without one the person cannot sign in. */
             access: boolean;
+            /** @description Failed attempts have blocked the sign-in. Empty when they have not. */
+            blocked: components["schemas"]["SignInBlock"][];
             /** Format: date-time */
             createdAt: string;
             disabled: boolean;
@@ -930,6 +973,11 @@ export interface components {
             lastSignInAt?: string | null;
             /** @description The password is a one-time password, which the person has not changed yet. */
             mustChangePassword: boolean;
+            /**
+             * Format: date-time
+             * @description When the one-time password stops working. Null when it does not, or when the person has their own password.
+             */
+            passwordUntil?: string | null;
         };
         LoginCode: {
             code: string;
@@ -978,6 +1026,11 @@ export interface components {
         OneTimePassword: {
             name: string;
             password: string;
+            /**
+             * Format: date-time
+             * @description The password does not work after this.
+             */
+            validUntil: string;
         };
         /** @enum {string} */
         OriginKind: "default" | "configuration";
@@ -1163,6 +1216,20 @@ export interface components {
             /** @description The password to use from now on. Needed with a one-time password, and refused with any other. */
             newPassword?: string | null;
             password: string;
+        };
+        /** @description A lock after failed attempts. Each browser in which the person has signed in before has its own; all others share one. */
+        SignInBlock: {
+            /** @description The address of the last attempt that counted. */
+            clientAddress: string;
+            /** @description It is for a browser in which the person has signed in before. */
+            knownBrowser: boolean;
+            /** Format: date-time */
+            since: string;
+            /**
+             * Format: int32
+             * @description 1: for 5 minutes, 2: for 30 minutes, 3: until somebody unlocks the account.
+             */
+            step: number;
         };
         /** @description What the page before the sign-in shows. */
         SignInHelp: {
@@ -3022,6 +3089,58 @@ export interface operations {
             };
         };
     };
+    unlock_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unblocked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     profiles: {
         parameters: {
             query?: never;
@@ -3380,6 +3499,59 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    blocked_sign_ins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockedPeople"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -77,6 +77,8 @@ impl Modify for Security {
         api::change_groups,
         api::disable_person,
         api::enable_person,
+        api::unlock_person,
+        api::blocked_sign_ins,
         api::end_access,
         api::release_name,
         api::list_names,

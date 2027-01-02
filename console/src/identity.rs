@@ -159,13 +159,26 @@ pub async fn lock_local(
     .await
 }
 
-/// Gives a person with a local account other groups.
+/// The person as they are for this transaction. `None` when they are gone or their local account is disabled.
+pub async fn present(
+    tx: &mut Transaction<'static, Postgres>,
+    id: Uuid,
+) -> sqlx::Result<Option<Person>> {
+    let row = sqlx::query(people!("where p.id = $1"))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let found = row.as_ref().map(person).transpose()?;
+    Ok(found.filter(|p| !p.local || p.enabled))
+}
+
+/// Gives a person with a local account other groups. Requests that were let in with the earlier ones create no token.
 pub async fn set_groups(
     tx: &mut Transaction<'static, Postgres>,
     person: Uuid,
     groups: &[String],
 ) -> sqlx::Result<()> {
-    sqlx::query("update console_people set groups = $2 where id = $1")
+    sqlx::query("update console_people set groups = $2, epoch = epoch + 1 where id = $1")
         .bind(person)
         .bind(groups)
         .execute(&mut **tx)
@@ -234,14 +247,13 @@ impl Db {
     }
 
     /// The first `sub` that comes with a name keeps it. `None` when the name belongs to somebody else, which can be a local
-    /// account. The second value
-    /// says whether the account took its name just now.
+    /// account with other upper and lower case letters. The second value says whether the account took its name just now.
     pub async fn known(&self, who: &SignedIn<'_>) -> sqlx::Result<Option<(Person, bool)>> {
         if let Some(p) = self.person_by_subject(who.issuer, who.subject).await? {
             return Ok(Some((p, false)));
         }
         let mut tx = self.names_lock().await?;
-        let first = sqlx::query("insert into console_people (id, issuer, subject, name) select $1, $2, $3, $4 where not exists (select 1 from console_people where issuer = 'local' and name = $4) on conflict do nothing")
+        let first = sqlx::query("insert into console_people (id, issuer, subject, name) select $1, $2, $3, $4 where not exists (select 1 from console_people where issuer = 'local' and lower(name) = lower($4)) on conflict do nothing")
             .bind(Uuid::now_v7())
             .bind(who.issuer)
             .bind(who.subject)
@@ -487,7 +499,7 @@ impl Db {
             .await?
             .rows_affected()
             > 0;
-        sqlx::query("delete from platform_local_accounts where name = $1")
+        sqlx::query("with counters as (delete from platform_local_ladders where account_id in (select id from platform_local_accounts where name = $1)) delete from platform_local_accounts where name = $1")
             .bind(name)
             .execute(&mut *tx)
             .await?;

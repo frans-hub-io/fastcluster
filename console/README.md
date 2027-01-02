@@ -27,7 +27,7 @@ Kubernetes access comes from the in-cluster ServiceAccount or from `KUBECONFIG`.
 | `server.listen`, `server.opsListen` | `0.0.0.0:8080`, `0.0.0.0:9090` | API; `/healthz`, `/readyz`, `/metrics` |
 | `server.publicUrl` | required | Public origin: host check, origin check, OIDC redirect. `https`; for development also `http://127.0.0.1:<port>`, not `localhost` |
 | `server.allowedHosts`, `server.allowedOrigins` | empty | Further `Host` values (such as the Service name) and origins |
-| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients |
+| `server.trustedProxies` | empty | CIDRs whose `X-Forwarded-For` is used, in the chart `console.trustedProxies`. Set it to the addresses of the proxies of the Gateway, or of any other proxy in front, and no others, so that the limit for each client address and the audit log see the clients. With local accounts the log has a warning when a proxy is missing here |
 | `server.tls.certFile`, `server.tls.keyFile` | off | Serve HTTPS |
 | `server.requestTimeoutSeconds` | 30 | |
 | `server.maxConcurrentRequests` | 256 | Above it the answer is 503 |
@@ -71,7 +71,8 @@ gaining rights. A token of a robot acts in the team of the robot, whoever create
 `usage:read` or `teams:lead`; use a static token for the automation of administrators.
 
 `fastcluster-console reset-password <name>` gives a local account a new one-time password and prints it, with the same
-configuration as the server. It is for the case that no administrator can sign in.
+configuration as the server. `fastcluster-console unlock <name>` unblocks a sign-in after failed attempts and leaves the password. Both are
+for the case that no administrator can sign in.
 
 ## Kubernetes rights
 

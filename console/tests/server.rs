@@ -52,7 +52,7 @@ async fn every_rest_route_and_mcp_refuse_a_caller_without_credentials() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 38);
+    assert_eq!(seen, 40);
     let r = app
         .request(Method::POST, "/mcp", &[], Some(json!({})))
         .await;

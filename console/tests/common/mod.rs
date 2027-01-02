@@ -38,7 +38,18 @@ pub const STATIC_ADMIN: &str = "static-admin-token-value-0001";
 pub const STATIC_DEV: &str = "static-developer-token-value-0001";
 
 const ACCESS: &str = r#"
+roles:
+  - name: operator
+    permissions: ["clusters:admin", "tokens:admin", "clusters:read", "clusters:connect", "tokens:read", "tokens:write"]
+  - name: team-connect
+    permissions: ["clusters:read", "clusters:connect"]
 bindings:
+  - subject: group:operators
+    role: operator
+    global: true
+  - subject: group:pay-connect
+    role: team-connect
+    scopes: [PAY]
   - subject: group:dev
     role: developer
     global: true
@@ -279,11 +290,24 @@ impl Env {
 
     /// A console with local accounts and the first administrator `admin`, with the identity provider or without it.
     pub async fn local(&self, database: &str, idp: &Idp, oidc: bool) -> App {
+        self.local_with(database, idp, oidc, |_| {}).await
+    }
+
+    pub async fn local_with(
+        &self,
+        database: &str,
+        idp: &Idp,
+        oidc: bool,
+        more: impl FnOnce(&mut Config),
+    ) -> App {
         let file = std::env::temp_dir().join(unique("first-password"));
         std::fs::write(&file, format!("{FIRST_PASSWORD}\n")).unwrap();
         let sign_in =
             json!({"local": {"firstAdministrator": {"name": "admin", "passwordFile": file}}});
-        let edit = |c: &mut Config| c.sign_in = from(sign_in);
+        let edit = |c: &mut Config| {
+            c.sign_in = from(sign_in);
+            more(c);
+        };
         let app = self.start(database, idp, oidc, edit, Faults::default());
         let app = app.await;
         std::fs::remove_file(&file).unwrap();
@@ -719,6 +743,8 @@ impl App {
     }
 
     pub async fn audit_text(&self) -> String {
+        // The record of a failed sign-in comes after its answer.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         let pool = sqlx::PgPool::connect(&self.database).await.unwrap();
         let rows: Vec<String> =
             sqlx::query_scalar("select row_to_json(a)::text from platform_audit a order by id")

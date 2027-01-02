@@ -30,13 +30,13 @@ name = "fastcluster-console"
 path = "src/main.rs"
 
 [dependencies]
-franshub-access = { path = "../../franshub-platform/crates/franshub-access" }
-franshub-auth = { path = "../../franshub-platform/crates/franshub-auth" }
-franshub-http = { path = "../../franshub-platform/crates/franshub-http" }
-franshub-local = { path = "../../franshub-platform/crates/franshub-local" }
-franshub-observe = { path = "../../franshub-platform/crates/franshub-observe" }
-franshub-oidc = { path = "../../franshub-platform/crates/franshub-oidc" }
-franshub-store-pg = { path = "../../franshub-platform/crates/franshub-store-pg" }
+franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-local = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
+franshub-store-pg = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "bf37114019438aa35c3a082342e9903a049caf0d" }
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["macros"] }

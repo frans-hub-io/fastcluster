@@ -2061,6 +2061,66 @@
         }
       }
     },
+    "/api/v1/people/{name}/unlock": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "description": "Unblocks the sign-in of a local account after failed attempts, for all browsers. The password, the groups and a disabled account stay as they are. Needs tokens:admin and clusters:admin, or teams:lead in every team in which the person has rights, when they have no others. A lead cannot unblock themselves and gets 404 for everybody else.",
+        "operationId": "unlock_person",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unblocked"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/profiles": {
       "get": {
         "tags": [
@@ -2381,7 +2441,7 @@
         "tags": [
           "meta"
         ],
-        "description": "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every wrong attempt has the same answer, and many of them make the next ones slower. 404 when local accounts are not configured.",
+        "description": "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every refusal has the same answer: a wrong name or password, a disabled account, and a sign-in that failed attempts have blocked. 404 when local accounts are not configured.",
         "operationId": "sign_in",
         "requestBody": {
           "content": {
@@ -2491,6 +2551,72 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/teams/{team}/blocked-sign-ins": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "description": "The people of the team whose sign-in is blocked after failed attempts and whom the caller may unblock. Needs teams:lead in the team, or tokens:admin and clusters:admin.",
+        "operationId": "blocked_sign_ins",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockedPeople"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2944,6 +3070,38 @@
           "staticToken",
           "managedToken"
         ]
+      },
+      "BlockedPeople": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedPerson"
+            }
+          }
+        }
+      },
+      "BlockedPerson": {
+        "type": "object",
+        "required": [
+          "name",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInBlock"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "Budget": {
         "type": "object",
@@ -3927,12 +4085,20 @@
           "access",
           "disabled",
           "mustChangePassword",
-          "createdAt"
+          "createdAt",
+          "blocked"
         ],
         "properties": {
           "access": {
             "type": "boolean",
             "description": "Whether a binding fits. Without one the person cannot sign in."
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInBlock"
+            },
+            "description": "Failed attempts have blocked the sign-in. Empty when they have not."
           },
           "createdAt": {
             "type": "string",
@@ -3957,6 +4123,14 @@
           "mustChangePassword": {
             "type": "boolean",
             "description": "The password is a one-time password, which the person has not changed yet."
+          },
+          "passwordUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the one-time password stops working. Null when it does not, or when the person has their own password."
           }
         }
       },
@@ -4132,7 +4306,8 @@
         "description": "Shown once. The person chooses another one at the first sign-in.",
         "required": [
           "name",
-          "password"
+          "password",
+          "validUntil"
         ],
         "properties": {
           "name": {
@@ -4140,6 +4315,11 @@
           },
           "password": {
             "type": "string"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The password does not work after this."
           }
         }
       },
@@ -4765,6 +4945,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "SignInBlock": {
+        "type": "object",
+        "description": "A lock after failed attempts. Each browser in which the person has signed in before has its own; all others share one.",
+        "required": [
+          "knownBrowser",
+          "step",
+          "since",
+          "clientAddress"
+        ],
+        "properties": {
+          "clientAddress": {
+            "type": "string",
+            "description": "The address of the last attempt that counted."
+          },
+          "knownBrowser": {
+            "type": "boolean",
+            "description": "It is for a browser in which the person has signed in before."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "step": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1: for 5 minutes, 2: for 30 minutes, 3: until somebody unlocks the account.",
+            "minimum": 0
+          }
+        }
       },
       "SignInHelp": {
         "type": "object",

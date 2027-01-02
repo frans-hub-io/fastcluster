@@ -163,7 +163,7 @@ pub fn check_bindings(policy: &AccessPolicy, tokens: &StaticTokens) -> anyhow::R
 
 /// What a caller may do in each known team. Global permissions are left out: a global `clusters:read` means the
 /// caller's own clusters, not those of every team.
-fn team_permissions(known: &BTreeSet<String>, grants: &Grants) -> BTreeMap<String, PermSet> {
+pub fn team_permissions(known: &BTreeSet<String>, grants: &Grants) -> BTreeMap<String, PermSet> {
     known
         .iter()
         .filter_map(|team| {

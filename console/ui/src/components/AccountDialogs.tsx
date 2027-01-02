@@ -1,8 +1,9 @@
-import { Alert, Button, Group, Stack, TagsInput, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, MultiSelect, Stack, Text, TextInput } from '@mantine/core';
 import { useState, type SyntheticEvent } from 'react';
 import { errorMessage } from '../api/client';
 import { useAddPerson, useDisableAccount, useResetPassword, useSetGroups } from '../api/hooks';
 import type { OneTimePassword } from '../api/types';
+import { formatDateTime } from '../lib/format';
 import { userNameError } from '../lib/names';
 import { CodeValue } from './Copy';
 import { Dialog } from './Dialog';
@@ -35,7 +36,7 @@ function ShowPassword({ made, onClose }: { made: OneTimePassword; onClose: () =>
     <Dialog title="One-time password" onClose={onClose} locked>
       <Stack gap="sm">
         <Text size="sm" className="fc-break">
-          Give it to <b>{made.name}</b> in a safe way. It is shown only now. The first sign-in asks for a password of their own.
+          Give it to <b>{made.name}</b> in a safe way. It is shown only now. The first sign-in asks for a password of their own. It works until {formatDateTime(made.validUntil)}.
         </Text>
         <CodeValue value={made.password} label="One-time password" copyLabel="Copy password" testId="one-time-password" />
         <Group justify="flex-end">
@@ -48,14 +49,16 @@ function ShowPassword({ made, onClose }: { made: OneTimePassword; onClose: () =>
 
 function GroupsInput({ known, value, onChange }: { known: string[]; value: string[]; onChange: (v: string[]) => void }) {
   return (
-    <TagsInput
+    <MultiSelect
       label="Groups"
-      description="The access rules give roles to groups. Choose one, or type a name and press Enter."
+      description="The access rules give roles to these groups."
       data={known}
       value={value}
       onChange={onChange}
-      acceptValueOnBlur
-      maxTags={50}
+      searchable
+      clearable
+      nothingFoundMessage="No access rule names such a group"
+      maxValues={50}
       autoCapitalize="none"
       spellCheck={false}
     />
@@ -97,7 +100,7 @@ export function AddPersonDialog({ groups: known, onClose }: { groups: string[]; 
   );
 }
 
-export function ResetPasswordDialog({ name, onClose }: { name: string; onClose: () => void }) {
+export function ResetPasswordDialog({ name, disabled, onClose, onDisable }: { name: string; disabled: boolean; onClose: () => void; onDisable: () => void }) {
   const reset = useResetPassword();
   if (reset.data) return <ShowPassword made={reset.data} onClose={onClose} />;
   return (
@@ -106,6 +109,16 @@ export function ResetPasswordDialog({ name, onClose }: { name: string; onClose: 
         <Text size="sm" className="fc-break">
           <b>{name}</b> is signed out of every browser and gets a new one-time password. Their tokens go on.
         </Text>
+        {!disabled && (
+          <Alert color="yellow" title="Somebody else has used the account?">
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">Disable it instead. That revokes the tokens too. Afterwards reset the password, and enable the account.</Text>
+              <Button variant="default" onClick={onDisable}>
+                Disable the account
+              </Button>
+            </Stack>
+          </Alert>
+        )}
         <Problem title="The password was not reset" error={reset.error} />
         <Actions label="Reset password" pending={reset.isPending} onClose={onClose} onClick={() => reset.mutate(name)} />
       </Stack>
@@ -115,7 +128,8 @@ export function ResetPasswordDialog({ name, onClose }: { name: string; onClose: 
 
 export function GroupsDialog({ name, groups: before, known, onClose }: { name: string; groups: string[]; known: string[]; onClose: () => void }) {
   const change = useSetGroups();
-  const [groups, setGroups] = useState(before);
+  const [groups, setGroups] = useState(() => before.filter((g) => known.includes(g)));
+  const unknown = before.filter((g) => !known.includes(g));
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     change.mutate({ name, groups }, { onSuccess: onClose });
@@ -128,6 +142,7 @@ export function GroupsDialog({ name, groups: before, known, onClose }: { name: s
             The change counts at once for <b>{name}</b>. Tokens lose the rights of a removed group for good.
           </Text>
           <GroupsInput known={known} value={groups} onChange={setGroups} />
+          {unknown.length > 0 && <Alert color="yellow">No access rule names these groups any more, so they go away when you save: {unknown.join(', ')}</Alert>}
           <Problem title="The groups were not changed" error={change.error} />
           <Actions label="Save" pending={change.isPending} onClose={onClose} />
         </Stack>

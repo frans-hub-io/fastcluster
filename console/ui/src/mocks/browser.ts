@@ -1,6 +1,6 @@
 import { setupWorker } from 'msw/browser';
 import { docsClusters, fleetClusters } from './fixtures';
-import { handlers, persistMockState } from './handlers';
+import { blockedAccounts, handlers, persistMockState } from './handlers';
 
 const ROLE_KEY = 'fastcluster-mock-role';
 
@@ -16,6 +16,7 @@ export async function startMocks(): Promise<void> {
     ...(chosen === 'local' || chosen === 'both' ? { localOn: true } : {}),
     refusedSignIn: chosen === 'refused' ? { name: 'nia@example.com', groups: ['staff', 'payments-interns', 'vpn-users'], groupCount: 3 } : null,
     ...(query.get('mockScene') === 'fleet' ? { clusters: fleetClusters() } : {}),
+    ...(query.get('mockScene') === 'blocked' ? { local: blockedAccounts() } : {}),
     ...(query.get('mockScene') === 'docs' ? { clusters: docsClusters() } : {}),
   });
   const worker = setupWorker(...handlers);

@@ -7,13 +7,14 @@ import { errorMessage } from '../api/client';
 import { useClusters, useEnableAccount, useEndAccess, usePeople, useReleaseName } from '../api/hooks';
 import type { Cluster, EndedAccess, LocalAccount } from '../api/types';
 import { DisableDialog, GroupsDialog, ResetPasswordDialog } from '../components/AccountDialogs';
+import { BlockedSignIn } from '../components/BlockedSignIn';
 import { Dialog } from '../components/Dialog';
 import { OwnerDialog } from '../components/OwnerDialog';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
 import { Groups } from '../components/Groups';
 import { managesPeople } from '../lib/access';
-import { formatRelative } from '../lib/format';
+import { formatDateTime, formatRelative } from '../lib/format';
 
 const count = (n: number, one: string) => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
@@ -104,6 +105,11 @@ function Step({ title, action, children }: { title: string; action?: ReactNode; 
   );
 }
 
+function oneTime({ passwordUntil: until }: LocalAccount) {
+  if (until && Date.parse(until) <= Date.now()) return 'The one-time password does not work any more. Reset the password to give the person a new one.';
+  return `The person has a one-time password and chooses their own at the next sign-in.${until ? ` It works until ${formatDateTime(until)}.` : ''}`;
+}
+
 function AccountStep({ name, account, known, robotTokens }: { name: string; account: LocalAccount; known: string[]; robotTokens: number }) {
   const enable = useEnableAccount();
   const [open, setOpen] = useState<'password' | 'groups' | 'disable' | null>(null);
@@ -114,10 +120,11 @@ function AccountStep({ name, account, known, robotTokens }: { name: string; acco
         {account.disabled
           ? 'This local account is disabled: the person cannot sign in.'
           : account.mustChangePassword
-            ? 'The person has a one-time password and chooses their own at the next sign-in.'
+            ? oneTime(account)
             : 'The person signs in with a name and a password. When they leave, disable the account first.'}{' '}
         {account.lastSignInAt ? `Last sign-in ${formatRelative(account.lastSignInAt)}.` : 'Nobody has signed in with it yet.'}
       </Text>
+      <BlockedSignIn name={name} blocks={account.blocked} />
       {!account.access && <Alert color="yellow">No access rule gives a role to this name or to one of its groups, so the person cannot sign in.</Alert>}
       <div>
         <Text size="xs" c="dimmed">
@@ -148,7 +155,7 @@ function AccountStep({ name, account, known, robotTokens }: { name: string; acco
         )}
       </Group>
       {open === 'groups' && <GroupsDialog name={name} groups={account.groups} known={known} onClose={close} />}
-      {open === 'password' && <ResetPasswordDialog name={name} onClose={close} />}
+      {open === 'password' && <ResetPasswordDialog name={name} disabled={account.disabled} onClose={close} onDisable={() => setOpen('disable')} />}
       {open === 'disable' && <DisableDialog name={name} robotTokens={robotTokens} onClose={close} />}
     </Step>
   );

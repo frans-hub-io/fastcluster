@@ -414,7 +414,7 @@ for (const theme of ['dark', 'light'] as const) {
       await name.fill('noor@example.com');
       await password.fill('wrong');
       await page.getByRole('button', { name: 'Sign in' }).click();
-      await expect(page.getByRole('alert')).toContainText('the name or the password is wrong');
+      await expect(page.getByRole('alert')).toContainText('The name or the password is wrong, or sign-in is blocked for now.');
       await check(page, 'local sign-in');
       await shot(page, 'signin-local');
       await page.evaluate(() => {
@@ -455,6 +455,10 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.getByTestId('local-account')).toBeVisible();
       await check(page, 'person with a local account');
       await shot(page, 'person-local');
+      await page.getByRole('button', { name: 'Reset password' }).click();
+      await check(page, 'reset password');
+      await shot(page, 'person-reset');
+      await page.getByRole('button', { name: 'Cancel' }).click();
       await page.getByRole('button', { name: 'Disable' }).click();
       await check(page, 'disable');
       await shot(page, 'person-disable');
@@ -462,6 +466,26 @@ for (const theme of ['dark', 'light'] as const) {
       await page.getByRole('button', { name: 'Change password' }).click();
       await check(page, 'change password');
       await shot(page, 'password-change');
+    });
+
+    test('a blocked sign-in is unlocked by an administrator and by a lead', async ({ page }) => {
+      if ((page.viewportSize()?.width ?? 0) < 500) await page.setViewportSize({ width: 360, height: 800 });
+      await visit(page, '/people?mockRole=admin&mockScene=blocked');
+      await expect(page.getByText('Sign-in blocked')).toBeVisible();
+      await check(page, 'people with a blocked sign-in');
+      await shot(page, 'people-blocked');
+      await page.getByRole('link', { name: 'noor@example.com' }).click();
+      await expect(page.getByTestId('sign-in-blocked')).toBeVisible();
+      await check(page, 'person with a blocked sign-in');
+      await shot(page, 'person-blocked');
+      await page.getByRole('button', { name: 'Unlock noor@example.com' }).click();
+      await expect(page.getByTestId('sign-in-blocked')).toHaveCount(0);
+      await visit(page, '/usage?scope=team%3Apayments&mockRole=lead&mockScene=blocked');
+      await expect(page.getByTestId('blocked-person')).toBeVisible();
+      await check(page, 'team with a blocked sign-in');
+      await shot(page, 'team-blocked');
+      await page.getByRole('button', { name: 'Unlock noor@example.com' }).click();
+      await expect(page.getByTestId('blocked-person')).toHaveCount(0);
     });
 
     test('an administrator frees a reserved name', async ({ page }) => {

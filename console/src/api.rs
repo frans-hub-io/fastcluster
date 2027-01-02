@@ -77,7 +77,7 @@ pub async fn sign_in_help(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 #[utoipa::path(post, path = "/api/v1/sign-in", tag = "meta",
-    description = "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every wrong attempt has the same answer, and many of them make the next ones slower. 404 when local accounts are not configured.",
+    description = "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every refusal has the same answer: a wrong name or password, a disabled account, and a sign-in that failed attempts have blocked. 404 when local accounts are not configured.",
     security(()),
     request_body = SignIn,
     responses(
@@ -111,9 +111,10 @@ pub async fn sign_in(
 pub async fn change_password(
     State(s): State<AppState>,
     caller: Caller,
+    headers: HeaderMap,
     b: Body<ChangePassword>,
 ) -> ApiResult<Response> {
-    local::change_password(s, caller, body(b)).await
+    local::change_password(s, caller, &headers, body(b)).await
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "meta",
@@ -628,6 +629,33 @@ pub async fn enable_person(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/people/{name}/unlock", tag = "people",
+    description = "Unblocks the sign-in of a local account after failed attempts, for all browsers. The password, the groups and a disabled account stay as they are. Needs tokens:admin and clusters:admin, or teams:lead in every team in which the person has rights, when they have no others. A lead cannot unblock themselves and gets 404 for everybody else.",
+    params(("name" = String, Path)),
+    responses((status = 204, description = "Unblocked"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn unlock_person(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    local::unlock(s, caller, name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/teams/{team}/blocked-sign-ins", tag = "people",
+    description = "The people of the team whose sign-in is blocked after failed attempts and whom the caller may unblock. Needs teams:lead in the team, or tokens:admin and clusters:admin.",
+    params(("team" = String, Path)),
+    responses((status = 200, body = BlockedPeople), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn blocked_sign_ins(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(team): Path<String>,
+) -> ApiResult<ApiJson<BlockedPeople>> {
+    local::blocked_in_team(&s, &caller, &team)
+        .await
+        .map(ApiJson)
+}
+
 #[utoipa::path(get, path = "/api/v1/names", tag = "names",
     description = "The names of deleted clusters that are still reserved for their last owner, the newest first. Needs clusters:admin.",
     responses((status = 200, body = ReservedNameList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
@@ -736,6 +764,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/people/{name}/groups", put(change_groups))
         .route("/api/v1/people/{name}/disable", post(disable_person))
         .route("/api/v1/people/{name}/enable", post(enable_person))
+        .route("/api/v1/people/{name}/unlock", post(unlock_person))
+        .route(
+            "/api/v1/teams/{team}/blocked-sign-ins",
+            get(blocked_sign_ins),
+        )
         .route("/api/v1/people/{name}/access", delete(end_access))
         .route("/api/v1/people/{name}/account", delete(release_name))
         .route("/api/v1/names", get(list_names))

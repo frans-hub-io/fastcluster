@@ -1111,7 +1111,7 @@ describe('local accounts', () => {
     Object.assign(state, { signedOut: true, localOn: true, ssoOff: true });
     const { user } = renderApp('/tokens');
     await signIn(user, 'noor@example.com', 'wrong');
-    expect(await within(screen.getByRole('main')).findByRole('alert')).toHaveTextContent('the name or the password is wrong');
+    expect(await within(screen.getByRole('main')).findByRole('alert')).toHaveTextContent('The name or the password is wrong, or sign-in is blocked for now.');
     expect(screen.queryByRole('link', { name: /single sign-on/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText(/^Password/)).toHaveValue('');
     await user.type(screen.getByLabelText(/^Password/), MOCK_PASSWORD);
@@ -1150,14 +1150,64 @@ describe('local accounts', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('another account has this name');
     await user.clear(within(dialog).getByRole('textbox', { name: /^Name/ }));
     await user.type(within(dialog).getByRole('textbox', { name: /^Name/ }), 'ira');
-    await user.type(within(dialog).getByRole('combobox', { name: /^Groups/ }), 'designers{Enter}');
+    await user.type(within(dialog).getByRole('combobox', { name: /^Groups/ }), 'payments-dev');
+    await user.click(await screen.findByRole('option', { name: 'payments-developers', hidden: true }));
     await user.click(within(dialog).getByRole('button', { name: 'Add person' }));
     expect(await screen.findByTestId('one-time-password')).toHaveTextContent(MOCK_ONE_TIME);
-    expect(calls.filter((c) => c.method === 'POST').at(-1)?.body).toEqual({ name: 'ira', groups: ['designers'] });
+    expect(calls.filter((c) => c.method === 'POST').at(-1)?.body).toEqual({ name: 'ira', groups: ['payments-developers'] });
     await user.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByText(MOCK_ONE_TIME)).not.toBeInTheDocument());
     await user.click(await screen.findByRole('link', { name: 'ira' }));
     expect(await screen.findByTestId('local-account')).toHaveTextContent('one-time password');
+    expect(screen.getByTestId('local-account')).toHaveTextContent('It works until');
+  });
+
+  it('are unlocked by an administrator after failed attempts', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { blocked: [{ knownBrowser: false, step: 3, since: new Date(Date.now() - 3_600_000).toISOString(), clientAddress: '203.0.113.9' }, { knownBrowser: true, step: 1, since: new Date().toISOString(), clientAddress: '198.51.100.7' }] });
+    const { user } = renderApp('/people');
+    expect(await screen.findByText('Sign-in blocked')).toBeVisible();
+    await user.click(screen.getByRole('link', { name: 'noor@example.com' }));
+    const box = await screen.findByTestId('sign-in-blocked');
+    expect(box).toHaveTextContent('Step 3 of 3, until somebody unlocks it');
+    expect(box).toHaveTextContent('last attempt from 203.0.113.9');
+    expect(box).toHaveTextContent('A browser that the person has used before: Step 1 of 3');
+    await user.click(within(box).getByRole('button', { name: 'Unlock noor@example.com' }));
+    await waitFor(() => expect(screen.queryByTestId('sign-in-blocked')).not.toBeInTheDocument());
+  });
+
+  it('are unlocked by a lead on the page of the team, without the list of everybody', async () => {
+    state.role = 'lead';
+    Object.assign(state.local['noor@example.com'] ?? {}, { blocked: [{ knownBrowser: false, step: 2, since: new Date().toISOString(), clientAddress: '203.0.113.9' }] });
+    const { user } = renderApp('/usage?scope=team:payments');
+    const card = await screen.findByTestId('blocked-person');
+    expect(card).toHaveTextContent('noor@example.com');
+    await user.click(within(card).getByRole('button', { name: 'Unlock noor@example.com' }));
+    await waitFor(() => expect(screen.queryByTestId('blocked-person')).not.toBeInTheDocument());
+    expect(calls.some((c) => c.path.endsWith('/people'))).toBe(false);
+  });
+
+  it('show when a one-time password does not work any more', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { mustChangePassword: true, passwordUntil: new Date(Date.now() - 1000).toISOString() });
+    renderApp('/people/noor%40example.com');
+    expect(await screen.findByTestId('local-account')).toHaveTextContent('does not work any more');
+  });
+
+  it('lead from a reset to disabling when somebody else has used the account', async () => {
+    const { user } = renderApp('/people/noor%40example.com');
+    await user.click(await screen.findByRole('button', { name: 'Reset password' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable the account' }));
+    expect(await screen.findByRole('dialog', { name: 'Disable the account' })).toBeVisible();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(state.local['noor@example.com']?.disabled).toBe(true));
+  });
+
+  it('lose groups that no access rule names, and say so before', async () => {
+    Object.assign(state.local['noor@example.com'] ?? {}, { groups: ['payments-developers', 'of-last-year'] });
+    const { user } = renderApp('/people/noor%40example.com');
+    await user.click(await screen.findByRole('button', { name: 'Change groups' }));
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('of-last-year');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(state.local['noor@example.com']?.groups).toEqual(['payments-developers']));
   });
 
   it('can be changed, disabled, enabled and deleted', async () => {

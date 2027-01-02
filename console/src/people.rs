@@ -20,6 +20,7 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::PersonList, Ap
     for (name, n) in s.db.sessions().await.map_err(store_error)? {
         people.entry(name).or_default().sessions = n.max(0) as u64;
     }
+    let mut blocks = local::blocks(s).await?;
     for a in accounts::list(s.db.pool()).await.map_err(store_error)? {
         let access = s.platform.policy().user_principal(&a.name, &a.groups);
         people.entry(a.name).or_default().local = Some(model::LocalAccount {
@@ -27,8 +28,10 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::PersonList, Ap
             groups: a.groups,
             disabled: a.disabled,
             must_change_password: a.must_change,
+            password_until: a.one_time_until.filter(|_| a.must_change),
             created_at: a.created_at,
             last_sign_in_at: a.last_sign_in_at,
+            blocked: blocks.remove(&a.id).unwrap_or_default(),
         });
     }
     for name in s.db.people().await.map_err(store_error)? {
@@ -60,7 +63,7 @@ pub async fn list(s: &AppState, caller: &Caller) -> Result<model::PersonList, Ap
 }
 
 /// The groups that the bindings name, to choose from.
-fn bound_groups(s: &AppState) -> Vec<String> {
+pub fn bound_groups(s: &AppState) -> Vec<String> {
     let groups: BTreeSet<String> = s
         .platform
         .policy()
@@ -166,11 +169,13 @@ async fn release_inner(s: &AppState, caller: &Caller, person: &str) -> Result<()
         return Err(not_found("person"));
     }
     let mut names = s.db.names_lock().await.map_err(store_error)?;
+    let now = local::caller_now(s, &mut names, caller).await?;
     let account = accounts::by_name(&mut *names, person).await;
     let account = account.map_err(store_error)?;
     let mut action = "access.release";
     if let Some(account) = &account {
         action = "account.delete";
+        local::may_give(s, &now, person, &account.groups)?;
         local::keep_an_administrator(s, &mut names, account, None).await?;
         // What is left of a release are the tokens that the person made for robots.
         let sessions = s.db.end_sessions(person).await.map_err(store_error)?;
