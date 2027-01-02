@@ -37,9 +37,9 @@ The tables say what the scheduler reserves. No test runs this many clusters on o
 | Part | For each replica: request | Memory limit |
 |---|---|---|
 | Operator, value `resources` | 50m CPU, 64Mi | 256Mi |
-| Console, value `console.resources` | 25m CPU, 64Mi | 256Mi |
+| Console, value `console.resources` | 25m CPU, 64Mi | 320Mi |
 
-PostgreSQL, the identity provider and the Gateway are yours and come on top.
+PostgreSQL, the identity provider if you use one, and the Gateway are yours and come on top.
 
 ## Volumes per node
 

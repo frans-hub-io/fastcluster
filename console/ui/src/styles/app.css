@@ -41,6 +41,11 @@
   min-width: 44px;
 }
 
+/* `fc-break` alone would let a short name shrink below it. */
+.fc-touch-link.fc-break {
+  min-width: 44px;
+}
+
 /* With a mouse a link needs only the 24 px of WCAG 2.5.8, and lists stay compact. */
 @media (min-width: 62em) and (pointer: fine) {
   .fc-touch-link {
@@ -271,4 +276,29 @@ details[open] > .fc-summary .fc-chevron {
 
 .fc-count {
   gap: 8px;
+}
+
+/* The wrapper has the border, so the field inside needs the full height by itself. */
+.mantine-PasswordInput-innerInput {
+  min-height: 44px;
+}
+
+.mantine-PasswordInput-input {
+  height: auto;
+}
+
+@media (max-width: 62em) {
+  .mantine-TagsInput-inputField,
+  .mantine-TagsInput-option {
+    min-height: 44px;
+  }
+
+  .mantine-TagsInput-pill {
+    --pill-height: 36px;
+  }
+
+  .mantine-TagsInput-pill .mantine-Pill-remove {
+    min-width: 36px;
+    min-height: 36px;
+  }
 }

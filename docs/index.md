@@ -48,7 +48,7 @@ newest release, see [what changed](release-notes.md).
 -   :material-key-outline:{ .fc-card__icon } **Short credentials**
 
     The kubeconfig holds no secret. `kubectl` gets a credential for one cluster and ten minutes, after a sign-in with your identity
-    provider.
+    provider or an account of the console.
 
 -   :material-timer-sand:{ .fc-card__icon } **Clusters that end**
 

@@ -1,13 +1,17 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use franshub_observe::{LogFormat, TelemetryConfig};
+use franshub_store_pg::PgPlatformStore;
 use tokio_util::sync::CancellationToken;
 
+use crate::audit::Audit;
 use crate::config::Config;
-use crate::{app, openapi};
+use crate::db::Db;
+use crate::{app, local, openapi};
 
 #[derive(Parser)]
 #[command(name = "fastcluster-console", version = crate::VERSION)]
@@ -20,6 +24,10 @@ struct Cli {
 enum Command {
     Serve,
     CheckConfig,
+    /// Gives a local account a new one-time password, prints it and ends the sessions of the person.
+    ResetPassword {
+        name: String,
+    },
     Openapi {
         #[arg(long, short)]
         out: Option<PathBuf>,
@@ -105,6 +113,16 @@ async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn reset_password(name: &str) -> anyhow::Result<()> {
+    let cfg = Config::load(&env)?;
+    let db = Db::connect(&cfg.database_url(&env)?)
+        .await
+        .context("connecting to PostgreSQL")?;
+    let audit = Audit::new(Arc::new(PgPlatformStore::new(db.pool().clone())));
+    println!("{}", local::reset_by_operator(&db, &audit, name).await?);
+    Ok(())
+}
+
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
         Command::Openapi { out } => match out {
@@ -121,6 +139,10 @@ fn run(command: Command) -> anyhow::Result<()> {
             println!("the configuration is valid");
             Ok(())
         }
+        Command::ResetPassword { name } => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(reset_password(&name)),
         Command::Serve => {
             #[cfg(unix)]
             pin_log_environment()?;

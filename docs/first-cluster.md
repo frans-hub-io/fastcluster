@@ -5,7 +5,7 @@ administrator, here `https://console.example.com`, and `kubectl`.
 
 ## 1. Create it
 
-Open the console, choose **Sign in with single sign-on**, then **New cluster**. Choose a team, a profile and a name, here `demo`,
+Open the console, sign in with single sign-on or with the name and the password that your administrator gave you, and choose **New cluster**. Choose a team, a profile and a name, here `demo`,
 and **Create cluster**. A profile sets the budget and the lifetime, and says what the Pods reach and whether applications can have a
 web address. The example below needs one with storage and web addresses.
 

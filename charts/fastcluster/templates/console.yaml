@@ -1,7 +1,14 @@
 {{- if .Values.console.enabled }}
 {{- $name := include "fastcluster.console.name" . }}
 {{- $config := include "fastcluster.console.config" . }}
-{{- $access := toYaml (dict "bindings" .Values.console.access) }}
+{{- $local := include "fastcluster.console.signsIn" (list . "local") }}
+{{- $oidc := include "fastcluster.console.signsIn" (list . "oidc") }}
+{{- $firstSecret := include "fastcluster.console.firstAdministratorSecret" . }}
+{{- $bindings := .Values.console.access }}
+{{- if $local }}
+{{- $bindings = append $bindings (dict "subject" "group:fastcluster-local-administrators" "role" "admin" "global" true) }}
+{{- end }}
+{{- $access := toYaml (dict "bindings" $bindings) }}
 {{- range .Values.console.profiles }}
 {{- if and (eq (dig "routing" "gateway" "None" .) "Shared") (not $.Values.appGateway.listener) }}
 {{- fail (printf "the profile %s has routing.gateway: Shared, which needs appGateway" .name) }}
@@ -173,6 +180,22 @@ stringData:
     {{- $config | nindent 4 }}
   access.yaml: |
     {{- $access | nindent 4 }}
+{{- if and $local (not .Values.console.firstAdministrator.existingSecret) }}
+{{- $key := .Values.console.firstAdministrator.key }}
+{{- $kept := dig "data" $key "" (lookup "v1" "Secret" .Release.Namespace $firstSecret) }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $firstSecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastcluster.console.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  {{ $key }}: {{ $kept | default (randAlphaNum 32 | b64enc) }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -229,6 +252,7 @@ spec:
           env:
             - name: FASTCLUSTER_CONSOLE_CONFIG
               value: /etc/fastcluster-console/config/config.yaml
+            {{- if $oidc }}
             - name: FASTCLUSTER_CONSOLE_OIDC_ISSUER
               value: {{ .Values.console.oidc.issuer | quote }}
             - name: FASTCLUSTER_CONSOLE_OIDC_CLIENT_ID
@@ -252,6 +276,7 @@ spec:
             {{- with .Values.console.oidc.groupsClaim }}
             - name: FASTCLUSTER_CONSOLE_OIDC_GROUPS_CLAIM
               value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.console.otlpEndpoint }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -284,9 +309,16 @@ spec:
             - name: database
               mountPath: /etc/fastcluster-console/database
               readOnly: true
+            {{- if $oidc }}
             - name: oidc
               mountPath: /etc/fastcluster-console/oidc
               readOnly: true
+            {{- end }}
+            {{- if $local }}
+            - name: first-administrator
+              mountPath: /etc/fastcluster-console/first-administrator
+              readOnly: true
+            {{- end }}
             - name: credential-key
               mountPath: /etc/fastcluster-console/credential-key
               readOnly: true
@@ -304,10 +336,18 @@ spec:
           secret:
             secretName: {{ .Values.console.database.existingSecret }}
             defaultMode: 0440
+        {{- if $oidc }}
         - name: oidc
           secret:
             secretName: {{ .Values.console.oidc.existingSecret }}
             defaultMode: 0440
+        {{- end }}
+        {{- if $local }}
+        - name: first-administrator
+          secret:
+            secretName: {{ $firstSecret }}
+            defaultMode: 0440
+        {{- end }}
         - name: credential-key
           secret:
             secretName: fastcluster-credential-key

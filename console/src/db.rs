@@ -11,6 +11,7 @@ use crate::model::Sensitive;
 
 const SCHEMA_LOCK: i64 = 0x6661_7374_636c_7501;
 pub const CREATE_LOCK: i64 = 0x6661_7374_636c_7502;
+const NAMES_LOCK: i64 = 0x6661_7374_636c_7504;
 
 const SCHEMA: &[&str] = &[
     "create table if not exists console_token_grants (token_id uuid primary key, name text not null, owner text not null, groups text[] not null, permissions text[] not null, created_at timestamptz not null default now())",
@@ -195,6 +196,7 @@ impl Db {
             .iter()
             .chain(crate::identity::SCHEMA)
             .chain(crate::logins::SCHEMA)
+            .chain(crate::local::SCHEMA)
             .chain(crate::notices::SCHEMA)
             .chain(crate::names::SCHEMA)
         {
@@ -228,6 +230,11 @@ impl Db {
             .fetch_one(&mut *tx)
             .await?;
         Ok(alone.then_some(tx))
+    }
+
+    /// Whoever gives a name to an account has this lock, so that it goes to one account.
+    pub async fn names_lock(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
+        self.locked(NAMES_LOCK).await
     }
 
     async fn locked(&self, key: i64) -> sqlx::Result<Transaction<'static, Postgres>> {

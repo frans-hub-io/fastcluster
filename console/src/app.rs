@@ -16,7 +16,7 @@ use franshub_http::{
     ApiError, SecurityHeaders, ServeOptions, TlsFiles, body_limit, request_timeout,
     security_headers,
 };
-use franshub_oidc::{Oidc, OidcConfig, OidcRuntime, OidcSettings};
+use franshub_oidc::{Oidc, OidcConfig, OidcRuntime, OidcSettings, SessionSettings, WebSessions};
 use franshub_store_pg::PgPlatformStore;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -30,10 +30,13 @@ use crate::credential::Issuer;
 use crate::db::Db;
 use crate::error::{ErrorCode, error};
 use crate::guard::{self, Buckets};
+use crate::local::{self, FirstAdministrator, Local};
 use crate::notices::{self, Webhook};
 use crate::provider::Provider;
 use crate::{api, lease, mcp, names, signin, tokens, ui, usage};
 
+/// The base of the cookie names.
+const COOKIE: &str = "fastcluster";
 const MAX_BODY: usize = 64 * 1024;
 const LOGINS_PER_WINDOW: u32 = 30;
 const LOGIN_WINDOW_SECONDS: f64 = 600.0;
@@ -58,6 +61,8 @@ pub struct AppState {
     pub audit: Arc<Audit>,
     pub oidc: Option<Arc<OidcRuntime>>,
     pub provider: Option<Arc<Provider>>,
+    /// Set when people can sign in with a local account.
+    pub local: Option<Arc<Local>>,
     pub issuer: Arc<Issuer>,
     pub webhook: Option<Arc<Webhook>>,
     pub credentials: Arc<Buckets>,
@@ -84,6 +89,7 @@ pub struct Inputs {
     pub policy: Arc<AccessPolicy>,
     pub static_tokens: StaticTokens,
     pub oidc: Option<OidcConfig>,
+    pub first_administrator: Option<FirstAdministrator>,
     pub webhook: Option<Webhook>,
 }
 
@@ -101,18 +107,24 @@ pub fn inputs(cfg: &Config, env: &dyn Fn(&str) -> Option<String>) -> anyhow::Res
             if c.redirect_url.is_empty() {
                 c.redirect_url = format!("{}{}", cfg.origin(), franshub_oidc::CALLBACK_PATH);
             }
-            c.cookie_name.get_or_insert_with(|| "fastcluster".into());
+            c.cookie_name.get_or_insert_with(|| COOKIE.into());
             OidcSettings::new(c.clone())?;
             Some(c)
         }
     };
-    if static_tokens.is_empty() && oidc.is_none() {
-        anyhow::bail!("configure OIDC sign-in or a static tokens file");
+    if static_tokens.is_empty() && oidc.is_none() && cfg.sign_in.local.is_none() {
+        anyhow::bail!("configure local accounts, OIDC sign-in or a static tokens file");
     }
+    let first = cfg.sign_in.local.as_ref();
+    let first = first.and_then(|l| l.first_administrator.as_ref());
+    let first_administrator = first
+        .map(|f| FirstAdministrator::read(&f.name, &f.password_file))
+        .transpose()?;
     Ok(Inputs {
         policy: Arc::new(policy),
         static_tokens,
         oidc,
+        first_administrator,
         webhook: match &cfg.notifications.webhook {
             Some(w) => Some(Webhook::new(w)?),
             None => None,
@@ -177,9 +189,18 @@ pub async fn build(
             Some(rt)
         }
     };
-    let mut builder = Platform::builder(policy)
+    let local = match cfg.sign_in.local {
+        Some(_) => Some(Arc::new(Local::new()?)),
+        None => None,
+    };
+    if let (Some(local), Some(first)) = (&local, &inputs.first_administrator) {
+        local::first_administrator(&db, &audit, local, first)
+            .await
+            .context("creating the first local administrator")?;
+    }
+    let mut builder = Platform::builder(policy.clone())
         .static_tokens(inputs.static_tokens)
-        .managed_tokens(store, tokens::PREFIX)
+        .managed_tokens(store.clone(), tokens::PREFIX)
         .audit(audit.clone())
         .settings(PlatformSettings {
             token_max_days: cfg.tokens.max_days,
@@ -188,6 +209,15 @@ pub async fn build(
         });
     if let Some(rt) = &oidc {
         builder = builder.oidc(rt.clone());
+    } else if local.is_some() {
+        let mut settings = SessionSettings::new(COOKIE)?;
+        settings.insecure_cookie = cfg.server.public_url.scheme() == "http";
+        let web = WebSessions::new(store, policy, settings)
+            .with_audit(audit.clone())
+            .with_allowed_origins(cfg.allowed_origins());
+        let web = Arc::new(web);
+        web.start();
+        builder = builder.sessions(web);
     }
     let platform = Arc::new(builder.build()?);
     let per_minute = cfg.server.auth_failures_per_minute.max(1);
@@ -213,6 +243,7 @@ pub async fn build(
         audit,
         oidc,
         provider,
+        local,
         issuer: Arc::default(),
         webhook: inputs.webhook.map(Arc::new),
         credentials: Arc::new(Buckets::new(

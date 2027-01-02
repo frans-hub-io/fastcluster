@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FAST_MS, inTransition, pollInterval, SLOW_MS } from '../lib/phase';
 import { API, ApiError, request, withQuery } from './client';
-import type { AuditList, Cluster, ClusterList, CreateCluster, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, SignInHelp, TeamList, Timeline, Token, TokenList, UsageReport } from './types';
+import type { AuditList, ChangePassword, Cluster, ClusterList, CreateCluster, CreatePerson, CreateRobot, EndedAccess, EventList, Info, Kubeconfig, Me, OneTimePassword, OwnerRef, PendingLogin, PersonList, ProfileList, ReservedNameList, Robot, RobotList, RevokedTokens, SignIn, SignInHelp, TeamList, Timeline, Token, TokenList, UsageReport } from './types';
 
 const MAX_PAGES = 20;
 
@@ -199,6 +199,28 @@ export function useEndAccess() {
     mutationFn: (name: string) => request<EndedAccess>(`${API}/people/${encodeURIComponent(name)}/access`, { method: 'DELETE' }),
     onSettled: () => Promise.all([qk.people, qk.tokens, qk.robots].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
+}
+
+const person = (name: string) => `${API}/people/${encodeURIComponent(name)}`;
+
+/** A change of an account. It can also end sessions and tokens. */
+function useAccount<T, V>(mutationFn: (v: V) => Promise<T>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn, gcTime: 0, onSettled: () => Promise.all([qk.people, qk.tokens, qk.robots].map((queryKey) => qc.invalidateQueries({ queryKey }))) });
+}
+
+export const useAddPerson = () => useAccount((body: CreatePerson) => request<OneTimePassword>(`${API}/people`, { method: 'POST', json: body }));
+export const useResetPassword = () => useAccount((name: string) => request<OneTimePassword>(`${person(name)}/password`, { method: 'POST' }));
+export const useSetGroups = () => useAccount(({ name, groups }: { name: string; groups: string[] }) => request<undefined>(`${person(name)}/groups`, { method: 'PUT', json: { groups } }));
+export const useDisableAccount = () => useAccount((name: string) => request<EndedAccess>(`${person(name)}/disable`, { method: 'POST' }));
+export const useEnableAccount = () => useAccount((name: string) => request<undefined>(`${person(name)}/enable`, { method: 'POST' }));
+
+export function useLocalSignIn() {
+  return useMutation({ mutationFn: (body: SignIn) => request<undefined>(`${API}/sign-in`, { method: 'POST', json: body }), gcTime: 0 });
+}
+
+export function useChangePassword() {
+  return useMutation({ mutationFn: (body: ChangePassword) => request<undefined>(`${API}/password`, { method: 'POST', json: body }), gcTime: 0 });
 }
 
 export function useReleaseName() {

@@ -873,6 +873,12 @@ somebody else later. The first `sub` that signs in with a name keeps it, also wh
 one with the same name is refused (`name_taken`) until an administrator releases the name on the page of the person, which
 is possible only when the first one owns no cluster any more, because the next one would get it.
 
+A local account is an issuer of its own, beside the identity provider. One name still belongs to one account of either kind,
+because ownership of clusters is by name. A lock in the database covers the first use of a name and the creation of an account, so
+both at the same time give it to one of them. A local account gets the first claim on a name only from an administrator.
+Everything below about confirmations is for people of the identity provider: for a local person the row of the account is the
+confirmation, read at every use, with its groups and whether it is disabled.
+
 A person can be disabled at the identity provider without the console hearing of it. Therefore every use of a session or
 of a token of a person, not only a request for a credential, needs a confirmation by the provider within the last hour.
 

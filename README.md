@@ -59,7 +59,7 @@ cargo install --locked --path console/cli
 [The installation guide](docs/install.md) goes from an empty host cluster to the first virtual one. You need:
 
 - Host Kubernetes 1.36 or 1.37 with Cilium. Other network plugins are not tested.
-- For the console PostgreSQL, an identity provider with OIDC, and a Gateway.
+- For the console PostgreSQL and a Gateway. People sign in with accounts of the console, with an identity provider (OIDC), or with both.
 
 ## How it works
 

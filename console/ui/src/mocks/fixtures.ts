@@ -46,7 +46,7 @@ const GROUPS: Record<MockRole, string[]> = {
 const TEAM_ROLES: Record<MockRole, Record<string, string[]>> = { admin: {}, developer: { payments: ['developer'] }, viewer: {}, auditor: {}, lead: { payments: ['developer', 'lead'] } };
 
 export function meFor(role: MockRole): Me {
-  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], robot: null, ownerSupported: true, roles: [role], groups: GROUPS[role], globalRoles: [role === 'lead' ? 'developer' : role], teamRoles: TEAM_ROLES[role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] } };
+  return { kind: 'user', name: NAMES[role], authMethod: 'session', owner: NAMES[role], robot: null, ownerSupported: true, roles: [role], groups: GROUPS[role], globalRoles: [role === 'lead' ? 'developer' : role], teamRoles: TEAM_ROLES[role], permissions: { global: PERMISSIONS[role], scopes: SCOPES[role], allScopes: [] }, localAccount: false };
 }
 
 export const SUPPORT = { text: 'Platform team, chat channel #platform', url: 'https://help.example.com/fastcluster' };
@@ -55,7 +55,7 @@ export function infoFor(role: MockRole): Info {
   return {
     version: '0.1.2',
     support: SUPPORT,
-    features: { oidc: true, mcp: true },
+    features: { oidc: true, mcp: true, local: true },
     kubernetesVersions: ['1.37'],
     mcpUrl: 'https://console.example.com/mcp',
     lifetimeHourMinutes: 60,

@@ -25,7 +25,7 @@ impl Modify for Security {
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 "__Host-fastcluster_session",
-                "Set by GET /auth/login. Every request other than GET and HEAD also needs the header X-FransHub-Request: 1",
+                "Set by POST /api/v1/sign-in or by GET /auth/login. Every request other than GET and HEAD also needs the header X-FransHub-Request: 1",
             ))),
         );
         doc.security = Some(vec![
@@ -39,13 +39,15 @@ impl Modify for Security {
 #[openapi(
     info(
         title = "FastCluster console",
-        description = "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:connect, clusters:admin, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: GET /auth/login?return=/path, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
+        description = "REST API of the FastCluster console. Errors have the shape ErrorBody; any route can also answer 421 misdirected_request, 429 too_many_requests (with Retry-After), 500 internal and 503 busy, timeout or unavailable. Permissions: clusters:read, clusters:create, clusters:update, clusters:delete, clusters:connect, clusters:admin, tokens:read, tokens:write, tokens:admin, audit:read, usage:read, teams:lead. A permission granted in a team counts only there. Sign-in: POST /api/v1/sign-in with a local account, GET /auth/login?return=/path with the identity provider, POST /auth/logout; a failed sign-in returns to /?loginError=code.",
         license(name = "Apache-2.0", identifier = "Apache-2.0")
     ),
     paths(
         api::info,
         api::me,
         api::sign_in_help,
+        api::sign_in,
+        api::change_password,
         api::profiles,
         api::list_clusters,
         api::create_cluster,
@@ -70,6 +72,11 @@ impl Modify for Security {
         api::delete_robot,
         api::create_robot_token,
         api::list_people,
+        api::create_person,
+        api::reset_password,
+        api::change_groups,
+        api::disable_person,
+        api::enable_person,
         api::end_access,
         api::release_name,
         api::list_names,

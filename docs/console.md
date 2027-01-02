@@ -6,7 +6,7 @@ of developers stops working within ten minutes.
 
 ## A day with the console
 
-**A person.** Ann opens the console, signs in with the account of the organisation and chooses **New cluster**: a team, a
+**A person.** Ann opens the console, signs in with the account of the organisation, or with a name and a password of the console, and chooses **New cluster**: a team, a
 profile and a name. The page of the cluster says `Ready` when it can be used. **Connect** shows the commands: Ann runs
 `fastcluster login` once a day, enters the code that it shows on the page `/login`, and `fastcluster kubeconfig shop` once for
 each cluster. From then on `kubectl` works as with any cluster, and Ann is its administrator. An `HTTPRoute` for
@@ -31,7 +31,7 @@ one the cluster goes with its volumes and all its data.
 
 **Ann leaves.** An administrator ends the access on the page **People** and gives the clusters that Ann still owns to somebody else.
 Robots and the clusters of the team go on. Tokens that Ann made for robots end as well, so those pipelines need new ones. Without an
-administrator Ann loses the access within an hour after the identity provider has disabled the account. The tokens for robots end
+administrator Ann, when the account is one of an identity provider, loses the access within an hour after the provider has disabled the account. The tokens for robots end
 72 hours after the provider has refused Ann, and it is asked only when somebody still uses a sign-in or a token of Ann. So only
 **End access** is certain to end them.
 
@@ -40,7 +40,7 @@ administrator Ann loses the access within an hour after the identity provider ha
 `fastcluster-console` is one binary in `console/`: a Rust service (axum) with an embedded React interface, as in the other
 FransHub products. It uses the shared `franshub-platform` crates for sign-in, tokens, roles, audit and telemetry, and
 `@franshub/ui-shell` for the interface. PostgreSQL stores sessions, people with their
-refresh tokens, robots, token hashes, audit events, when each cluster last had a Pod and who had the name of a cluster last. Virtual clusters are
+refresh tokens, local accounts with the hash of the password, robots, token hashes, audit events, when each cluster last had a Pod and who had the name of a cluster last. Virtual clusters are
 stored only as `VirtualCluster` objects, so the console, `kubectl` and GitOps always show the same state.
 
 It runs as its own Deployment with its own ServiceAccount and is off by default in the chart (`console.enabled`). When the
@@ -66,12 +66,13 @@ the operator has created the key. It never connects to a virtual API server.
 
 ## 3. Who may do what
 
-People sign in with OIDC (authorization code with PKCE). The name in the console is the one in `spec.owner.name`. It belongs
-to the first account of the identity provider (`sub`) that signs in with it. Inside the virtual cluster everybody who may
+People sign in with OIDC (authorization code with PKCE), with a local account, or with either (`signIn`, in the chart
+`console.signIn`). The name in the console is the one in `spec.owner.name`. It belongs to one account: a local one, or the first one of
+the identity provider (`sub`) that signs in with it. Inside the virtual cluster everybody who may
 connect is in the group `fastcluster:admins`.
 
 The identity provider must have confirmed a person within the last hour for every use of their session or tokens, and their
-groups are read again at that time. Section 19 of [the design](design.md) says how, and what happens without a refresh token.
+groups are read again at that time. A local account needs no such confirmation: the console reads the account itself. Section 19 of [the design](design.md) says how, and what happens without a refresh token.
 
 | Permission | viewer | developer | team-lead | admin |
 |---|---|---|---|---|
@@ -97,6 +98,32 @@ groups are read again at that time. Section 19 of [the design](design.md) says h
 - `teams:lead` needs a team. The console does not start when a role with it, but without `clusters:admin`, is bound globally.
 - Deleting or keeping a cluster of somebody else, a shared one included, is recorded before it happens and fails when that is
   not possible, like a change of owner and a new credential. The owner's own changes go on.
+
+### Local accounts
+
+Administrators (`tokens:admin` with `clusters:admin`, as the role `admin` has them globally) manage them on the page **People**:
+
+| Action | What happens |
+|---|---|
+| **Add person** | A name, and the groups to which the access rules give roles. The console shows a one-time password once. The first sign-in asks for a new one |
+| **Change groups** | Counts at once. Tokens of the person lose the rights of a removed group for good |
+| **Reset password** | A new one-time password. The sessions of the person end, tokens go on |
+| **Disable** | The person cannot sign in. Sessions, tokens and the tokens that the person made for robots end at once, as with **End access**. Clusters stay |
+| **Enable** | The person signs in with the same password again. Ended tokens stay ended |
+| **Delete account** | Frees the name. Possible only when the person owns no cluster any more |
+
+- Everybody with a local account changes their own password on the page **About**. All other sessions end.
+- A password has 12 to 256 characters of any kind. Common ones and the name itself are refused. The console stores an Argon2id hash.
+- Local people work like all others: the same access rules, tokens, robots, `fastcluster login`, MCP.
+- **A name belongs to one account.** A local account cannot get a name that somebody of the identity provider has, whatever its
+  case, and nobody of the identity provider gets the name of a local account (`name_taken`). So clusters, which belong to a name, and
+  tokens never pass from one to the other. To move a person, give the clusters to the team or to somebody else, release the name or
+  delete the account, let the person in the other way, and give the clusters back.
+- An administrator gives only rights that they have themselves.
+- Without an identity provider the last enabled local administrator cannot be disabled, deleted or taken out of the groups
+  (`last_administrator`).
+- The first administrator comes from the configuration, once for each database. Its group `fastcluster-local-administrators` counts
+  only for local accounts.
 
 ### Change of owner
 
@@ -131,6 +158,9 @@ in, and creates its tokens. A robot never signs in. Its name is a DNS label, uni
 - When no binding names the team any more, the tokens of its robots do not work.
 
 ### When a person leaves
+
+Disable a local account on the page of the person: this ends sessions, tokens and the tokens that the person made for robots at once.
+The rest of this section is about people of an identity provider, and what the page does for both.
 
 A person who is disabled at the identity provider, or taken out of a group there, loses the rights in the console within an
 hour, without an administrator. The page **People** of an administrator shows who has an account, an active token, a
@@ -247,7 +277,7 @@ The page of the cluster, the list, REST and MCP show `expiresAt`, `expiryReason`
 near. `fastcluster credential` then writes one line on standard error, when it gets a new credential. Standard output has only
 the credential.
 
-No cluster ends for `Idle` while the console is away, or while the identity provider does not serve its discovery document
+No cluster ends for `Idle` while the console is away, or while the identity provider, if there is one, does not serve its discovery document
 (`/.well-known/openid-configuration`), because nobody could sign in to keep it. After an outage of more than three minutes
 every notice period starts again. `fastcluster_console_lease_renewed` is 0 during that time, and the log says why. Two
 limits: the console does not see a provider that serves the document but signs nobody in, and `MaxAge` goes on during every
@@ -462,7 +492,7 @@ virtual cluster is returned as data, shortened and marked as untrusted.
 
 ## 7. Audit
 
-- **Console events**: sign-in with the `sub`, a refusal with the groups that arrived, the first use of a user name by an account, cluster create
+- **Console events**: sign-in with the `sub`, a failed one with a local account, its creation, groups, password, disabling, enabling and deletion (`account.*`), a refusal with the groups that arrived, the first use of a user name by an account, cluster create
   (with the `egress` and `routing` that the cluster got), update, change of owner and delete, new credentials, a notification
   that was not delivered, token create and revoke, robot create and delete, end of access,
   release of a user name, a freed cluster name, a person whom the provider refuses, the end of the robot tokens of such a person, a confirmed or refused sign-in of the
@@ -532,7 +562,7 @@ keeps them with `auth.login_failed`. **About** shows a signed-in person the same
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/info`, `GET /api/v1/me` | Version, features, whom to ask; the caller with groups, and roles everywhere and in each team |
-| `GET /api/v1/sign-in-help` | Whom to ask, and what this browser's refused sign-in brought. Without authentication |
+| `GET /api/v1/sign-in-help` | How people sign in, whom to ask, and what this browser's refused sign-in brought. Without authentication |
 | `GET /api/v1/profiles` | Profiles and what the caller has left |
 | `GET, POST /api/v1/clusters` | List, create |
 | `GET, DELETE /api/v1/clusters/{name}` | Read, delete |
@@ -550,7 +580,12 @@ keeps them with `auth.login_failed`. **About** shows a signed-in person the same
 | `GET, POST /api/v1/robots`, `DELETE /api/v1/robots/{team}/{name}` | Robots |
 | `POST /api/v1/robots/{team}/{name}/tokens` | A token for a robot |
 | `GET /api/v1/people`, `DELETE /api/v1/people/{name}/access` | Who has access; end sessions and tokens, with those that the person created for robots |
-| `DELETE /api/v1/people/{name}/account` | Release a user name |
+| `DELETE /api/v1/people/{name}/account` | Release a user name, or delete a local account |
+| `POST /api/v1/sign-in` | Sign in with a local account: `{"name": …, "password": …}`, and `newPassword` with a one-time password. Sets the session cookie. Without authentication, only from the page of the console |
+| `POST /api/v1/password` | Change the own password. Only in a browser session |
+| `POST /api/v1/people` | Add a local account. The answer has the one-time password |
+| `POST /api/v1/people/{name}/password`, `PUT /api/v1/people/{name}/groups` | New one-time password; groups of a local account |
+| `POST /api/v1/people/{name}/disable`, `POST /api/v1/people/{name}/enable` | Disable or enable a local account |
 | `GET /api/v1/audit` | Search |
 | `GET /api/openapi.json` | Contract, the source of the typed client of the interface |
 

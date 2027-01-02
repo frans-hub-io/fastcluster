@@ -15,6 +15,7 @@ pub mod identity;
 pub mod lease;
 pub mod lifetime;
 pub mod limits;
+pub mod local;
 pub mod logins;
 pub mod mcp;
 pub mod model;

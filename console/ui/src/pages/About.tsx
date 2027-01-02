@@ -1,8 +1,9 @@
-import { Anchor, Card, SimpleGrid, Stack, Text, Title } from '@mantine/core';
-import type { ReactNode } from 'react';
+import { Anchor, Button, Card, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useConsoleMe, useInfo } from '../api/hooks';
 import type { Me } from '../api/types';
+import { ChangePasswordDialog } from '../components/ChangePasswordDialog';
 import { Groups } from '../components/Groups';
 import { PageHeader } from '../components/PageHeader';
 import { QueryState } from '../components/QueryState';
@@ -77,6 +78,7 @@ export default function AboutPage() {
   const info = useInfo();
   const me = useConsoleMe();
   const tokens = useAnywhere('tokens:read');
+  const [changing, setChanging] = useState(false);
   return (
     <>
       <PageHeader title="About" subtitle="Your access and this installation." />
@@ -90,11 +92,19 @@ export default function AboutPage() {
                     title="Your access"
                     rows={[
                       ['Name', me.data.name],
-                      ['Groups that the identity provider sent', <Groups key="groups" groups={me.data.groups} />],
+                      [me.data.localAccount ? 'Groups' : 'Groups that the identity provider sent', <Groups key="groups" groups={me.data.groups} />],
                       ['Roles everywhere', me.data.globalRoles.join(', ') || 'none'],
                       ['Permissions everywhere', me.data.permissions.global.join(', ') || 'none'],
                     ]}
-                  />
+                  >
+                    {me.data.localAccount && (
+                      <div>
+                        <Button variant="default" onClick={() => setChanging(true)}>
+                          Change password
+                        </Button>
+                      </div>
+                    )}
+                  </Facts>
                 )}
                 <Facts
                   title="Console"
@@ -119,6 +129,7 @@ export default function AboutPage() {
           )
         }
       </QueryState>
+      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} />}
     </>
   );
 }

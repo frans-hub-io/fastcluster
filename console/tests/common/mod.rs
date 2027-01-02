@@ -33,6 +33,7 @@ pub const HOST: &str = "console.example.com";
 pub const ORIGIN: &str = "https://console.example.com";
 pub const AUDIENCE: &str = "fastcluster-api";
 pub const CLIENT_SECRET: &str = "oidc-client-secret-value-0001";
+pub const FIRST_PASSWORD: &str = "first-password-value-0001";
 pub const STATIC_ADMIN: &str = "static-admin-token-value-0001";
 pub const STATIC_DEV: &str = "static-developer-token-value-0001";
 
@@ -68,6 +69,9 @@ bindings:
   - subject: group:every-lead
     role: team-lead
     scopes: ["*"]
+  - subject: group:fastcluster-local-administrators
+    role: admin
+    global: true
 "#;
 
 #[macro_export]
@@ -270,7 +274,20 @@ impl Env {
     pub async fn app_with(&self, edit: impl FnOnce(&mut Config), faults: Faults) -> App {
         let database = self.database().await;
         let idp = Idp::start().await;
-        self.start(&database, &idp, edit, faults).await
+        self.start(&database, &idp, true, edit, faults).await
+    }
+
+    /// A console with local accounts and the first administrator `admin`, with the identity provider or without it.
+    pub async fn local(&self, database: &str, idp: &Idp, oidc: bool) -> App {
+        let file = std::env::temp_dir().join(unique("first-password"));
+        std::fs::write(&file, format!("{FIRST_PASSWORD}\n")).unwrap();
+        let sign_in =
+            json!({"local": {"firstAdministrator": {"name": "admin", "passwordFile": file}}});
+        let edit = |c: &mut Config| c.sign_in = from(sign_in);
+        let app = self.start(database, idp, oidc, edit, Faults::default());
+        let app = app.await;
+        std::fs::remove_file(&file).unwrap();
+        app
     }
 
     pub async fn replica(&self, database: &str, idp: &Idp) -> App {
@@ -283,13 +300,15 @@ impl Env {
         idp: &Idp,
         edit: impl FnOnce(&mut Config),
     ) -> App {
-        self.start(database, idp, edit, Faults::default()).await
+        self.start(database, idp, true, edit, Faults::default())
+            .await
     }
 
     async fn start(
         &self,
         database: &str,
         idp: &Idp,
+        with_oidc: bool,
         edit: impl FnOnce(&mut Config),
         faults: Faults,
     ) -> App {
@@ -365,7 +384,7 @@ limits:
             ),
             ("FASTCLUSTER_CONSOLE_OIDC_API_AUDIENCE", AUDIENCE.into()),
         ]);
-        let inputs = app::inputs(&cfg, &|k| oidc.get(k).cloned()).unwrap();
+        let inputs = app::inputs(&cfg, &|k| oidc.get(k).filter(|_| with_oidc).cloned()).unwrap();
         let state = app::build(
             cfg,
             inputs,
@@ -420,6 +439,22 @@ pub struct Resp {
     pub headers: HeaderMap,
     pub body: Value,
     pub text: String,
+}
+
+impl Resp {
+    /// The session cookie that the answer sets, as a browser sends it back.
+    pub fn session(&self) -> String {
+        let cookies = self.headers.get_all(header::SET_COOKIE).iter();
+        cookies
+            .filter_map(|v| v.to_str().ok()?.split(';').next())
+            .find(|c| c.contains("fastcluster_session=") && !c.ends_with('='))
+            .expect("a session cookie")
+            .to_string()
+    }
+
+    pub fn code(&self) -> &str {
+        self.body["code"].as_str().unwrap_or_default()
+    }
 }
 
 impl App {
@@ -563,10 +598,40 @@ impl App {
         self.call(Method::POST, &path, token, None).await
     }
 
+    /// Signs in with a local account.
+    pub async fn local_sign_in(&self, name: &str, password: &str, new: Option<&str>) -> Resp {
+        let body = json!({"name": name, "password": password, "newPassword": new});
+        let headers = [("x-franshub-request", "1")];
+        self.request(Method::POST, "/api/v1/sign-in", &headers, Some(body))
+            .await
+    }
+
+    /// The same request with a browser session and a body.
+    pub async fn browser(&self, method: Method, path: &str, cookie: &str, body: Value) -> Resp {
+        let headers = [("cookie", cookie), ("x-franshub-request", "1")];
+        self.request(method, path, &headers, Some(body)).await
+    }
+
     /// The same request with a browser session.
     pub async fn with_cookie(&self, method: Method, path: &str, cookie: &str) -> Resp {
         let headers = [("cookie", cookie), ("x-franshub-request", "1")];
         self.request(method, path, &headers, None).await
+    }
+
+    /// Moves every confirmation into the past.
+    pub async fn age_all(&self) {
+        self.sql("update console_people set confirmed_at = now() - interval '3 hours'")
+            .await;
+    }
+
+    pub async fn gone(&self, name: &str) {
+        for _ in 0..200 {
+            if self.state.clusters.cached_get(name).is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{name} is still there");
     }
 
     /// Moves the last confirmation of a person into the past.
@@ -830,13 +895,7 @@ impl Idp {
         let r = self
             .callback(app, &format!("sub-{name}"), name, groups)
             .await;
-        r.headers
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok()?.split(';').next())
-            .find(|c| c.contains("fastcluster_session=") && !c.ends_with('='))
-            .expect("a session cookie")
-            .to_string()
+        r.session()
     }
 
     /// The answer to the browser that comes back from the provider.

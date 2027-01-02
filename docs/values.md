@@ -78,7 +78,7 @@ the top level and in most groups.
 | Value | Type | Default | Meaning |
 |---|---|---|---|
 | `console` | group |  | The console: web interface, REST API, sign-in and MCP server. |
-| `console.enabled` | true or false | `false` | Installs the console. It needs `publicUrl`, `database`, `oidc` and `access`. |
+| `console.enabled` | true or false | `false` | Installs the console. It needs `publicUrl`, `database`, a way to sign in and `access`. |
 | `console.image` | group |  | The image of the console. |
 | `console.image.repository` | string | `docker.io/franshub/fastcluster-console` | Registry and repository of the image. |
 | `console.image.tag` | string | `""` | Tag. Empty means the version of the chart. |
@@ -90,7 +90,12 @@ the top level and in most groups.
 | `console.database` | group |  | The PostgreSQL database. |
 | `console.database.existingSecret` | string | `""` | Secret in the release namespace with the URL of the database, which names `sslmode`. |
 | `console.database.key` | string | `url` | Key of the URL in that Secret. |
-| `console.oidc` | group |  | The identity provider. |
+| `console.signIn` | list | `[]` | How people sign in: `local` for accounts with a password that the console keeps, `oidc` for an identity provider, or both. Empty means `oidc`. |
+| `console.firstAdministrator` | group |  | The local account that exists from the start, with the role `admin`. Only with `local` in `signIn`. |
+| `console.firstAdministrator.name` | string | `admin` | User name. |
+| `console.firstAdministrator.existingSecret` | string | `""` | Secret with the one-time password, 12 to 256 characters. Empty means that the chart makes `<release>-console-first-administrator` with a random one. |
+| `console.firstAdministrator.key` | string | `password` | Key of the password in that Secret. |
+| `console.oidc` | group |  | The identity provider. Only with `oidc` in `signIn`, or with an empty `signIn`. |
 | `console.oidc.issuer` | string | `""` | Issuer URL. |
 | `console.oidc.clientId` | string | `""` | Client ID of the console. |
 | `console.oidc.existingSecret` | string | `""` | Secret with the client secret. |
@@ -99,7 +104,7 @@ the top level and in most groups.
 | `console.oidc.scopes` | list | `[]` | Scopes to ask for. `offline_access` gives a refresh token at many providers. |
 | `console.oidc.usernameClaim` | string | `""` | Claim with the user name, when it is not the usual one. |
 | `console.oidc.groupsClaim` | string | `""` | Claim with the groups, when it is not the usual one. |
-| `console.access` | list | `[]` | Who may do what. A team exists when a binding names it. At least one binding with the console. |
+| `console.access` | list | `[]` | Who may do what. A team exists when a binding names it. At least one binding with the console, unless `signIn` has `local`: then the chart adds one for the group of the first administrator. |
 | `console.access[].subject` | string |  | `group:<name>` or `user:<name>`. |
 | `console.access[].role` | string |  | `viewer`, `developer`, `team-lead`, `auditor` or `admin`. |
 | `console.access[].global` | true or false |  | The role holds everywhere. A binding has this or `scopes`. `team-lead` cannot be global. |

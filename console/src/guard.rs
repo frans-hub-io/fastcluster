@@ -57,6 +57,14 @@ impl Buckets {
         }
     }
 
+    /// Takes back one `take` that was not for a failure.
+    pub fn give_back(&self, key: &str) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(key) {
+            b.0 = (b.0 + 1.0).min(self.burst);
+        }
+    }
+
     /// Whether `take` would refuse now.
     pub fn exhausted(&self, key: &str) -> bool {
         let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
@@ -211,6 +219,23 @@ pub async fn login_limit(State(s): State<AppState>, req: Request, next: Next) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_given_back_counts_again_but_adds_none() {
+        let buckets = Buckets::new(0.001, 2);
+        buckets.give_back("a");
+        buckets.take("a").unwrap();
+        buckets.take("a").unwrap();
+        assert!(buckets.take("a").is_err());
+        buckets.give_back("a");
+        buckets.take("a").unwrap();
+        for _ in 0..5 {
+            buckets.give_back("a");
+        }
+        buckets.take("a").unwrap();
+        buckets.take("a").unwrap();
+        assert!(buckets.take("a").is_err());
+    }
 
     #[test]
     fn forwarded_addresses_count_only_behind_trusted_proxies() {

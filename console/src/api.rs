@@ -13,7 +13,7 @@ use crate::db::RobotName;
 use crate::error::{ErrorCode, error};
 use crate::guard::{ClientAddr, ClientKnown};
 use crate::model::*;
-use crate::{logins, names, people, robots, service, signin, timeline, tokens, usage};
+use crate::{local, logins, names, people, robots, service, signin, timeline, tokens, usage};
 
 type Body<T> = Result<ApiJson<T>, ApiError>;
 
@@ -41,6 +41,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
         version: crate::VERSION.into(),
         features: Features {
             oidc: s.platform.oidc().is_some(),
+            local: s.local.is_some(),
             mcp: true,
         },
         kubernetes_versions: crate::crd::KUBERNETES_VERSIONS
@@ -60,7 +61,7 @@ pub async fn info(State(s): State<AppState>, caller: Caller) -> ApiJson<Info> {
 }
 
 #[utoipa::path(get, path = "/api/v1/sign-in-help", tag = "meta",
-    description = "Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
+    description = "The ways to sign in, who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else.",
     security(()),
     responses((status = 200, body = SignInHelp)))]
 pub async fn sign_in_help(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -68,9 +69,51 @@ pub async fn sign_in_help(State(s): State<AppState>, headers: HeaderMap) -> Resp
         StatusCode::OK,
         SignInHelp {
             support: s.cfg.support.contact(),
+            local: s.local.is_some(),
+            oidc: s.platform.oidc().is_some(),
             refused: signin::refused(&s, &headers),
         },
     )
+}
+
+#[utoipa::path(post, path = "/api/v1/sign-in", tag = "meta",
+    description = "Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every wrong attempt has the same answer, and many of them make the next ones slower. 404 when local accounts are not configured.",
+    security(()),
+    request_body = SignIn,
+    responses(
+        (status = 204, description = "Signed in"),
+        (status = 400, description = "weak_password: 12 to 256 characters, no common password, not the name", body = ErrorBody),
+        (status = 403, description = "wrong_password, password_change_required, forbidden", body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn sign_in(
+    State(s): State<AppState>,
+    client: Extension<ClientAddr>,
+    headers: HeaderMap,
+    b: Body<SignIn>,
+) -> ApiResult<Response> {
+    local::sign_in(s, client.0.0, &headers, body(b)).await
+}
+
+#[utoipa::path(post, path = "/api/v1/password", tag = "meta",
+    description = "Changes the password of the caller's local account. All their browser sessions end, and this browser gets a new one. Tokens stay. Only in a browser session.",
+    request_body = ChangePassword,
+    responses(
+        (status = 204, description = "Changed"),
+        (status = 400, description = "weak_password", body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, description = "wrong_password, sign_in_required", body = ErrorBody),
+        (status = 429, body = ErrorBody),
+        (status = 503, body = ErrorBody),
+    ))]
+pub async fn change_password(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<ChangePassword>,
+) -> ApiResult<Response> {
+    local::change_password(s, caller, body(b)).await
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "meta",
@@ -94,6 +137,7 @@ pub async fn me(State(s): State<AppState>, caller: Caller) -> ApiJson<Me> {
         owner_supported: caller.robot.is_some()
             || caller.person.as_deref().is_some_and(owner_name_supported),
         owner: caller.person.clone(),
+        local_account: caller.local,
         robot: caller.robot.clone().map(RobotRef::from),
         roles: caller.principal.roles.clone(),
         permissions: MePermissions {
@@ -484,7 +528,7 @@ pub async fn create_robot_token(
 }
 
 #[utoipa::path(get, path = "/api/v1/people", tag = "people",
-    description = "Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin.",
+    description = "Everybody who has signed in, has an active token or owns a cluster. account says whether an account holds the name, and local describes it when it is a local one. Needs tokens:admin and clusters:admin.",
     responses((status = 200, body = PersonList), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn list_people(
     State(s): State<AppState>,
@@ -494,7 +538,7 @@ pub async fn list_people(
 }
 
 #[utoipa::path(delete, path = "/api/v1/people/{name}/access", tag = "people",
-    description = "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
+    description = "Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider; disable a local account instead. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin.",
     params(("name" = String, Path)),
     responses((status = 200, body = EndedAccess), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn end_access(
@@ -506,15 +550,81 @@ pub async fn end_access(
 }
 
 #[utoipa::path(delete, path = "/api/v1/people/{name}/account", tag = "people",
-    description = "Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
+    description = "Releases a user name. An account keeps its name, and another one with the same name is refused. A local account is deleted, and the active tokens that the person created for robots are revoked. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin.",
     params(("name" = String, Path)),
-    responses((status = 204, description = "Released"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "clusters_owned", body = ErrorBody), (status = 503, body = ErrorBody)))]
+    responses((status = 204, description = "Released"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "clusters_owned, last_administrator", body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn release_name(
     State(s): State<AppState>,
     caller: Caller,
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
     people::release(s, caller, name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/people", tag = "people",
+    description = "Adds a person with a local account. The answer has a one-time password, once. The name must be free among all accounts. The account cannot get permissions that the caller does not have. Needs tokens:admin and clusters:admin. 404 when local accounts are not configured.",
+    request_body = CreatePerson,
+    responses((status = 201, body = OneTimePassword), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "name_taken", body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn create_person(
+    State(s): State<AppState>,
+    caller: Caller,
+    b: Body<CreatePerson>,
+) -> ApiResult<Response> {
+    let p = local::create(s, caller, body(b)).await?;
+    Ok(no_store(StatusCode::CREATED, p))
+}
+
+#[utoipa::path(post, path = "/api/v1/people/{name}/password", tag = "people",
+    description = "Gives a local account a new one-time password, which the answer has once, and ends the browser sessions of the person. Tokens stay. Needs tokens:admin and clusters:admin.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = OneTimePassword), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn reset_password(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<Response> {
+    let p = local::reset_password(s, caller, name).await?;
+    Ok(no_store(StatusCode::OK, p))
+}
+
+#[utoipa::path(put, path = "/api/v1/people/{name}/groups", tag = "people",
+    description = "Changes the groups of a local account, at once for its sessions. Tokens keep no group that the person has lost. Needs tokens:admin and clusters:admin.",
+    params(("name" = String, Path)),
+    request_body = ChangeGroups,
+    responses((status = 204, description = "Changed"), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "last_administrator", body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn change_groups(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    b: Body<ChangeGroups>,
+) -> ApiResult<StatusCode> {
+    local::set_groups(s, caller, name, body(b)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/people/{name}/disable", tag = "people",
+    description = "Disables a local account: the person cannot sign in, their browser sessions end, and their active tokens are revoked with those that they created for robots. The clusters stay. Needs tokens:admin and clusters:admin.",
+    params(("name" = String, Path)),
+    responses((status = 200, body = EndedAccess), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, description = "last_administrator", body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn disable_person(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<ApiJson<EndedAccess>> {
+    local::disable(s, caller, name).await.map(ApiJson)
+}
+
+#[utoipa::path(post, path = "/api/v1/people/{name}/enable", tag = "people",
+    description = "Enables a local account again, with the password that it had. Revoked tokens stay revoked. Needs tokens:admin and clusters:admin.",
+    params(("name" = String, Path)),
+    responses((status = 204, description = "Enabled"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody)))]
+pub async fn enable_person(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    local::enable(s, caller, name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -592,6 +702,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/info", get(info))
         .route("/api/v1/me", get(me))
         .route("/api/v1/sign-in-help", get(sign_in_help))
+        .route("/api/v1/sign-in", post(sign_in))
+        .route("/api/v1/password", post(change_password))
         .route("/api/v1/profiles", get(profiles))
         .route("/api/v1/clusters", get(list_clusters).post(create_cluster))
         .route(
@@ -619,7 +731,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/robots/{team}/{name}/tokens",
             post(create_robot_token),
         )
-        .route("/api/v1/people", get(list_people))
+        .route("/api/v1/people", get(list_people).post(create_person))
+        .route("/api/v1/people/{name}/password", post(reset_password))
+        .route("/api/v1/people/{name}/groups", put(change_groups))
+        .route("/api/v1/people/{name}/disable", post(disable_person))
+        .route("/api/v1/people/{name}/enable", post(enable_person))
         .route("/api/v1/people/{name}/access", delete(end_access))
         .route("/api/v1/people/{name}/account", delete(release_name))
         .route("/api/v1/names", get(list_names))

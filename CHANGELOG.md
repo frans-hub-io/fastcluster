@@ -6,6 +6,19 @@ All notable changes to FastCluster are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- **Sign-in without an identity provider.** `console.signIn: [local]` lets people sign in with a name and a password that the console
+  keeps; `[local, oidc]` offers both, and existing values work as before. The chart makes the first administrator with a random
+  one-time password in a Secret, and the install notes name the command that prints it. Administrators add people on the page **People**, give
+  them groups, reset passwords, disable, enable and delete accounts. Everybody with such an account changes the own password on **About**.
+  `fastcluster login`, tokens, robots and MCP work for them as for everybody.
+- `fastcluster-console reset-password <name>` gives a local account a new one-time password when no administrator can sign in.
+
+### Changed
+
+- The memory limit of the console in the chart is 320Mi instead of 256Mi, with room for hashing passwords.
+
 ### Security
 
 - The console and the command line use rustls 0.23.49 with aws-lc-rs. TLS 1.3 connections prefer the hybrid post-quantum key exchange

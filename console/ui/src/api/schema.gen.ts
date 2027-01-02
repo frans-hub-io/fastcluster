@@ -312,6 +312,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Changes the password of the caller's local account. All their browser sessions end, and this browser gets a new one. Tokens stay. Only in a browser session. */
+        post: operations["change_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/people": {
         parameters: {
             query?: never;
@@ -319,10 +336,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Everybody who has signed in, has an active token or owns a cluster. account says whether an account of the identity provider holds the name. Needs tokens:admin and clusters:admin. */
+        /** @description Everybody who has signed in, has an active token or owns a cluster. account says whether an account holds the name, and local describes it when it is a local one. Needs tokens:admin and clusters:admin. */
         get: operations["list_people"];
         put?: never;
-        post?: never;
+        /** @description Adds a person with a local account. The answer has a one-time password, once. The name must be free among all accounts. The account cannot get permissions that the caller does not have. Needs tokens:admin and clusters:admin. 404 when local accounts are not configured. */
+        post: operations["create_person"];
         delete?: never;
         options?: never;
         head?: never;
@@ -339,7 +357,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin. */
+        /** @description Ends the browser sessions of a person, revokes their active tokens and refuses bearer tokens that the identity provider issued before. A credential for a virtual cluster that exists already ends within ten minutes. Whether they can sign in again is up to the identity provider; disable a local account instead. Active tokens that they created for robots are revoked too and are listed in the answer; the robots stay, and so do their clusters. Needs tokens:admin. */
         delete: operations["end_access"];
         options?: never;
         head?: never;
@@ -356,8 +374,76 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Releases a user name. The first account of the identity provider that signs in with a name keeps it, and another one with the same name is refused. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin. */
+        /** @description Releases a user name. An account keeps its name, and another one with the same name is refused. A local account is deleted, and the active tokens that the person created for robots are revoked. After this the next one can have it; the sessions and tokens of the earlier one are gone. Refused while the person owns clusters. Needs tokens:admin and clusters:admin. */
         delete: operations["release_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Disables a local account: the person cannot sign in, their browser sessions end, and their active tokens are revoked with those that they created for robots. The clusters stay. Needs tokens:admin and clusters:admin. */
+        post: operations["disable_person"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Enables a local account again, with the password that it had. Revoked tokens stay revoked. Needs tokens:admin and clusters:admin. */
+        post: operations["enable_person"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Changes the groups of a local account, at once for its sessions. Tokens keep no group that the person has lost. Needs tokens:admin and clusters:admin. */
+        put: operations["change_groups"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/{name}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gives a local account a new one-time password, which the answer has once, and ends the browser sessions of the person. Tokens stay. Needs tokens:admin and clusters:admin. */
+        post: operations["reset_password"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -432,6 +518,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Signs a person with a local account in and sets the session cookie. A one-time password is answered with password_change_required; send it again together with newPassword. It needs the header X-FransHub-Request: 1. Every wrong attempt has the same answer, and many of them make the next ones slower. 404 when local accounts are not configured. */
+        post: operations["sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sign-in-help": {
         parameters: {
             query?: never;
@@ -439,7 +542,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else. */
+        /** @description The ways to sign in, who helps, and what the identity provider said about this browser when its last sign-in was refused because no binding fits. It needs no credentials, and answers about nobody else. */
         get: operations["sign_in_help"];
         put?: never;
         post?: never;
@@ -569,6 +672,14 @@ export interface components {
         };
         /** @enum {string} */
         CallerKind: "user" | "token" | "apiToken";
+        ChangeGroups: {
+            groups: string[];
+        };
+        ChangePassword: {
+            newPassword: string;
+            /** @description The present password. */
+            password: string;
+        };
         /**
          * @description expiresAt is when the cluster is deleted, and expiryReason why; expiring says that the host has announced it. For Idle a
          *     credential or keeping the cluster moves the end, at most to its maxAge. lastActivity is when somebody last did one of the
@@ -661,6 +772,10 @@ export interface components {
             profile: string;
             team?: string | null;
         };
+        CreatePerson: {
+            groups?: string[];
+            name: string;
+        };
         CreateRobot: {
             description?: string | null;
             name: string;
@@ -720,7 +835,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "login_refused" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
+        ErrorCode: "bad_request" | "confirmation_mismatch" | "unauthorized" | "sign_in_again" | "forbidden" | "no_owner" | "owner_not_allowed" | "owner_name_not_supported" | "sign_in_required" | "wrong_password" | "password_change_required" | "weak_password" | "last_administrator" | "login_refused" | "not_found" | "method_not_allowed" | "conflict" | "name_taken" | "already_yours" | "limit_exceeded" | "token_limit" | "robot_exists" | "robot_limit" | "unknown_profile" | "team_required" | "kubeconfig_not_ready" | "clusters_owned" | "payload_too_large" | "unsupported_media_type" | "misdirected_request" | "too_many_requests" | "sso_disabled" | "timeout" | "busy" | "unavailable" | "internal";
         Event: {
             /** Format: int32 */
             count: number;
@@ -739,7 +854,10 @@ export interface components {
          */
         ExpiryReason: "MaxAge" | "Idle";
         Features: {
+            /** @description Sign-in with accounts that the console keeps. */
+            local: boolean;
             mcp: boolean;
+            /** @description Sign-in with the identity provider. */
             oidc: boolean;
         };
         /** @description What the conditions and the refused fields mean. state is that of the worst note, which comes first. */
@@ -800,6 +918,19 @@ export interface components {
          * @enum {string}
          */
         LimitedResource: "clusters" | "cpu" | "memory" | "storage";
+        /** @description The account that the console keeps for a person. */
+        LocalAccount: {
+            /** @description Whether a binding fits. Without one the person cannot sign in. */
+            access: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            disabled: boolean;
+            groups: string[];
+            /** Format: date-time */
+            lastSignInAt?: string | null;
+            /** @description The password is a one-time password, which the person has not changed yet. */
+            mustChangePassword: boolean;
+        };
         LoginCode: {
             code: string;
         };
@@ -807,9 +938,11 @@ export interface components {
             authMethod: components["schemas"]["AuthKind"];
             /** @description The roles that count everywhere. */
             globalRoles: string[];
-            /** @description The groups that the identity provider gave. Empty for every kind of token. */
+            /** @description The groups that the identity provider gave, or those of the local account. Empty for every kind of token. */
             groups: string[];
             kind: components["schemas"]["CallerKind"];
+            /** @description The person has an account of the console, with a password that they can change here. */
+            localAccount: boolean;
             name: string;
             owner?: string | null;
             ownerSupported: boolean;
@@ -840,6 +973,11 @@ export interface components {
             share: number;
             shareOf?: components["schemas"]["LimitedResource"] | null;
             used: components["schemas"]["Resources"];
+        };
+        /** @description Shown once. The person chooses another one at the first sign-in. */
+        OneTimePassword: {
+            name: string;
+            password: string;
         };
         /** @enum {string} */
         OriginKind: "default" | "configuration";
@@ -880,10 +1018,11 @@ export interface components {
          *     the clusters they own.
          */
         Person: {
-            /** @description Whether an account of the identity provider holds the name. */
+            /** @description Whether an account holds the name, one of the identity provider or a local one. */
             account: boolean;
             /** Format: int64 */
             clusters: number;
+            local?: components["schemas"]["LocalAccount"] | null;
             name: string;
             /** Format: int64 */
             robotTokens: number;
@@ -893,6 +1032,8 @@ export interface components {
             tokens: number;
         };
         PersonList: {
+            /** @description The groups that the access bindings name. Empty without local accounts. */
+            groups: string[];
             items: components["schemas"]["Person"][];
         };
         Profile: {
@@ -1017,8 +1158,17 @@ export interface components {
          * @enum {string}
          */
         RoutingGateway: "None" | "Shared";
+        SignIn: {
+            name: string;
+            /** @description The password to use from now on. Needed with a one-time password, and refused with any other. */
+            newPassword?: string | null;
+            password: string;
+        };
         /** @description What the page before the sign-in shows. */
         SignInHelp: {
+            /** @description The ways to sign in. */
+            local: boolean;
+            oidc: boolean;
             refused?: components["schemas"]["RefusedSignIn"] | null;
             support: components["schemas"]["SupportContact"];
         };
@@ -2347,6 +2497,70 @@ export interface operations {
             };
         };
     };
+    change_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePassword"];
+            };
+        };
+        responses: {
+            /** @description Changed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description weak_password */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description wrong_password, sign_in_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_people: {
         parameters: {
             query?: never;
@@ -2373,6 +2587,78 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePerson"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OneTimePassword"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description name_taken */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2477,8 +2763,248 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description clusters_owned */
+            /** @description clusters_owned, last_administrator */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    disable_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndedAccess"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_administrator */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    enable_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    change_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeGroups"];
+            };
+        };
+        responses: {
+            /** @description Changed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_administrator */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reset_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OneTimePassword"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2744,6 +3270,70 @@ export interface operations {
             };
             /** @description token_limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignIn"];
+            };
+        };
+        responses: {
+            /** @description Signed in */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description weak_password: 12 to 256 characters, no common password, not the name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description wrong_password, password_change_required, forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

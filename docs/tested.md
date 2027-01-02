@@ -31,7 +31,7 @@ The nodes of kind run without kube-proxy. `k8sServiceHost` and `k8sServicePort` 
 | Part | Version |
 |---|---|
 | PostgreSQL | 16 in the tests of the server, 18.1 in the end-to-end tests |
-| Identity provider | Dex 2.46.1. Other providers with OIDC are not tested |
+| Sign-in | Accounts of the console, and Dex 2.46.1 as an identity provider. Other providers with OIDC are not tested |
 
 ## Virtual clusters
 

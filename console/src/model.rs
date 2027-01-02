@@ -446,7 +446,10 @@ pub struct ProfileList {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Features {
+    /// Sign-in with the identity provider.
     pub oidc: bool,
+    /// Sign-in with accounts that the console keeps.
+    pub local: bool,
     pub mcp: bool,
 }
 
@@ -487,6 +490,9 @@ pub struct RefusedSignIn {
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct SignInHelp {
     pub support: SupportContact,
+    /// The ways to sign in.
+    pub local: bool,
+    pub oidc: bool,
     /// The last sign-in of this browser, when it was refused a few minutes ago because no binding fits.
     pub refused: Option<RefusedSignIn>,
 }
@@ -541,9 +547,11 @@ pub struct Me {
     pub owner: Option<String>,
     pub robot: Option<RobotRef>,
     pub owner_supported: bool,
+    /// The person has an account of the console, with a password that they can change here.
+    pub local_account: bool,
     pub roles: Vec<String>,
     pub permissions: MePermissions,
-    /// The groups that the identity provider gave. Empty for every kind of token.
+    /// The groups that the identity provider gave, or those of the local account. Empty for every kind of token.
     pub groups: Vec<String>,
     /// The roles that count everywhere.
     pub global_roles: Vec<String>,
@@ -692,6 +700,59 @@ pub struct CreateRobot {
     pub description: Option<String>,
 }
 
+/// The account that the console keeps for a person.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAccount {
+    pub groups: Vec<String>,
+    /// Whether a binding fits. Without one the person cannot sign in.
+    pub access: bool,
+    pub disabled: bool,
+    /// The password is a one-time password, which the person has not changed yet.
+    pub must_change_password: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_sign_in_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignIn {
+    pub name: String,
+    pub password: String,
+    /// The password to use from now on. Needed with a one-time password, and refused with any other.
+    pub new_password: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePassword {
+    /// The present password.
+    pub password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePerson {
+    pub name: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeGroups {
+    pub groups: Vec<String>,
+}
+
+/// Shown once. The person chooses another one at the first sign-in.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OneTimePassword {
+    pub name: String,
+    #[schema(value_type = String)]
+    pub password: Sensitive,
+}
+
 /// What the console knows about a person: live browser sessions, active tokens, active tokens of robots that they created,
 /// the clusters they own.
 #[derive(Debug, Default, Serialize, ToSchema)]
@@ -702,13 +763,17 @@ pub struct Person {
     pub tokens: u64,
     pub robot_tokens: u64,
     pub clusters: u64,
-    /// Whether an account of the identity provider holds the name.
+    /// Whether an account holds the name, one of the identity provider or a local one.
     pub account: bool,
+    /// The local account. Without it the account is one of the identity provider.
+    pub local: Option<LocalAccount>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PersonList {
     pub items: Vec<Person>,
+    /// The groups that the access bindings name. Empty without local accounts.
+    pub groups: Vec<String>,
 }
 
 /// The name of a deleted cluster and its last owner, who can still use it. Without an owner the account was released.

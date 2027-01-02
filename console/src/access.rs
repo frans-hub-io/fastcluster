@@ -238,9 +238,11 @@ pub struct Caller {
     pub principal: Principal,
     pub teams: BTreeMap<String, PermSet>,
     pub person: Option<String>,
-    /// The account at the identity provider, and its epoch when the request was let in.
+    /// The account at the identity provider or the local one, and its epoch when the request was let in.
     pub person_id: Option<Uuid>,
     pub epoch: i64,
+    /// The person has a local account.
+    pub local: bool,
     pub robot: Option<RobotName>,
     pub method: AuthMethod,
     pub token: Option<(Uuid, String)>,
@@ -409,9 +411,9 @@ impl Caller {
 
 fn has_credential(s: &AppState, headers: &HeaderMap) -> bool {
     headers.contains_key(header::AUTHORIZATION)
-        || s.oidc
-            .as_ref()
-            .is_some_and(|o| o.has_session_cookie(headers))
+        || s.platform
+            .sessions()
+            .is_some_and(|w| w.session_id(headers).is_some())
 }
 
 /// A valid credential always passes, because other people can stand behind the same address. After too many failures the
@@ -474,6 +476,7 @@ async fn resolve(
         person: None,
         person_id: None,
         epoch: 0,
+        local: false,
         robot: None,
         method: auth.method,
         token: None,
@@ -492,6 +495,7 @@ async fn resolve(
             caller.person = Some(person.name);
             caller.person_id = Some(person.id);
             caller.epoch = person.epoch;
+            caller.local = person.local;
         }
         AuthMethod::StaticToken => {}
         AuthMethod::ManagedToken => {
@@ -557,6 +561,7 @@ async fn resolve(
             caller.person = Some(person.name);
             caller.person_id = Some(person.id);
             caller.epoch = person.epoch;
+            caller.local = person.local;
             caller.token = Some((id, grant.name));
         }
     }
@@ -582,6 +587,7 @@ pub async fn of_login(
         person: Some(person.name),
         person_id: Some(person.id),
         epoch,
+        local: person.local,
         robot: None,
         method: AuthMethod::Session,
         token: None,

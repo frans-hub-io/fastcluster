@@ -199,10 +199,10 @@ pub async fn start(
     address: IpAddr,
     request: Result<model::StartLogin, ApiError>,
 ) -> Result<model::StartedLogin, ApiError> {
-    if s.oidc.is_none() {
+    if s.platform.sessions().is_none() {
         return Err(error(
             ErrorCode::SsoDisabled,
-            "single sign-on is not configured",
+            "no sign-in in a browser is configured",
         ));
     }
     s.login_starts.take(&site_key(address)).map_err(too_many)?;

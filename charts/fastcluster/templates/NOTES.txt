@@ -11,6 +11,11 @@ hostCIDRs is empty. The Pods of virtual clusters reach no private address, but i
 {{- if .Values.console.enabled }}
 
 Console: {{ .Values.console.publicUrl }}
+{{- if include "fastcluster.console.signsIn" (list . "local") }}
+
+The first administrator is {{ .Values.console.firstAdministrator.name }}. This command prints the one-time password for the first sign-in, which asks for a new one:
+kubectl -n {{ .Release.Namespace }} get secret {{ include "fastcluster.console.firstAdministratorSecret" . }} -o go-template={{ printf "'{{index .data %q | base64decode}}'" .Values.console.firstAdministrator.key }}; echo
+{{- end }}
 {{- if not .Values.console.trustedProxies }}
 
 Behind a Gateway or another proxy, set console.trustedProxies to the addresses of its proxies and no others, for example
