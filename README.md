@@ -91,35 +91,27 @@ The syncer copies Pods, Services, volumes and routes to the host, where the sche
 has no rights there.
 <!-- --8<-- [end:how] -->
 
-## Try it without the console
+## Try it on your computer
 
-You need Docker, kind, Helm, kubectl, Go and make, and a clone of the repository. This makes a local kind cluster with Cilium:
-
-```sh
-make image
-test/e2e/setup.sh
-kubectl apply -f examples/virtualcluster.yaml
-kubectl wait vc anna --for=condition=Ready --timeout=3m
-```
-
-Connect with the kubeconfig for administrators of the host. Its certificate is valid for 24 hours, and the operator renews it.
+One script makes a local cluster with kind, installs the newest release from the published images and makes one virtual cluster. You
+need Docker, [kind](https://kind.sigs.k8s.io), Helm and kubectl. There is no console in this trial: it needs an identity
+provider and PostgreSQL.
 
 ```sh
-kubectl -n vc-anna-system get secret kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > anna.kubeconfig
-kubectl -n vc-anna-system port-forward svc/kube-apiserver 8443:443 &
-kubectl --kubeconfig anna.kubeconfig --server https://127.0.0.1:8443 --tls-server-name localhost get ns
+curl -fsSLO https://raw.githubusercontent.com/frans-hub-io/fastcluster/main/examples/try.sh
+bash try.sh
+bash try.sh connect
 ```
 
-Clean up. The example deletes its volumes with the cluster:
+`connect` keeps running. Use the virtual cluster in a second terminal, in the same directory:
 
 ```sh
-kill %1
-kubectl delete -f examples/virtualcluster.yaml
-rm anna.kubeconfig
+export KUBECONFIG=$PWD/demo.kubeconfig
+kubectl create deployment web --image=nginx
+kubectl get pods
 ```
 
-After that you can apply the example again. `kind delete cluster --name fastcluster-dev` removes everything, and you can start
-from the top.
+`bash try.sh delete` removes everything. The kubeconfig is the one for administrators of the host; its certificate is valid for 24 hours.
 
 ## Good to know as a developer
 
@@ -142,7 +134,8 @@ from the top.
 
 ## Development
 
-`make vet`, `make test` (unit and envtest) and `make lint-chart`. `mkdocs build --strict` builds the site from `docs/`, with the packages
+`make vet`, `make test` (unit and envtest) and `make lint-chart`. `make image` and `test/e2e/setup.sh` make a kind cluster with the
+FastCluster of your working copy. `mkdocs build --strict` builds the site from `docs/`, with the packages
 of `.github/requirements/docs.txt`. The scripts in `test/e2e` need the kind cluster;
 `test/e2e/day.sh` walks a whole day as a person, a robot and an agent. It runs for every pull request on host Kubernetes 1.37, and
 with the label `host-1.36` on 1.36.
